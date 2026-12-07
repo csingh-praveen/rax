@@ -49,6 +49,15 @@ PROJECT_ID=<your-project-id> bash deploy/gcp/deploy.sh
 - **Costs:** the API runs one always-on instance (`--min-instances 1`, CPU always allocated) so reminders and chasers fire on time. Together with the Cloud SQL instance, these are the fixed monthly costs. The web service scales to zero. Check the GCP pricing calculator for your region.
 - **Custom domain:** map one with `gcloud beta run domain-mappings create --service rax-web --domain app.yourdomain.com --region asia-south1`, or put a load balancer in front. Then re-run the script so `PUBLIC_WEB_URL` matches.
 
+## Backups (Docker Compose installs)
+
+```bash
+bash scripts/backup.sh                         # database + documents + .env -> ../backups/<timestamp>/
+bash scripts/restore.sh ../backups/2026-12-07_2100
+```
+
+Each backup holds `rax.dump` (pg_dump), `storage/` (uploaded documents, with ID and bank files still encrypted) and `env.backup`. Keep `env.backup` safe: its `DATA_KEY` is needed to open the encrypted files. By default the newest 14 backups are kept (`KEEP=30 bash scripts/backup.sh` changes that). The live database stays in a Docker volume, because cloud-sync tools such as Google Drive can corrupt open database files; only the finished backup files are synced.
+
 ## Local development
 
 Requires Node 22+ and PostgreSQL 16.
