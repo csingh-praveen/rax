@@ -1,0 +1,15 @@
+Arjun Nair
+Cloud Security Engineer
+arjun.nair@example.com · +91 90080 77665 · Bengaluru, India
+
+Experience
+Cloud Security Engineer @ Zscaler (Work from office)
+May 2021 - Present
+- Cloud security posture (CSPM) on AWS and Azure; IAM hardening; Okta SSO
+- SIEM use cases in Splunk and Microsoft Sentinel; incident response in the SOC
+Security Analyst | Wipro | Bengaluru
+Jan 2019 - Apr 2021
+- Vulnerability assessment and penetration testing; ISO 27001 audits
+Certifications
+AWS Certified Security - Specialty
+CompTIA Security+ certified

@@ -1,0 +1,16 @@
+PRIYA SHARMA
+Data Engineer
+priya.sharma@example.com | 9876501234 | Pune
+
+EXPERIENCE
+Senior Data Engineer – Fractal Analytics (Contract, Hybrid)
+Aug 2020 – Present
+• Built Apache Spark (PySpark) pipelines on Databricks and Delta Lake
+• Orchestrated with Apache Airflow; modelled data in Snowflake with dbt
+• Streaming ingestion with Kafka on AWS
+Data Engineer – TCS
+Jul 2017 – Jul 2020
+• ETL with Informatica and SQL; Hadoop and Hive
+EDUCATION
+M.Tech, Data Science, IIIT Bangalore
+Immediate joiner

@@ -1,0 +1,8 @@
+node_modules/
+dist/
+.next/
+storage/
+import/
+.env
+*.log
+apps/web/next-env.d.ts

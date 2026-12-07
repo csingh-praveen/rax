@@ -1,0 +1,22 @@
+Rahul Menon
+Adobe Experience Platform Architect
+rahul.menon@example.com  |  +91 99001 22334  |  Hyderabad, Telangana
+
+SUMMARY
+11 years of experience in martech. Architected Adobe Experience Platform (AEP), Real-Time CDP and Adobe Journey Optimizer (AJO) solutions for banking and retail.
+
+PROFESSIONAL EXPERIENCE
+Lead AEP Architect | Deloitte | Remote
+Jan 2022 - Present
+- Designed XDM schemas and identity graphs on Adobe Experience Platform
+- Built AJO journeys and Real-Time CDP audiences; integrated Adobe Analytics and Adobe Target
+Senior Consultant at Accenture
+Apr 2016 - Dec 2021
+- Adobe Campaign and Adobe Analytics implementations; JavaScript tag management
+Developer, Cognizant
+Jun 2014 - Mar 2016
+- Java and SQL development
+
+SKILLS
+Adobe Experience Platform, AJO, Real-Time CDP, XDM, Adobe Analytics, Adobe Target, Adobe Campaign, JavaScript, SQL, Java
+Notice period: 60 days

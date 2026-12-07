@@ -1,0 +1,29 @@
+ANANYA RAO
+Senior Oracle Fusion SCM Consultant
+ananya.rao@example.com | +91 98450 12345 | Bengaluru, Karnataka
+linkedin.com/in/ananya-rao-demo
+
+PROFESSIONAL SUMMARY
+Oracle Fusion SCM consultant with 9 years of experience implementing Oracle Fusion SCM, Oracle Integration Cloud and BI Publisher reports for manufacturing clients.
+
+EXPERIENCE
+Senior Consultant | Infosys Limited | Bengaluru (Hybrid)
+Mar 2021 - Present
+- Led Oracle Fusion SCM implementations (Inventory, Order Management) for 3 clients
+- Built OIC integrations and BI Publisher, OTBI reports; data migration using FBDI
+Consultant, Wipro Technologies
+Jun 2017 – Feb 2021
+- Oracle EBS R12 to Oracle Fusion SCM migration; PL/SQL development
+Associate Developer at Mphasis
+Jul 2015 - May 2017
+- PL/SQL and SQL development on Oracle Database
+
+SKILLS
+Oracle Fusion SCM, Oracle Integration Cloud, BI Publisher, OTBI, FBDI, PL/SQL, SQL, Agile, Jira
+
+CERTIFICATIONS
+Oracle Fusion SCM Implementation Professional - Certified 2022
+
+EDUCATION
+B.Tech, Computer Science, VTU, 2015
+Notice period: 30 days

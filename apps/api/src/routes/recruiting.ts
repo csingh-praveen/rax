@@ -1,0 +1,299 @@
+import type { FastifyInstance } from 'fastify';
+import { q, one, insert, update } from '../db/index.js';
+import { roles, RECRUITING } from '../lib/auth.js';
+import { parseJD } from '../lib/parser.js';
+import { searchPersons } from '../lib/search.js';
+import { ingestFile, refreshTags, addToRequirement } from '../lib/ingest.js';
+import { runImportJob, syncDriveJob } from '../lib/importer.js';
+import { buildTailoredResume, TEMPLATES as RESUME_TEMPLATES } from '../lib/resumegen.js';
+import { readFile } from '../lib/storage.js';
+import { scoreMatch } from '../lib/match.js';
+import { canonicalSkill } from '../lib/skills.js';
+import { getSettings } from '../lib/settings.js';
+import { createInterview, updateInterview } from '../lib/interviews.js';
+import { encrypt, mask } from '../lib/crypto.js';
+
+const pick = (b: any, keys: string[]) => Object.fromEntries(keys.filter((k) => b[k] !== undefined).map((k) => [k, b[k] === '' ? null : b[k]]));
+const REQ_FIELDS = ['client_id', 'contact_id', 'contract_id', 'title', 'jd_text', 'positions', 'must_skills', 'nice_skills', 'exp_min', 'exp_max', 'locations', 'work_mode', 'bill_rate', 'rate_unit', 'start_date', 'duration_months', 'priority', 'status', 'recruiter_id'];
+const PERSON_FIELDS = ['full_name', 'email', 'phone', 'pan', 'linkedin_url', 'country', 'state', 'city', 'headline', 'summary', 'current_org', 'current_designation', 'current_start', 'employment_type', 'work_mode', 'total_exp_months', 'primary_stack', 'practice', 'seniority', 'status', 'availability', 'notice_days', 'expected_ctc', 'source', 'owner_id', 'tags', 'certifications', 'consent_status', 'whatsapp_opt_in', 'needs_review'];
+const HOURS_PER_MONTH = 168;
+const canRecruit = roles(...RECRUITING);
+
+/** Margin of pay vs bill, converting hourly <-> monthly at 168 h/month. */
+export function marginPct(bill?: number | null, billUnit?: string | null, pay?: number | null, payUnit?: string | null) {
+  if (!bill || !pay) return null;
+  const toMonth = (v: number, u?: string | null) => (u === 'hour' ? v * HOURS_PER_MONTH : v);
+  const b = toMonth(bill, billUnit), p = toMonth(pay, payUnit ?? billUnit);
+  return Math.round(((b - p) / b) * 1000) / 10;
+}
+
+const normSkills = (arr: any) => (Array.isArray(arr) ? arr : String(arr ?? '').split(',')).map((s: string) => canonicalSkill(String(s))).filter(Boolean);
+
+export default async function recruitingRoutes(app: FastifyInstance) {
+  // ---------------- Requirements
+  app.post('/requirements/parse-jd', async (req) => parseJD(String((req.body as any)?.jd_text ?? '')));
+
+  app.get('/requirements', async (req) => {
+    const { status, client_id } = req.query as any;
+    const p: any[] = []; const w: string[] = [];
+    if (status) { p.push(status); w.push(`r.status = $${p.length}`); }
+    if (client_id) { p.push(Number(client_id)); w.push(`r.client_id = $${p.length}`); }
+    return q(`SELECT r.*, c.name AS client, ct.name AS spoc, u.name AS recruiter,
+      (SELECT count(*) FROM submissions s WHERE s.requirement_id = r.id) AS pipeline,
+      (SELECT count(*) FROM submissions s WHERE s.requirement_id = r.id AND s.stage NOT IN ('sourced','screened','shortlisted','dropped')) AS submitted
+      FROM requirements r JOIN clients c ON c.id = r.client_id LEFT JOIN contacts ct ON ct.id = r.contact_id LEFT JOIN users u ON u.id = r.recruiter_id
+      ${w.length ? 'WHERE ' + w.join(' AND ') : ''} ORDER BY CASE r.priority WHEN 'critical' THEN 0 WHEN 'high' THEN 1 WHEN 'medium' THEN 2 ELSE 3 END, r.id DESC`, p);
+  });
+
+  app.get('/requirements/:id', async (req, reply) => {
+    const id = Number((req.params as any).id);
+    const r = await one(`SELECT r.*, c.name AS client, ct.name AS spoc, ct.email AS spoc_email FROM requirements r JOIN clients c ON c.id = r.client_id LEFT JOIN contacts ct ON ct.id = r.contact_id WHERE r.id = $1`, [id]);
+    if (!r) return reply.code(404).send({ error: 'Requirement not found' });
+    const pipeline = await q(`SELECT s.*, p.full_name, p.headline, p.current_org, p.total_exp_months, p.city, p.work_mode, p.phone, p.email,
+        (SELECT json_agg(i ORDER BY i.start_at) FROM interviews i WHERE i.submission_id = s.id) AS interviews
+      FROM submissions s JOIN persons p ON p.id = s.person_id WHERE s.requirement_id = $1 ORDER BY s.match_score DESC NULLS LAST`, [id]);
+    return { requirement: r, pipeline };
+  });
+
+  app.post('/requirements', { preHandler: roles('recruiter', 'account_manager') }, async (req) => {
+    const b = req.body as any;
+    const parsed = b.jd_text ? parseJD(b.jd_text) : null;
+    return insert('requirements', {
+      ...pick(b, REQ_FIELDS),
+      title: b.title || parsed?.title || 'Untitled requirement',
+      must_skills: b.must_skills?.length ? normSkills(b.must_skills) : parsed?.must_skills ?? [],
+      nice_skills: b.nice_skills?.length ? normSkills(b.nice_skills) : parsed?.nice_skills ?? [],
+      exp_min: b.exp_min ?? parsed?.exp_min, exp_max: b.exp_max ?? parsed?.exp_max,
+      work_mode: b.work_mode ?? parsed?.work_mode ?? 'any',
+      locations: b.locations ?? parsed?.locations ?? [],
+      recruiter_id: b.recruiter_id ?? req.user?.id,
+    });
+  });
+  app.patch('/requirements/:id', { preHandler: roles('recruiter', 'account_manager') }, async (req) => {
+    const b = pick(req.body, REQ_FIELDS);
+    if (b.must_skills) b.must_skills = normSkills(b.must_skills);
+    if (b.nice_skills) b.nice_skills = normSkills(b.nice_skills);
+    return update('requirements', Number((req.params as any).id), b);
+  });
+
+  // ---------------- Search
+  app.post('/search', async (req) => searchPersons(req.body as any));
+
+  // ---------------- Talent / contractor database
+  app.get('/persons', async (req) => {
+    const { status, needs_review, text, limit, offset } = req.query as any;
+    return searchPersons({ statuses: status ? String(status).split(',') : undefined, text, limit: Number(limit ?? 50), offset: Number(offset ?? 0), includeDoNotEngage: true })
+      .then(async (r) => needs_review === 'true' ? { ...r, results: r.results.filter((x: any) => x.needs_review) } : r);
+  });
+
+  app.get('/persons/:id', async (req, reply) => {
+    const id = Number((req.params as any).id);
+    const person = await one('SELECT * FROM persons WHERE id = $1', [id]);
+    if (!person) return reply.code(404).send({ error: 'Not found' });
+    const [skills, employment, documents, submissions, placements, resumes, bank] = await Promise.all([
+      q('SELECT * FROM person_skills WHERE person_id = $1 ORDER BY months DESC, skill', [id]),
+      q('SELECT * FROM employment_entries WHERE person_id = $1 ORDER BY start_date DESC NULLS LAST', [id]),
+      q('SELECT id, filename, doc_class, class_confidence, sensitive, source, source_path, status, error, created_at FROM documents WHERE person_id = $1 ORDER BY id DESC', [id]),
+      q('SELECT s.*, r.title, c.name AS client FROM submissions s JOIN requirements r ON r.id = s.requirement_id JOIN clients c ON c.id = r.client_id WHERE s.person_id = $1 ORDER BY s.id DESC', [id]),
+      q('SELECT pl.*, c.name AS client FROM placements pl JOIN clients c ON c.id = pl.client_id WHERE pl.person_id = $1 ORDER BY pl.start_date DESC', [id]),
+      q('SELECT id, requirement_id, template, changes, created_at, approved_at FROM resume_versions WHERE person_id = $1 ORDER BY id DESC', [id]),
+      one('SELECT account_name, account_last4, ifsc, bank_name FROM contractor_bank_accounts WHERE person_id = $1', [id]),
+    ]);
+    const canSeeFinance = ['admin', 'finance', 'hr_ops'].includes(req.user!.role);
+    return {
+      person: { ...person, pan: canSeeFinance ? person.pan : mask(person.pan) },
+      skills, employment, submissions, placements, resumes,
+      documents: documents.filter((d) => !d.sensitive || canSeeFinance),
+      bank: canSeeFinance && bank ? { ...bank, account: `••••${bank.account_last4}` } : null,
+    };
+  });
+
+  app.post('/persons', { preHandler: canRecruit }, async (req) => {
+    const p = await insert('persons', { ...pick(req.body, PERSON_FIELDS), owner_id: req.user!.id });
+    await refreshTags(p.id); return p;
+  });
+  app.patch('/persons/:id', { preHandler: canRecruit }, async (req) => {
+    const id = Number((req.params as any).id);
+    const b = req.body as any;
+    const patch: any = { ...pick(b, PERSON_FIELDS), updated_at: new Date() };
+    if (b.work_mode_verified) patch.work_mode_verified_at = new Date();
+    if (b.consent_status === 'given') patch.consent_at = new Date();
+    const p = await update('persons', id, patch);
+    if (Array.isArray(b.skills)) {
+      for (const s of b.skills) await q(`INSERT INTO person_skills (person_id, skill, months, source, confidence) VALUES ($1,$2,$3,'manual',1)
+        ON CONFLICT (person_id, skill) DO UPDATE SET months = EXCLUDED.months, source = 'manual', confidence = 1`, [id, canonicalSkill(s.skill), Number(s.months ?? 0)]);
+    }
+    await refreshTags(id);
+    return p;
+  });
+  app.post('/persons/:id/approve-review', { preHandler: canRecruit }, async (req) => {
+    const id = Number((req.params as any).id);
+    await update('persons', id, { needs_review: false });
+    await q(`UPDATE documents SET status = 'processed', error = NULL WHERE person_id = $1 AND status = 'review'`, [id]);
+    await refreshTags(id); return { ok: true };
+  });
+  app.post('/persons/:id/merge-into/:target', { preHandler: canRecruit }, async (req) => {
+    const { id, target } = req.params as any;
+    for (const t of ['documents', 'submissions', 'resume_versions', 'employment_entries', 'message_logs']) await q(`UPDATE ${t} SET person_id = $2 WHERE person_id = $1`, [Number(id), Number(target)]).catch(() => undefined);
+    await q(`INSERT INTO person_skills (person_id, skill, months, last_used, source, confidence) SELECT $2, skill, months, last_used, source, confidence FROM person_skills WHERE person_id = $1 ON CONFLICT DO NOTHING`, [Number(id), Number(target)]);
+    await q('DELETE FROM persons WHERE id = $1', [Number(id)]);
+    await refreshTags(Number(target)); return { ok: true, id: Number(target) };
+  });
+  // DPDP erasure: removes the person, their documents and derived data
+  app.delete('/persons/:id', { preHandler: roles() }, async (req) => {
+    const id = Number((req.params as any).id);
+    const active = await one(`SELECT 1 FROM placements WHERE person_id = $1 AND status <> 'ended'`, [id]);
+    if (active) return { ok: false, error: 'Person has an active placement; end it first' };
+    await q('DELETE FROM documents WHERE person_id = $1', [id]);
+    await q('DELETE FROM persons WHERE id = $1', [id]);
+    return { ok: true };
+  });
+  app.put('/persons/:id/bank', { preHandler: roles('finance', 'hr_ops') }, async (req) => {
+    const id = Number((req.params as any).id); const b = req.body as any;
+    const acct = String(b.account_number ?? '').replace(/\s/g, '');
+    if (!/^\d{6,20}$/.test(acct) || !/^[A-Z]{4}0[A-Z0-9]{6}$/.test(String(b.ifsc ?? '').toUpperCase())) return { ok: false, error: 'Check the account number and IFSC' };
+    await q(`INSERT INTO contractor_bank_accounts (person_id, account_name, account_number_enc, account_last4, ifsc, bank_name) VALUES ($1,$2,$3,$4,$5,$6)
+      ON CONFLICT (person_id) DO UPDATE SET account_name = $2, account_number_enc = $3, account_last4 = $4, ifsc = $5, bank_name = $6, updated_at = now()`,
+      [id, b.account_name, encrypt(acct), acct.slice(-4), String(b.ifsc).toUpperCase(), b.bank_name ?? null]);
+    return { ok: true };
+  });
+
+  // ---------------- Documents: manual upload (single or bulk) + review queue
+  app.post('/uploads/resumes', { preHandler: canRecruit }, async (req) => {
+    const fields: Record<string, string> = {};
+    const files: { buf: Buffer; name: string; mime: string }[] = [];
+    for await (const part of req.parts()) {
+      if (part.type === 'file') files.push({ buf: await part.toBuffer(), name: part.filename, mime: part.mimetype });
+      else fields[part.fieldname] = String(part.value);
+    }
+    if (fields.consent_confirmed !== 'true') return { error: 'Confirm that the candidate shared the resume (consent) before uploading' };
+    // ZIP archives are expanded server-side
+    const expanded: typeof files = [];
+    for (const f of files) {
+      if (/\.zip$/i.test(f.name)) {
+        const { default: JSZip } = await import('jszip');
+        const zip = await JSZip.loadAsync(f.buf);
+        for (const entry of Object.values(zip.files)) if (!entry.dir && !entry.name.startsWith('__MACOSX')) expanded.push({ buf: await entry.async('nodebuffer'), name: entry.name.split('/').pop()!, mime: '' });
+      } else expanded.push(f);
+    }
+    const job = await insert('import_jobs', { kind: 'upload', status: 'running', created_by: req.user!.id, options: { sourceLabel: fields.source } });
+    const results = [];
+    for (const f of expanded) {
+      results.push({ filename: f.name, ...(await ingestFile(f.buf, f.name, {
+        source: 'upload', importJobId: job.id, ownerId: Number(fields.owner_id || req.user!.id), sourceLabel: fields.source || 'upload',
+        requirementId: fields.requirement_id ? Number(fields.requirement_id) : undefined,
+        personId: fields.person_id ? Number(fields.person_id) : undefined,
+      }, f.mime)) });
+    }
+    const counts = { found: results.length, processed: results.filter((r) => r.status === 'processed').length, review: results.filter((r) => r.status === 'review').length,
+      duplicate: results.filter((r) => r.status === 'duplicate').length, failed: results.filter((r) => r.status === 'failed').length, created: results.filter((r) => r.created).length };
+    await update('import_jobs', job.id, { status: 'done', counts, finished_at: new Date() });
+    return { importJobId: job.id, counts, results };
+  });
+
+  app.get('/documents', async (req) => {
+    const { status, import_job_id } = req.query as any;
+    const p: any[] = []; const w: string[] = [];
+    if (status) { p.push(status); w.push(`d.status = $${p.length}`); }
+    if (import_job_id) { p.push(Number(import_job_id)); w.push(`d.import_job_id = $${p.length}`); }
+    return q(`SELECT d.id, d.filename, d.doc_class, d.class_confidence, d.sensitive, d.source, d.source_path, d.status, d.error, d.created_at, d.person_id,
+        p.full_name, p.extraction_confidence, d.extracted->'possible_duplicate_of' AS possible_duplicate_of, d.extracted->'missing' AS missing
+      FROM documents d LEFT JOIN persons p ON p.id = d.person_id ${w.length ? 'WHERE ' + w.join(' AND ') : ''} ORDER BY d.id DESC LIMIT 500`, p);
+  });
+  app.get('/documents/:id/file', async (req, reply) => {
+    const d = await one('SELECT * FROM documents WHERE id = $1', [Number((req.params as any).id)]);
+    if (!d || !d.storage_path) return reply.code(404).send({ error: 'Not found' });
+    if (d.sensitive && !['admin', 'finance', 'hr_ops'].includes(req.user!.role)) return reply.code(403).send({ error: 'Restricted document' });
+    reply.header('content-type', d.mime ?? 'application/octet-stream').header('content-disposition', `inline; filename="${d.filename.replace(/"/g, '')}"`);
+    return reply.send(await readFile(d.storage_path));
+  });
+
+  // ---------------- Imports (Google Drive / server folder)
+  app.get('/imports', async () => q('SELECT j.*, u.name AS created_by_name FROM import_jobs j LEFT JOIN users u ON u.id = j.created_by ORDER BY j.id DESC LIMIT 100'));
+  app.post('/imports', { preHandler: canRecruit }, async (req) => {
+    const b = req.body as any;
+    if (!['drive', 'local'].includes(b.kind)) return { error: 'kind must be drive or local' };
+    const job = await insert('import_jobs', { kind: b.kind, folder_ref: b.folder_ref, created_by: req.user!.id, options: { sendConsent: b.send_consent !== false, sourceLabel: b.source ?? (b.kind === 'drive' ? 'google_drive' : 'folder_import') } });
+    // run in the background; progress is visible via GET /imports
+    setImmediate(() => runImportJob(job.id).catch((e) => console.error(e)));
+    return job;
+  });
+  app.post('/imports/:id/rerun', { preHandler: canRecruit }, async (req) => { const id = Number((req.params as any).id); setImmediate(() => runImportJob(id).catch(console.error)); return { ok: true }; });
+  app.post('/imports/:id/sync', { preHandler: canRecruit }, async (req) => { await syncDriveJob(Number((req.params as any).id)); return one('SELECT * FROM import_jobs WHERE id = $1', [Number((req.params as any).id)]); });
+
+  // ---------------- Submissions (pipeline / shortlist)
+  app.post('/submissions', { preHandler: canRecruit }, async (req) => {
+    const b = req.body as any;
+    await addToRequirement(Number(b.requirement_id), Number(b.person_id), req.user!.id);
+    const sub = await one('SELECT * FROM submissions WHERE requirement_id = $1 AND person_id = $2', [b.requirement_id, b.person_id]);
+    if (b.stage || b.offered_pay) return patchSubmission(sub!.id, b, req.user!);
+    return sub;
+  });
+  app.patch('/submissions/:id', { preHandler: canRecruit }, async (req, reply) => {
+    const out = await patchSubmission(Number((req.params as any).id), req.body as any, req.user!);
+    if ((out as any)?.error) return reply.code(400).send(out);
+    return out;
+  });
+  app.post('/submissions/:id/approve-margin', { preHandler: roles('account_manager') }, async (req) => update('submissions', Number((req.params as any).id), { margin_approved_by: req.user!.id }));
+  app.post('/submissions/:id/rescore', async (req) => {
+    const s = await one('SELECT * FROM submissions WHERE id = $1', [Number((req.params as any).id)]);
+    const r = await one('SELECT * FROM requirements WHERE id = $1', [s!.requirement_id]);
+    const m = await scoreMatch(r, s!.person_id);
+    return update('submissions', s!.id, { match_score: m.score, match_reasons: m.reasons });
+  });
+
+  // ---------------- JD-aligned resume generation
+  app.get('/resume-templates', async () => RESUME_TEMPLATES);
+  app.post('/resumes/generate', { preHandler: canRecruit }, async (req) => {
+    const b = req.body as any;
+    let personId = Number(b.person_id);
+    if (b.document_id) { const d = await one('SELECT person_id FROM documents WHERE id = $1', [Number(b.document_id)]); personId = d?.person_id ?? personId; }
+    const out = await buildTailoredResume(personId, b.requirement_id ? Number(b.requirement_id) : null, b.template ?? 'standard', b.use_ai !== false);
+    if (b.submission_id) await update('submissions', Number(b.submission_id), { resume_version_id: out.version.id });
+    return { id: out.version.id, content: out.content, changes: out.changes, filename: out.filename };
+  });
+  app.post('/resumes/:id/approve', { preHandler: canRecruit }, async (req) => update('resume_versions', Number((req.params as any).id), { approved_by: req.user!.id, approved_at: new Date() }));
+  app.get('/resumes/:id/file', async (req, reply) => {
+    const v = await one('SELECT rv.*, p.full_name FROM resume_versions rv JOIN persons p ON p.id = rv.person_id WHERE rv.id = $1', [Number((req.params as any).id)]);
+    if (!v) return reply.code(404).send({ error: 'Not found' });
+    reply.header('content-type', 'application/vnd.openxmlformats-officedocument.wordprocessingml.document')
+      .header('content-disposition', `attachment; filename="${v.file_path.split('/').pop()!.replace(/^\d+-\w+-/, '')}"`);
+    return reply.send(await readFile(v.file_path));
+  });
+
+  // ---------------- Interviews
+  app.get('/interviews', async (req) => {
+    const { from, to } = req.query as any;
+    return q(`SELECT i.*, p.full_name, p.phone, r.title, c.name AS client, s.requirement_id, s.person_id FROM interviews i
+      JOIN submissions s ON s.id = i.submission_id JOIN persons p ON p.id = s.person_id JOIN requirements r ON r.id = s.requirement_id JOIN clients c ON c.id = r.client_id
+      WHERE i.start_at >= coalesce($1::timestamptz, now() - interval '30 days') AND i.start_at <= coalesce($2::timestamptz, now() + interval '60 days') ORDER BY i.start_at`, [from ?? null, to ?? null]);
+  });
+  app.post('/interviews', { preHandler: roles('recruiter', 'account_manager') }, async (req) => {
+    const b = req.body as any;
+    const start = new Date(b.start_at);
+    const end = b.end_at ? new Date(b.end_at) : new Date(start.getTime() + Number(b.duration_minutes ?? 60) * 60e3);
+    return createInterview({ submission_id: b.submission_id, round: b.round ?? 'L1', panel: b.panel, start_at: start, end_at: end, timezone: b.timezone ?? 'Asia/Kolkata', mode: b.mode ?? 'video', link: b.link, location: b.location, reminder_channels: b.reminder_channels ?? ['whatsapp', 'sms', 'email'] });
+  });
+  app.patch('/interviews/:id', { preHandler: roles('recruiter', 'account_manager') }, async (req) => updateInterview(Number((req.params as any).id), req.body as any));
+}
+
+async function patchSubmission(id: number, b: any, user: { id: number; role: string }) {
+  const s = await one(`SELECT s.*, r.bill_rate, r.rate_unit FROM submissions s JOIN requirements r ON r.id = s.requirement_id WHERE s.id = $1`, [id]);
+  if (!s) return { error: 'Submission not found' };
+  const settings = await getSettings();
+  const patch: any = pick(b, ['stage', 'expected_ctc', 'offered_pay', 'pay_unit', 'notice_days', 'available_from', 'notes', 'resume_version_id']);
+  const pay = patch.offered_pay ?? s.offered_pay, unit = patch.pay_unit ?? s.pay_unit ?? s.rate_unit;
+  const margin = marginPct(s.bill_rate, s.rate_unit, pay, unit);
+  if (margin !== null) patch.margin_pct = margin;
+  // Guardrail: an offer below the minimum margin needs an account manager's approval
+  if (patch.stage === 'offered' && margin !== null && margin < settings.min_margin_pct && !s.margin_approved_by && !['admin', 'account_manager'].includes(user.role)) {
+    return { error: `Margin ${margin}% is below the ${settings.min_margin_pct}% minimum. Ask an account manager to approve it first.` };
+  }
+  if (patch.stage === 'submitted' && !s.submitted_at) {
+    patch.submitted_at = new Date();
+    await q(`UPDATE requirements SET first_submission_at = coalesce(first_submission_at, now()), status = CASE WHEN status IN ('open','sourcing') THEN 'submitted' ELSE status END WHERE id = $1`, [s.requirement_id]);
+  }
+  if (patch.stage && ['sourced', 'screened', 'shortlisted'].includes(patch.stage)) await q(`UPDATE requirements SET status = 'sourcing' WHERE id = $1 AND status = 'open'`, [s.requirement_id]);
+  const out = await update('submissions', id, patch);
+  return { ...out, margin_warning: margin !== null && margin < settings.min_margin_pct ? `Margin ${margin}% is below the ${settings.min_margin_pct}% target` : null };
+}

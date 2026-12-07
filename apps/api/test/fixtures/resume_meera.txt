@@ -1,0 +1,16 @@
+Meera Iyer
+GenAI / ML Engineer
+meera.iyer@example.com | +91 98860 44556 | Chennai, Tamil Nadu | Remote
+
+Professional Summary
+ML engineer with 6+ years of experience building NLP and Generative AI products: RAG pipelines, LLM evaluation and MLOps.
+
+Experience
+ML Engineer – Freshworks (Remote)
+Feb 2022 - Present
+- Built RAG assistants with LangChain, pgvector and Python; FastAPI services on Kubernetes
+- Fine-tuned transformer models with PyTorch; MLflow for MLOps
+Data Scientist – Mu Sigma
+Aug 2019 - Jan 2022
+- Machine Learning models with scikit-learn and Pandas; NLP for text classification
+Skills: Python, PyTorch, LangChain, RAG, NLP, Machine Learning, MLOps, Docker, Kubernetes, SQL
