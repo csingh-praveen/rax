@@ -1,0 +1,214 @@
+/**
+ * Technical-role navigator, duplicate detection + merge, LinkedIn-style profiles.
+ */
+import { test, before, after } from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import pg from 'pg';
+
+const DB = 'rax_test_talent';
+process.env.DATABASE_URL = `postgres://rax:rax@localhost:5432/${DB}`;
+process.env.STORAGE_DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'rax-talent-'));
+process.env.NODE_ENV = 'test';
+process.env.WORKER_ENABLED = 'false';
+delete process.env.ANTHROPIC_API_KEY;
+
+let app: any; let token = ''; let db: typeof import('../src/db/index.js');
+const H = () => ({ authorization: `Bearer ${token}` });
+const call = async (method: string, url: string, payload?: any) => { const r = await app.inject({ method, url, payload, headers: H() }); return { status: r.statusCode, body: r.json() }; };
+
+before(async () => {
+  const admin = new pg.Client({ connectionString: 'postgres://rax:rax@localhost:5432/postgres' });
+  await admin.connect();
+  await admin.query(`DROP DATABASE IF EXISTS ${DB} WITH (FORCE)`);
+  await admin.query(`CREATE DATABASE ${DB}`);
+  await admin.end();
+  db = await import('../src/db/index.js');
+  await (await import('../src/db/seed.js')).seed(false);
+  app = await (await import('../src/app.js')).buildApp();
+  token = (await call('POST', '/auth/login', { email: 'admin@rax.local', password: 'admin123' })).body.token;
+});
+after(async () => { await app?.close(); await db?.pool.end(); });
+
+/** Insert a person with jobs [employer, title, start, end|null] and skills [name, months]. */
+async function person(p: any, jobs: [string, string, string, string | null][], skills: [string, number][]) {
+  const row = await db.insert('persons', { status: 'candidate', ...p });
+  for (const [employer, title, s, e] of jobs) await db.insert('employment_entries', { person_id: row.id, employer, title, start_date: s, end_date: e });
+  for (const [skill, months] of skills) await db.q('INSERT INTO person_skills (person_id, skill, months) VALUES ($1,$2,$3)', [row.id, skill, months]);
+  const { refreshTags } = await import('../src/lib/ingest.js');
+  await refreshTags(row.id);
+  return (await db.one('SELECT * FROM persons WHERE id = $1', [row.id]))!;
+}
+const ctx: Record<string, any> = {};
+
+test('roles: profiles land under the technical roles recruiters search by', async () => {
+  const java = await person({ full_name: 'Kiran Rao', current_designation: 'Senior Software Engineer', current_org: 'Infosys', total_exp_months: 96 },
+    [['Infosys', 'Senior Software Engineer', '2019-01-01', null], ['TCS', 'Software Engineer', '2016-06-01', '2018-12-31']], [['Java', 96], ['Spring Boot', 60], ['Microservices', 48], ['Python', 0]]);
+  assert.deepEqual(java.tech_roles, ['Java Developer']);
+  const azure = await person({ full_name: 'Meera Iyer', current_designation: 'Data Engineer', total_exp_months: 70 },
+    [['Fractal', 'Data Engineer', '2021-01-01', null]], [['Azure Data Factory', 40], ['Databricks', 40], ['PySpark', 40], ['SQL', 70]]);
+  assert.equal(azure.tech_roles[0], 'Azure Data Engineer');
+  const aws = await person({ full_name: 'Arjun Das', current_designation: 'AWS DevOps Engineer', total_exp_months: 80 },
+    [['Wipro', 'AWS DevOps Engineer', '2020-01-01', null]], [['AWS', 70], ['Terraform', 50], ['Kubernetes', 40], ['Jenkins', 40]]);
+  assert.equal(aws.tech_roles[0], 'AWS DevOps Engineer');
+  const ai = await person({ full_name: 'Sunita Menon', current_designation: 'Principal AI Architect', total_exp_months: 180 },
+    [['Accenture', 'Principal AI Architect', '2022-01-01', null]], [['Generative AI', 30], ['Large Language Models', 30], ['Python', 150], ['Azure', 60]]);
+  assert.equal(ai.tech_roles[0], 'AI Architect');
+  const fico = await person({ full_name: 'Vikas Gupta', current_designation: 'SAP FICO Technical Consultant', total_exp_months: 110 },
+    [['Deloitte', 'SAP FICO Technical Consultant', '2018-01-01', null]], [['SAP FICO', 100], ['SAP ABAP', 100]]);
+  assert.equal(fico.tech_roles[0], 'SAP FICO Technical Consultant');
+  assert.ok(!fico.tech_roles.includes('SAP FICO Functional Consultant'), 'ABAP keeps the functional role out');
+
+  const tree = (await call('GET', '/roles/tree')).body;
+  const role = (n: string) => tree.categories.flatMap((c: any) => c.roles).find((r: any) => r.name === n);
+  assert.equal(role('Java Developer').count, 1);
+  assert.equal(role('SAP FICO Technical Consultant').count, 1);
+  const people = (await call('POST', '/roles/people', { role: 'Azure Data Engineer' })).body;
+  assert.equal(people.total, 1);
+  assert.equal(people.results[0].name, 'Meera Iyer');
+  assert.ok(people.results[0].profile_headline);
+
+  // a custom role, then a manual override
+  await call('PUT', '/roles/custom', { roles: [{ name: 'Kafka Streaming Engineer', category: 'Data Engineering', title_keywords: ['kafka'], skills: [['Apache Kafka']] }] });
+  const { reclassifyAll } = await import('../src/lib/roles.js');
+  await reclassifyAll();
+  assert.ok((await call('GET', '/roles/tree')).body.categories.find((c: any) => c.category === 'Data Engineering').roles.some((r: any) => r.name === 'Kafka Streaming Engineer'));
+  const set = (await call('PUT', `/persons/${java.id}/roles`, { roles: ['Java Full Stack Developer'] })).body;
+  assert.deepEqual(set.tech_roles, ['Java Full Stack Developer']);
+  await reclassifyAll();
+  assert.deepEqual((await db.one('SELECT tech_roles FROM persons WHERE id = $1', [java.id]))!.tech_roles, ['Java Full Stack Developer'], 'manual choice survives reclassify');
+  ctx.java = java;
+});
+
+test('duplicates: three copies of one person cluster, a namesake does not; merge keeps everything', async () => {
+  const jobs = (infy: string): [string, string, string, string | null][] => [['Tata Consultancy Services', 'Lead Engineer', '2021-04-01', null], [infy, 'Senior Engineer', '2017-07-01', '2021-03-31']];
+  const skills: [string, number][] = [['Java', 100], ['Spring Boot', 70], ['AWS', 30]];
+  const r1 = await person({ full_name: 'Rahul Kumar Sharma', email: 'rahul.sharma@gmail.com', phone: '+91 98450 11111', city: 'Pune', resume_date: '2023-01-01', current_org: 'Tata Consultancy Services' }, jobs('Infosys Limited'), skills);
+  const r2 = await person({ full_name: 'Rahul K. Sharma', email: 'rahulsharma.work@yahoo.com', phone: '9845011111', city: 'Pune', resume_date: '2025-05-01', summary: 'Java lead with nine years in banking platforms and cloud migration.' }, jobs('Infosys Ltd'), [...skills, ['Kubernetes', 20]]);
+  const r3 = await person({ full_name: 'RAHUL SHARMA', email: 'rahulsharma@gmail.com', city: 'Pune', resume_date: '2020-01-01' }, [['Infosys', 'Senior Engineer', '2017-07-01', null]], [['Java', 30]]);
+  const namesake = await person({ full_name: 'Rahul Sharma', email: 'rsharma@hcl.com', phone: '9000000000', city: 'Noida', resume_date: '2024-01-01' },
+    [['HCL Technologies', 'QA Analyst', '2019-01-01', null], ['Wipro', 'Test Engineer', '2015-01-01', '2018-12-31']], [['Selenium', 60], ['Manual Testing', 90]]);
+
+  const scan = (await call('POST', '/tasks/dedupe_scan?wait=1', {})).body;
+  assert.equal(scan.status, 'done');
+  const list = (await call('GET', '/duplicates')).body;
+  const cluster = list.clusters.find((c: any) => c.members.some((m: any) => m.id === r1.id));
+  assert.ok(cluster, JSON.stringify(list));
+  assert.deepEqual(cluster.members.map((m: any) => m.id).sort(), [r1.id, r2.id, r3.id].sort());
+  assert.ok(!list.clusters.some((c: any) => c.members.some((m: any) => m.id === namesake.id)), 'namesake with a different career is not a duplicate');
+  assert.equal(cluster.primary, r2.id, 'newest resume is the suggested keeper');
+
+  const plan = (await call('POST', '/duplicates/plan', { primary: r2.id, ids: [r1.id, r3.id] })).body;
+  assert.equal(plan.employment.length, 2, 'Infosys Limited / Infosys Ltd / Infosys collapse into one job');
+  assert.ok(plan.alt_emails.includes('rahul.sharma@gmail.com'));
+  const merged = (await call('POST', '/duplicates/merge', { primary: r2.id, ids: [r1.id, r3.id], choices: { full_name: r1.id } })).body;
+  assert.equal(merged.ok, true, JSON.stringify(merged));
+  const p = (await call('GET', `/persons/${r2.id}`)).body;
+  assert.equal(p.person.full_name, 'Rahul Kumar Sharma', 'field choice applied');
+  assert.equal(p.person.email, 'rahulsharma.work@yahoo.com');
+  assert.ok(p.person.alt_emails.includes('rahulsharma@gmail.com'));
+  assert.equal(p.employment.length, 2);
+  assert.ok(p.skills.some((s: any) => s.skill === 'Kubernetes'));
+  assert.equal(p.skills.find((s: any) => s.skill === 'Java').months, 100);
+  assert.deepEqual(p.person.merged_from.sort(), [r1.id, r3.id].sort());
+  assert.equal((await call('GET', `/persons/${r1.id}`)).status, 404);
+  assert.equal((await call('GET', '/duplicates')).body.clusters.filter((c: any) => c.members.some((m: any) => m.id === r2.id)).length, 0);
+
+  // dismiss: a flagged pair marked "not the same person" stays away after a rescan
+  const twin = await person({ full_name: 'R. Sharma', email: 'rsharma@hcl.com', city: 'Delhi' }, [], []);
+  await call('POST', '/tasks/dedupe_scan?wait=1', {});
+  const c2 = (await call('GET', '/duplicates?min=0')).body.clusters.find((c: any) => c.members.some((m: any) => m.id === twin.id));
+  assert.ok(c2, 'same email is flagged');
+  await call('POST', '/duplicates/dismiss', { ids: [twin.id, namesake.id] });
+  await call('POST', '/tasks/dedupe_scan?wait=1', {});
+  assert.ok(!(await call('GET', '/duplicates?min=0')).body.clusters.some((c: any) => c.members.some((m: any) => m.id === twin.id)));
+  // old endpoint still merges through the new engine
+  assert.equal((await call('POST', `/persons/${twin.id}/merge-into/${namesake.id}`)).body.ok, true);
+});
+
+test('merge all safe and AI endpoints without a key', async () => {
+  const a = await person({ full_name: 'Deepa Nair', email: 'deepa.nair@gmail.com', phone: '9123456789', pan: 'ABCDE1234F' }, [['Cognizant', 'Analyst', '2018-01-01', null]], [['SQL', 50]]);
+  const b = await person({ full_name: 'Deepa Nair', email: 'd.e.e.p.a.nair@gmail.com', phone: '+91-9123456789', pan: 'abcde1234f' }, [['Cognizant', 'Analyst', '2018-01-01', null]], [['SQL', 50], ['Power BI', 20]]);
+  await call('POST', '/tasks/dedupe_scan?wait=1', {});
+  const list = (await call('GET', '/duplicates?filter=safe')).body;
+  assert.ok(list.clusters.some((c: any) => c.members.some((m: any) => m.id === a.id)), 'gmail dots, +91 and PAN case are normalised');
+  const r = (await call('POST', '/tasks/dedupe_merge_safe?wait=1', {})).body;
+  assert.ok(r.result.records_removed >= 1);
+  assert.equal(await db.one('SELECT 1 FROM persons WHERE id = ANY($1)', [[a.id, b.id]]).then((x) => !!x), true);
+  assert.equal((await db.q('SELECT id FROM persons WHERE id = ANY($1)', [[a.id, b.id]])).length, 1);
+  assert.equal((await call('POST', '/tasks/dedupe_ai', {})).status, 400);
+  assert.equal((await call('POST', `/persons/${a.id}/profile/ai`, {})).status, 400);
+});
+
+test('LinkedIn-style profile: generated headline and About, experience grouped by company, edits stick', async () => {
+  const id = ctx.java.id;
+  await db.insert('employment_entries', { person_id: id, employer: 'Infosys', title: 'Software Engineer', start_date: '2018-01-01', end_date: '2018-12-31' });
+  // put roles back to rules so the profile reflects them
+  await call('PUT', `/persons/${id}/roles`, { auto: true });
+  const prof = (await call('GET', `/persons/${id}/profile`)).body;
+  assert.match(prof.profile_headline, /Senior Software Engineer at Infosys/);
+  assert.match(prof.profile_headline, /Java/);
+  assert.match(prof.profile_about, /8\+ years/);
+  assert.equal(prof.experience[0].company, 'Infosys');
+  assert.equal(prof.experience[0].roles.length, 2, 'two roles at Infosys under one company');
+  assert.match(prof.experience[0].roles[0].range, /Jan 2019 – Present/);
+  const edited = (await call('PATCH', `/persons/${id}/profile`, { headline: 'Java Lead | Spring', about: 'Edited.' })).body;
+  assert.equal(edited.profile_source, 'edited');
+  const { refreshTags } = await import('../src/lib/ingest.js');
+  await refreshTags(id);
+  assert.equal((await db.one('SELECT profile_headline FROM persons WHERE id = $1', [id]))!.profile_headline, 'Java Lead | Spring');
+  const reset = (await call('PATCH', `/persons/${id}/profile`, { reset: true })).body;
+  assert.equal(reset.profile_source, 'auto');
+});
+
+test('AI paths (stubbed model): pair verdicts, job grouping, role picks, profile text', async () => {
+  const { config } = await import('../src/config.js');
+  const realFetch = globalThis.fetch;
+  config.llm.anthropicKey = 'test-key';
+  const reply = (obj: any) => new Response(JSON.stringify({ content: [{ type: 'text', text: JSON.stringify(obj) }] }), { status: 200 });
+  globalThis.fetch = (async (_url: any, init: any) => {
+    const prompt: string = JSON.parse(init.body).messages[0].content;
+    if (prompt.includes('de-duplicate a recruitment database')) {
+      const n = JSON.parse(prompt.slice(prompt.lastIndexOf('\n[') + 1)).length;
+      return reply({ results: Array.from({ length: n }, (_, k) => ({ pair: k, verdict: 'different', confidence: 0.9, reason: 'Different careers' })) });
+    }
+    if (prompt.includes('Group entries that are the same job')) return reply({ groups: [[0, 1], [2]] });
+    if (prompt.includes('technical roles from this exact list')) {
+      const ids = [...prompt.matchAll(/"id":(\d+)/g)].map((m) => Number(m[1]));
+      return reply({ results: ids.map((id) => ({ id, roles: ['Data Analyst', 'Not A Role'], confidence: 0.8 })) });
+    }
+    if (prompt.includes('LinkedIn-style headline')) return reply({ headline: 'Data Analyst | SQL · Power BI', about: 'Analyst with SQL and Power BI experience.' });
+    throw new Error('unexpected prompt');
+  }) as any;
+  try {
+    const x = await person({ full_name: 'Anil Kumar', city: 'Chennai', email: 'anil.k@x.com' }, [['Zoho', 'Developer', '2020-01-01', null]], [['SQL', 10]]);
+    const y = await person({ full_name: 'Anil Kumar', city: 'Chennai' }, [['Zoho Corp', 'Developer', '2020-02-01', null]], [['SQL', 10]]);
+    await call('POST', '/tasks/dedupe_scan?wait=1', { ai: false });
+    const before = (await call('GET', '/duplicates?min=0')).body.clusters.find((c: any) => c.members.some((m: any) => m.id === x.id));
+    assert.ok(before, 'same name and city flagged by rules');
+    const ai = (await call('POST', '/tasks/dedupe_ai?wait=1', {})).body;
+    assert.ok(ai.result.reviewed >= 1);
+    const after = (await call('GET', '/duplicates')).body;
+    assert.ok(!after.clusters.some((c: any) => c.members.some((m: any) => m.id === x.id)), 'AI "different" hides the pair');
+    assert.ok((await call('GET', '/duplicates?filter=ai_different')).body.clusters.some((c: any) => c.members.some((m: any) => m.id === x.id)));
+
+    const p1 = await person({ full_name: 'Job Group', resume_date: '2025-01-01' }, [['TCS', 'Engineer', '2019-01-01', null], ['Tata Consultancy Services', 'Senior Engineer', '2019-02-01', null], ['Wipro', 'Engineer', '2015-01-01', '2018-12-31']], []);
+    const p2 = await person({ full_name: 'Job Group' }, [], []);
+    const plan = (await call('POST', '/duplicates/plan', { primary: p1.id, ids: [p2.id], ai: true })).body;
+    assert.equal(plan.ai_used, true);
+    assert.equal(plan.employment.length, 2, 'TCS and Tata Consultancy Services are one job');
+
+    const z = await person({ full_name: 'Unplaced Person', current_designation: 'Analyst' }, [], [['SQL', 0]]);
+    assert.deepEqual(z.tech_roles, []);
+    const roles = (await call('POST', '/tasks/roles_ai?wait=1', {})).body;
+    assert.ok(roles.result.classified >= 1);
+    const after2 = (await db.one('SELECT tech_roles, roles_source FROM persons WHERE id = $1', [z.id]))!;
+    assert.deepEqual(after2.tech_roles, ['Data Analyst'], 'only names from the list are kept');
+    assert.equal(after2.roles_source, 'ai');
+    const prof = (await call('POST', `/persons/${z.id}/profile/ai`, {})).body;
+    assert.equal(prof.headline, 'Data Analyst | SQL · Power BI');
+    assert.equal((await db.one('SELECT profile_source FROM persons WHERE id = $1', [z.id]))!.profile_source, 'ai');
+  } finally { globalThis.fetch = realFetch; config.llm.anthropicKey = ''; }
+});

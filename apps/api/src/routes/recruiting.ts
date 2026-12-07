@@ -133,7 +133,7 @@ export default async function recruitingRoutes(app: FastifyInstance) {
     await q(`UPDATE documents SET status = 'processed', error = NULL WHERE person_id = $1 AND status = 'review'`, [id]);
     await refreshTags(id); return { ok: true };
   });
-  app.post('/persons/:id/merge-into/:target', { preHandler: canRecruit }, async (req) => mergePersons(Number((req.params as any).id), Number((req.params as any).target)));
+  app.post('/persons/:id/merge-into/:target', { preHandler: canRecruit }, async (req) => mergePersons(Number((req.params as any).id), Number((req.params as any).target), req.user?.id));
   // Likely duplicate people: same phone or email, or same name with the same city or employer
   app.get('/persons/duplicates', async () => {
     const groups = await q(`
@@ -379,32 +379,9 @@ async function patchSubmission(id: number, b: any, user: { id: number; role: str
   return { ...out, margin_warning: margin !== null && margin < settings.min_margin_pct ? `Margin ${margin}% is below the ${settings.min_margin_pct}% target` : null };
 }
 
-/** Merge person `fromId` into `toId`: documents, pipeline, skills and tags move; the newer resume's profile wins. */
-export async function mergePersons(fromId: number, toId: number) {
+/** Merge person `fromId` into `toId` (kept for the API; the dedupe engine does the work). */
+export async function mergePersons(fromId: number, toId: number, userId?: number) {
   if (fromId === toId) return { ok: false, error: 'Same person' };
-  const [from, to] = [await one('SELECT * FROM persons WHERE id = $1', [fromId]), await one('SELECT * FROM persons WHERE id = $1', [toId])];
-  if (!from || !to) return { ok: false, error: 'Person not found' };
-  const fromNewer = from.resume_date && (!to.resume_date || new Date(from.resume_date) > new Date(to.resume_date));
-  const patch: Record<string, any> = {};
-  for (const [k, v] of Object.entries(from)) {
-    if (['id', 'created_at', 'updated_at', 'tags', 'status', 'owner_id'].includes(k) || v === null || v === '' || (Array.isArray(v) && !v.length)) continue;
-    const empty = to[k] === null || to[k] === '' || (Array.isArray(to[k]) && !to[k].length);
-    if (empty || fromNewer) patch[k] = v;
-  }
-  patch.tags = [...new Set([...(to.tags ?? []), ...(from.tags ?? [])])];
-  patch.needs_review = false;
-  patch.updated_at = new Date();
-  // the profile's email/phone must be unique-ish: clear on the source first
-  await q(`UPDATE persons SET email = NULL, phone = NULL WHERE id = $1`, [fromId]);
-  await update('persons', toId, patch);
-  for (const t of ['documents', 'resume_versions', 'message_logs', 'placements', 'payouts']) await q(`UPDATE ${t} SET person_id = $2 WHERE person_id = $1`, [fromId, toId]);
-  // pipeline: keep the target's row when both are in the same requirement
-  await q(`UPDATE submissions s SET person_id = $2 WHERE person_id = $1 AND NOT EXISTS (SELECT 1 FROM submissions x WHERE x.person_id = $2 AND x.requirement_id = s.requirement_id)`, [fromId, toId]);
-  if (fromNewer) { await q('DELETE FROM employment_entries WHERE person_id = $1', [toId]); await q('UPDATE employment_entries SET person_id = $2 WHERE person_id = $1', [fromId, toId]); }
-  await q(`INSERT INTO person_skills (person_id, skill, months, last_used, source, confidence) SELECT $2, skill, months, last_used, source, confidence FROM person_skills WHERE person_id = $1
-    ON CONFLICT (person_id, skill) DO UPDATE SET months = GREATEST(person_skills.months, EXCLUDED.months), last_used = GREATEST(person_skills.last_used, EXCLUDED.last_used)`, [fromId, toId]);
-  await q('DELETE FROM persons WHERE id = $1', [fromId]);
-  await q(`UPDATE documents SET status = 'processed', error = NULL WHERE person_id = $1 AND status = 'review' AND error LIKE 'Possible duplicate%'`, [toId]);
-  await refreshTags(toId);
-  return { ok: true, id: toId };
+  const { mergeCluster } = await import('../lib/dedupe.js');
+  try { return await mergeCluster(toId, [fromId], { userId }); } catch (e: any) { return { ok: false, error: e.message }; }
 }

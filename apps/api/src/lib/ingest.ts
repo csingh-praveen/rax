@@ -1,3 +1,5 @@
+import { classifyPerson } from './roles.js';
+import { refreshProfile } from './profile.js';
 import { q, one, insert, update, pool } from '../db/index.js';
 import { extractTextFrom } from './extract.js';
 import { classifyDocument, parseResume, SENSITIVE_CLASSES, type ParsedResume } from './parser.js';
@@ -282,6 +284,9 @@ export async function refreshTags(personId: number, sourcePath?: string) {
   if (family) tags.add(`role:${family}`);
   if (family && !p.role_family) await pool.query('UPDATE persons SET role_family = $2 WHERE id = $1', [personId, family]);
   await pool.query('UPDATE persons SET tags = $2 WHERE id = $1', [personId, [...tags]]);
+  // technical-role navigator and LinkedIn-style profile follow every profile change
+  await classifyPerson(personId);
+  await refreshProfile(personId);
 }
 
 export async function addToRequirement(requirementId: number, personId: number, ownerId?: number) {

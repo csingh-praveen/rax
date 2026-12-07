@@ -4,6 +4,7 @@ import { useRouter } from 'next/navigation';
 import Link from 'next/link';
 import { Alert, Badge, Button, Card, Empty, Loading, Page, label, useApi } from '@/lib/ui';
 import { UploadResumes } from '@/components/UploadResumes';
+import { ProfileCard, Avatar } from '@/components/Profile';
 
 export default function TalentPage() {
   const router = useRouter();
@@ -11,6 +12,7 @@ export default function TalentPage() {
   const [text, setText] = useState('');
   const [q, setQ] = useState('');
   const [upload, setUpload] = useState(false);
+  const [view, setView] = useState<'cards' | 'table'>('cards');
   const { data, error, reload } = useApi(`/persons?limit=200${status ? `&status=${status}` : ''}${q ? `&text=${encodeURIComponent(q)}` : ''}`, [status, q]);
   return (
     <Page title="Contractor database" subtitle="Everyone you have worked with or could place: candidates, active contractors, bench and alumni"
@@ -18,18 +20,21 @@ export default function TalentPage() {
       <div className="row" style={{ marginBottom: 12 }}>
         <form onSubmit={(e) => { e.preventDefault(); setQ(text); }} className="row"><input style={{ width: 280 }} placeholder="Name, email, keyword…" value={text} onChange={(e) => setText(e.target.value)} /><Button type="submit">Find</Button></form>
         <div className="seg">{['', 'candidate', 'active', 'bench', 'alumni', 'do_not_engage'].map((s) => <button key={s} className={status === s ? 'on' : ''} onClick={() => setStatus(s)}>{s ? label(s) : 'All'}</button>)}</div>
+        <div className="seg"><button className={view === 'cards' ? 'on' : ''} onClick={() => setView('cards')}>Profiles</button><button className={view === 'table' ? 'on' : ''} onClick={() => setView('table')}>Table</button></div>
+        <Link href="/roles" className="small">Browse by role →</Link>
         <Link href="/sourcing" className="small">Advanced search →</Link>
       </div>
       <Alert>{error}</Alert>
-      <Card pad={false}>
+      {view === 'cards' && data?.results.length > 0 && <div className="pcard-grid">{data.results.map((p: any) => <ProfileCard key={p.id} p={p} />)}</div>}
+      {(view === 'table' || !data?.results.length) && <Card pad={false}>
         {!data ? <Loading /> : !data.results.length ? <Empty>No people yet. Import a Drive folder or upload resumes.</Empty> : (
           <div className="table-wrap"><table className="t">
-            <thead><tr><th>Name</th><th>Current role</th><th>Practice / stack</th><th>Exp</th><th>Location · mode</th><th>Availability</th><th>Status</th></tr></thead>
+            <thead><tr><th>Name</th><th>Current role</th><th>Technical role / stack</th><th>Exp</th><th>Location · mode</th><th>Availability</th><th>Status</th></tr></thead>
             <tbody>{data.results.map((p: any) => (
               <tr key={p.id} className="click" onClick={() => router.push(`/talent/${p.id}`)}>
-                <td><b>{p.name}</b>{p.needs_review && <> <Badge tone="amber">review</Badge></>}<div className="small muted">{p.title}</div></td>
+                <td><div className="row" style={{ flexWrap: 'nowrap' }}><Avatar name={p.name} size={34} /><div><b>{p.name}</b>{p.needs_review && <> <Badge tone="amber">review</Badge></>}<div className="small muted clamp2">{p.profile_headline ?? p.title}</div></div></div></td>
                 <td>{p.current_designation ?? '—'}<div className="small muted">{p.current_organisation ?? ''}{p.current_tenure ? ` · ${p.current_tenure}` : ''}</div></td>
-                <td>{p.practice ?? '—'}<div className="small muted">{(p.primary_stack ?? []).slice(0, 3).join(', ')}</div></td>
+                <td>{(p.tech_roles ?? [])[0] ?? p.practice ?? '—'}<div className="small muted">{(p.primary_stack ?? []).slice(0, 3).join(', ')}</div></td>
                 <td>{p.total_exp_years != null ? `${p.total_exp_years} yrs` : '—'}</td>
                 <td>{p.location || '—'}<div className="small muted">{p.work_mode ?? 'mode not stated'}</div></td>
                 <td><Badge tone={p.availability === 'available' ? 'green' : p.availability === 'ending_soon' ? 'amber' : 'gray'}>{p.availability}</Badge></td>
@@ -37,7 +42,7 @@ export default function TalentPage() {
               </tr>))}</tbody>
           </table></div>
         )}
-      </Card>
+      </Card>}
       {upload && <UploadResumes onClose={() => { setUpload(false); reload(); }} />}
     </Page>
   );

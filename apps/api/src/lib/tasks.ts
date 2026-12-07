@@ -1,0 +1,43 @@
+/** Long-running admin tasks (dedupe scan, AI review, reclassify) run in the background worker; status is kept in settings. */
+import { q, one } from '../db/index.js';
+import { enqueue, registerHandler } from './jobs.js';
+
+type TaskFn = (args: any) => Promise<unknown>;
+const tasks = new Map<string, TaskFn>();
+export function defineTask(name: string, fn: TaskFn) { tasks.set(name, fn); }
+
+const key = (name: string) => `task:${name}`;
+async function setStatus(name: string, v: any) {
+  await q(`INSERT INTO settings (key, value) VALUES ($1, $2) ON CONFLICT (key) DO UPDATE SET value = $2`, [key(name), JSON.stringify(v)]);
+}
+export async function taskStatus(name: string) {
+  return (await one('SELECT value FROM settings WHERE key = $1', [key(name)]))?.value ?? { status: 'idle' };
+}
+
+/** Queue a task unless the same one is already queued or running. */
+export async function startTask(name: string, args: any = {}) {
+  const s = await taskStatus(name);
+  if ((s.status === 'queued' || s.status === 'running') && Date.now() - new Date(s.at).getTime() < 6 * 3600e3) return s;
+  const next = { status: 'queued', at: new Date().toISOString(), args };
+  await setStatus(name, next);
+  await enqueue('task', { name, args }, new Date(), `task:${name}:${Date.now()}`);
+  return next;
+}
+
+/** Run inline (tests, small databases). */
+export async function runTaskNow(name: string, args: any = {}) {
+  const fn = tasks.get(name);
+  if (!fn) throw new Error(`unknown task ${name}`);
+  const started = new Date().toISOString();
+  await setStatus(name, { status: 'running', at: started, args });
+  try {
+    const result = await fn(args);
+    await setStatus(name, { status: 'done', at: started, finished: new Date().toISOString(), result });
+    return result;
+  } catch (e: any) {
+    await setStatus(name, { status: 'failed', at: started, finished: new Date().toISOString(), error: e.message });
+    throw e;
+  }
+}
+
+registerHandler('task', async ({ name, args }) => { await runTaskNow(name, args).catch(() => undefined); });

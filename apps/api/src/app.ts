@@ -7,6 +7,7 @@ import crmRoutes from './routes/crm.js';
 import recruitingRoutes from './routes/recruiting.js';
 import deliveryRoutes from './routes/delivery.js';
 import publicRoutes from './routes/public.js';
+import talentRoutes from './routes/talent.js';
 // side-effect imports register background job handlers and daily routines
 import './lib/interviews.js';
 import './lib/hr.js';
@@ -26,5 +27,6 @@ export async function buildApp() {
   await app.register(recruitingRoutes);
   await app.register(deliveryRoutes);
   await app.register(publicRoutes);
+  await app.register(talentRoutes);
   return app;
 }

@@ -1,0 +1,187 @@
+'use client';
+import { useState } from 'react';
+import Link from 'next/link';
+import { api } from '@/lib/api';
+import { Alert, Badge, Button, Field, Modal, date, inr, useAction, useApi, useForm } from '@/lib/ui';
+import { Avatar, OrgLogo } from '@/components/Profile';
+
+const yrs = (m?: number | null) => (m == null ? null : m >= 12 ? `${Math.round(m / 12 * 10) / 10} yrs` : `${m} mos`);
+const inst = (t?: string) => String(t ?? '').match(/[A-Z][\w.&' -]*?(University|Institute|College|School|Academy|IIT|NIT|IIIT|BITS)[\w ,.&'-]*/)?.[0]?.trim() ?? t ?? '';
+const url = (u: string) => (u.startsWith('http') ? u : `https://${u}`);
+
+export function LinkedInProfile({ data, onChanged, canEdit, finance }: { data: any; onChanged: () => void; canEdit: boolean; finance?: React.ReactNode }) {
+  const p = data.person;
+  const prof = useApi(`/persons/${p.id}/profile`, [p.updated_at]);
+  const [edit, setEdit] = useState(false);
+  const [roles, setRoles] = useState(false);
+  const [allSkills, setAllSkills] = useState(false);
+  const [fromResume, setFromResume] = useState(false);
+  const a = useAction();
+  const x = prof.data;
+  const location = [p.city, p.state, p.country].filter(Boolean).join(', ');
+  const edu = (p.education ?? [])[0];
+  const skills = data.skills as any[];
+  const reload = () => { prof.reload(); onChanged(); };
+  return (
+    <div className="li-wrap">
+      <div>
+        <Alert>{a.error}</Alert>
+        <div className="li-card">
+          <div className="li-banner" />
+          <div className="li-top">
+            <div className="spread" style={{ alignItems: 'flex-start' }}>
+              <Avatar name={p.full_name} size={124} />
+              <div className="li-side-orgs" style={{ marginTop: 14, maxWidth: 260 }}>
+                {p.current_org && <div><OrgLogo name={p.current_org} size={32} /><span>{p.current_org}</span></div>}
+                {edu?.text && <div><OrgLogo name={inst(edu.text)} size={32} /><span className="clamp2" style={{ fontWeight: 500 }}>{inst(edu.text)}</span></div>}
+              </div>
+            </div>
+            <div className="li-name">{p.full_name}</div>
+            <div className="li-headline">{x?.profile_headline ?? p.headline ?? p.current_designation ?? ''}</div>
+            <div className="li-meta">
+              {[location, p.total_exp_months != null ? `${yrs(p.total_exp_months)} experience` : null, p.seniority].filter(Boolean).join(' · ')}
+              {' · '}{p.email && <a href={`mailto:${p.email}`}>{p.email}</a>}{p.phone && <> · {p.phone}</>}
+              {p.linkedin_url && <> · <a href={url(p.linkedin_url)} target="_blank" rel="noreferrer">LinkedIn</a></>}
+            </div>
+            <div className="li-pills">
+              {(x?.tech_roles ?? p.tech_roles ?? []).map((r: string) => <Link key={r} className="pill blue" href={`/roles?role=${encodeURIComponent(r)}`}>{r}</Link>)}
+              {!(x?.tech_roles ?? p.tech_roles ?? []).length && <span className="pill">No role yet</span>}
+              {canEdit && <button className="linklike small" onClick={() => setRoles(true)}>change roles</button>}
+            </div>
+            <div className="li-open">
+              <b>Open to work</b> · {String(p.availability ?? 'unknown').replace(/_/g, ' ')}
+              {p.notice_days != null && ` · ${p.notice_days} days notice`}
+              {p.work_mode && ` · ${p.work_mode}${p.work_mode_verified_at ? ' (verified)' : ''}`}
+              {p.employment_type && ` · ${p.employment_type.replace(/_/g, ' ')}`}
+              {p.expected_ctc != null && ` · expects ${inr(p.expected_ctc)}`}
+            </div>
+            {canEdit && <div className="row" style={{ marginTop: 12 }}>
+              <Button small onClick={() => setEdit(true)}>Edit headline & About</Button>
+              {x?.ai_enabled && <Button small busy={a.busy} onClick={() => a.run(async () => { await api(`/persons/${p.id}/profile/ai`, { body: {} }); reload(); })}>Write with AI</Button>}
+              {x?.profile_source && x.profile_source !== 'auto' && <Button small kind="ghost" onClick={() => a.run(async () => { await api(`/persons/${p.id}/profile`, { method: 'PATCH', body: { reset: true } }); reload(); })}>Reset to generated</Button>}
+              {x?.profile_source && <span className="small muted">{x.profile_source === 'ai' ? 'Written by AI from the resume' : x.profile_source === 'edited' ? 'Edited by your team' : 'Generated from the imported resume'}</span>}
+            </div>}
+          </div>
+        </div>
+
+        <div className="li-card"><div className="li-body">
+          <div className="spread"><h2 className="li-h">About</h2>{p.summary && <button className="linklike small" onClick={() => setFromResume(!fromResume)}>{fromResume ? 'Show profile text' : 'Show resume summary'}</button>}</div>
+          <p style={{ margin: 0, whiteSpace: 'pre-line' }}>{(fromResume ? p.summary : x?.profile_about ?? p.summary) || <span className="muted">No summary yet.</span>}</p>
+        </div></div>
+
+        <div className="li-card"><div className="li-body">
+          <h2 className="li-h">Experience</h2>
+          {!x ? <span className="muted">Loading…</span> : !x.experience.length ? <span className="muted">No work history extracted.</span> : x.experience.map((g: any, i: number) => (
+            <div key={i} className="li-exp">
+              <OrgLogo name={g.company} size={48} />
+              <div style={{ flex: 1, minWidth: 0 }}>
+                {g.roles.length > 1 && <><div className="li-t">{g.company}</div><div className="li-d">{g.total}</div></>}
+                <div className={`roles ${g.roles.length > 1 ? 'multi' : ''}`}>
+                  {g.roles.map((r: any) => (
+                    <div key={r.id} className="role">
+                      <div className="li-t">{r.title ?? 'Role'}</div>
+                      {g.roles.length === 1 && <div className="li-s">{g.company}{r.employment_type ? ` · ${r.employment_type.replace(/_/g, ' ')}` : ''}</div>}
+                      <div className="li-d">{r.range}{r.duration && ` · ${r.duration}`}</div>
+                      {(r.location || r.work_mode) && <div className="li-d">{[r.location, r.work_mode].filter(Boolean).join(' · ')}</div>}
+                      {r.description && <Desc text={r.description} />}
+                    </div>))}
+                </div>
+              </div>
+            </div>))}
+        </div></div>
+
+        {(p.education ?? []).length > 0 && <div className="li-card"><div className="li-body">
+          <h2 className="li-h">Education</h2>
+          {p.education.map((e: any, i: number) => { const name = inst(e.text); const rest = name && name !== e.text ? e.text.replace(name, '').replace(/^[\s,|–-]+|[\s,|–-]+$/g, '') : ''; return <div key={i} className="li-exp"><OrgLogo name={name} size={44} /><div>
+            <div className="li-t">{name}</div>{rest && <div className="li-s">{rest}</div>}</div></div>; })}
+        </div></div>}
+
+        {(p.certifications ?? []).length > 0 && <div className="li-card"><div className="li-body">
+          <h2 className="li-h">Licenses & certifications</h2>
+          {p.certifications.map((c: string) => <div key={c} className="li-exp"><OrgLogo name={c} size={40} /><div className="li-t" style={{ alignSelf: 'center' }}>{c}</div></div>)}
+        </div></div>}
+
+        <div className="li-card"><div className="li-body">
+          <h2 className="li-h">Skills</h2>
+          {!skills.length ? <span className="muted">No skills extracted.</span> : (allSkills ? skills : skills.slice(0, 8)).map((s) => (
+            <div key={s.skill} className="li-skill">
+              <div className="li-t">{s.skill} {p.primary_stack?.includes(s.skill) && <Badge tone="blue">core</Badge>}</div>
+              <div className="li-d">{s.months ? `${yrs(s.months)} hands-on` : 'Listed on resume'}{s.last_used ? ` · last used ${String(s.last_used).slice(0, 4)}` : ''}{s.source === 'manual' ? ' · confirmed by your team' : ''}</div>
+            </div>))}
+          {skills.length > 8 && <div style={{ textAlign: 'center', marginTop: 8 }}><button className="linklike" onClick={() => setAllSkills(!allSkills)}>{allSkills ? 'Show fewer' : `Show all ${skills.length} skills`}</button></div>}
+        </div></div>
+      </div>
+
+      <div>
+        <div className="li-card"><div className="li-body">
+          <h2 className="li-h">Recruiter view</h2>
+          <dl className="kv">
+            <dt>Status</dt><dd>{p.status.replace(/_/g, ' ')}</dd>
+            <dt>Consent</dt><dd>{p.consent_status}{p.whatsapp_opt_in ? ' · WhatsApp opt-in' : ''}</dd>
+            <dt>Practice</dt><dd>{p.practice ?? '—'}</dd>
+            <dt>In role since</dt><dd>{date(p.current_start)}</dd>
+            <dt>Source</dt><dd>{p.source ?? '—'}</dd>
+            <dt>Resume date</dt><dd>{date(p.resume_date)}</dd>
+            {(x?.alt_emails?.length > 0 || x?.alt_phones?.length > 0) && <><dt>Also reachable</dt><dd className="small">{[...(x.alt_emails ?? []), ...(x.alt_phones ?? [])].join(', ')}</dd></>}
+            {x?.merged_from?.length > 0 && <><dt>Merged from</dt><dd className="small">{x.merged_from.length} duplicate record{x.merged_from.length > 1 ? 's' : ''}</dd></>}
+          </dl>
+          {finance}
+        </div></div>
+
+        {x?.possible_duplicates?.length > 0 && <div className="li-card"><div className="li-body">
+          <h2 className="li-h">Possible duplicates</h2>
+          {x.possible_duplicates.map((d: any) => <div key={d.other} className="small"><Link href={`/talent/${d.other}`}>Record #{d.other}</Link> · {d.score}% match{d.ai_verdict ? ` · AI: ${d.ai_verdict}` : ''}</div>)}
+          <Link className="small" href="/duplicates">Review on the Duplicates page</Link>
+        </div></div>}
+
+        {x?.similar?.length > 0 && <div className="li-card"><div className="li-body">
+          <h2 className="li-h">Others in {x.tech_roles[0]}</h2>
+          {x.similar.map((s: any) => (
+            <div key={s.id} className="li-person"><Avatar name={s.full_name} size={40} /><div style={{ minWidth: 0 }}>
+              <Link href={`/talent/${s.id}`} className="li-t" style={{ color: 'var(--ink)' }}>{s.full_name}</Link>
+              <div className="li-d clamp2">{s.profile_headline ?? [s.current_designation, s.current_org].filter(Boolean).join(' at ')}</div></div></div>))}
+          <Link className="small" href={`/roles?role=${encodeURIComponent(x.tech_roles[0])}`}>See everyone in this role</Link>
+        </div></div>}
+
+        <div className="li-card"><div className="li-body">
+          <h2 className="li-h">Tags</h2>
+          <div className="row" style={{ gap: 4 }}>{p.tags.map((t: string) => <span key={t} className="chip plain">{t}</span>)}</div>
+        </div></div>
+      </div>
+
+      {edit && <EditProfile id={p.id} headline={x?.profile_headline ?? ''} about={x?.profile_about ?? ''} onClose={() => setEdit(false)} onSaved={() => { setEdit(false); reload(); }} />}
+      {roles && <EditRoles id={p.id} current={x?.tech_roles ?? []} source={x?.roles_source} onClose={() => setRoles(false)} onSaved={() => { setRoles(false); reload(); }} />}
+    </div>
+  );
+}
+
+function Desc({ text }: { text: string }) {
+  const [more, setMore] = useState(false);
+  const long = text.length > 280;
+  return <div className="li-desc">{long && !more ? `${text.slice(0, 280)}…` : text}{long && <> <button className="linklike small" onClick={() => setMore(!more)}>{more ? 'less' : 'see more'}</button></>}</div>;
+}
+
+function EditProfile({ id, headline, about, onClose, onSaved }: any) {
+  const f = useForm({ headline, about }); const a = useAction();
+  return <Modal title="Headline & About" onClose={onClose}><Alert>{a.error}</Alert>
+    <div className="form"><Field label="Headline" span={2} hint={`${f.v.headline.length}/220`}><input value={f.v.headline} maxLength={220} onChange={f.set('headline')} /></Field>
+      <Field label="About" span={2}><textarea style={{ minHeight: 180 }} value={f.v.about} onChange={f.set('about')} /></Field></div>
+    <div className="modal-foot"><Button onClick={onClose}>Cancel</Button><Button kind="primary" busy={a.busy} onClick={() => a.run(async () => { await api(`/persons/${id}/profile`, { method: 'PATCH', body: f.v }); onSaved(); })}>Save</Button></div></Modal>;
+}
+
+function EditRoles({ id, current, source, onClose, onSaved }: any) {
+  const tree = useApi('/roles/tree');
+  const [sel, setSel] = useState<string[]>(current);
+  const [q, setQ] = useState('');
+  const a = useAction();
+  const all = (tree.data?.categories ?? []).flatMap((c: any) => c.roles.map((r: any) => ({ ...r, category: c.category }))).filter((r: any) => !q || r.name.toLowerCase().includes(q.toLowerCase()));
+  return <Modal title="Technical roles" onClose={onClose}><Alert>{a.error}</Alert>
+    <p className="small muted">Pick up to 5. Your choice stays even when the profile is re-scanned{source === 'manual' ? '' : ''}. “Automatic” hands it back to the rules.</p>
+    <div className="row" style={{ marginBottom: 8 }}>{sel.map((r) => <span key={r} className="pill blue">{r} <button className="linklike" onClick={() => setSel(sel.filter((x) => x !== r))}>×</button></span>)}</div>
+    <input placeholder="Find a role" value={q} onChange={(e) => setQ(e.target.value)} />
+    <div style={{ maxHeight: 280, overflow: 'auto', marginTop: 8 }} className="nav-tree">{all.map((r: any) => (
+      <div key={r.name} className={`role ${sel.includes(r.name) ? 'on' : ''}`} style={{ paddingLeft: 10 }} onClick={() => setSel(sel.includes(r.name) ? sel.filter((x) => x !== r.name) : [...sel, r.name].slice(0, 5))}>
+        <span>{r.name}</span><span className="n">{r.category}</span></div>))}</div>
+    <div className="modal-foot"><Button kind="ghost" onClick={() => a.run(async () => { await api(`/persons/${id}/roles`, { method: 'PUT', body: { auto: true } }); onSaved(); })}>Automatic</Button><span style={{ flex: 1 }} />
+      <Button onClick={onClose}>Cancel</Button><Button kind="primary" busy={a.busy} onClick={() => a.run(async () => { await api(`/persons/${id}/roles`, { method: 'PUT', body: { roles: sel } }); onSaved(); })}>Save</Button></div></Modal>;
+}

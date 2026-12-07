@@ -18,6 +18,8 @@ export interface SearchQuery {
   practices?: string[];
   seniorities?: string[];
   roleFamilies?: string[];
+  techRoles?: string[];          // technical-role navigator (any of)
+  unplaced?: boolean;            // no technical role yet
   tags?: string[];              // e.g. folder:Oracle, client:Acme (all must match)
   text?: string;                // free text over name/headline/resume
   sort?: 'relevance' | 'experience' | 'recent' | 'name';
@@ -66,6 +68,8 @@ export async function searchPersons(input: SearchQuery) {
   if (input.practices?.length) where.push(`p.practice = ANY(${p(input.practices)})`);
   if (input.seniorities?.length) where.push(`p.seniority = ANY(${p(input.seniorities)})`);
   if (input.roleFamilies?.length) where.push(`p.role_family = ANY(${p(input.roleFamilies)})`);
+  if (input.techRoles?.length) where.push(`p.tech_roles && ${p(input.techRoles)}::text[]`);
+  if (input.unplaced) where.push(`p.tech_roles = '{}'`);
   if (input.tags?.length) where.push(`p.tags @> ${p(input.tags)}::text[]`);
   if (input.expMin != null) where.push(`p.total_exp_months >= ${p(Math.round(input.expMin * 12))}`);
   if (input.expMax != null) where.push(`p.total_exp_months <= ${p(Math.round(input.expMax * 12))}`);
@@ -110,6 +114,8 @@ export async function searchPersons(input: SearchQuery) {
       total_exp_years: r.total_exp_months != null ? Number((r.total_exp_months / 12).toFixed(1)) : null,
       status: r.status, availability: r.availability, practice: r.practice, primary_stack: r.primary_stack,
       role_family: r.role_family, seniority: r.seniority,
+      tech_roles: r.tech_roles, profile_headline: r.profile_headline, linkedin_url: r.linkedin_url,
+      top_skills: mySkills.sort((x, y) => y.months - x.months).slice(0, 6).map((x) => x.skill),
       tags: r.tags, needs_review: r.needs_review,
       keyword_hits: hits,
       matched_terms: hits.filter((h) => h.found).length,

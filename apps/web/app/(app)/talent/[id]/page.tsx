@@ -5,6 +5,7 @@ import { useRouter } from 'next/navigation';
 import { api, fileUrl, getUser } from '@/lib/api';
 import { Alert, Badge, Button, Card, Empty, Field, Loading, Modal, Page, Tabs, date, dateTime, rate, useAction, useApi, useForm } from '@/lib/ui';
 import { PersonReview } from '@/components/PersonReview';
+import { LinkedInProfile } from '@/components/LinkedInProfile';
 
 export default function PersonDetail({ params }: { params: Promise<{ id: string }> }) {
   const { id } = use(params);
@@ -22,7 +23,7 @@ export default function PersonDetail({ params }: { params: Promise<{ id: string 
   const p = data.person;
   const set = (body: any) => a.run(async () => { await api(`/persons/${id}`, { method: 'PATCH', body }); reload(); });
   return (
-    <Page title={p.full_name} subtitle={<>{p.headline ?? p.current_designation ?? ''} {p.current_org && <>· {p.current_org}</>}</>}
+    <Page title={p.full_name} subtitle={<Link href="/talent">Contractor database</Link>}
       actions={<>
         <select style={{ width: 150 }} value={p.status} onChange={(e) => set({ status: e.target.value })}>{['candidate', 'active', 'bench', 'alumni', 'do_not_engage'].map((s) => <option key={s} value={s}>{s.replace(/_/g, ' ')}</option>)}</select>
         <select style={{ width: 230 }} value="" onChange={(e) => e.target.value && a.run(async () => { await api('/submissions', { body: { requirement_id: Number(e.target.value), person_id: Number(id) } }); router.push(`/requirements/${e.target.value}`); })}>
@@ -30,49 +31,11 @@ export default function PersonDetail({ params }: { params: Promise<{ id: string 
         <Button kind="primary" onClick={() => setReview(true)}>{p.needs_review ? 'Review & approve' : 'Edit profile'}</Button></>}>
       <Alert>{a.error}</Alert>
       {p.needs_review && <Alert tone="warn">This profile was created automatically and needs a quick check. {data.documents.find((d: any) => d.error)?.error}</Alert>}
-      <div className="row" style={{ marginBottom: 12 }}>
-        {p.tags.map((t: string) => <span key={t} className="chip plain">{t}</span>)}
-        <Badge tone={p.consent_status === 'given' ? 'green' : p.consent_status === 'withdrawn' ? 'red' : 'amber'}>{`consent ${p.consent_status}`}</Badge>
-        {p.whatsapp_opt_in && <Badge tone="green">WhatsApp opt-in</Badge>}
-      </div>
       <Tabs value={tab} onChange={setTab} tabs={[{ id: 'profile', label: 'Profile' }, { id: 'docs', label: `Documents (${data.documents.length})` }, { id: 'work', label: `Submissions & assignments` }, { id: 'msgs', label: 'Messages' }]} />
-      {tab === 'profile' && (
-        <div className="grid g3">
-          <Card title="Details">
-            <dl className="kv">
-              <dt>Email</dt><dd>{p.email ?? '—'}</dd><dt>Phone</dt><dd>{p.phone ?? '—'}</dd>
-              <dt>LinkedIn</dt><dd>{p.linkedin_url ? <a href={p.linkedin_url.startsWith('http') ? p.linkedin_url : `https://${p.linkedin_url}`} target="_blank" rel="noreferrer">profile</a> : '—'}</dd>
-              <dt>Location</dt><dd>{[p.city, p.state, p.country].filter(Boolean).join(', ') || '—'}</dd>
-              <dt>Work mode</dt><dd>{p.work_mode ?? 'not stated'} {p.work_mode_verified_at && <span className="small muted">(verified {date(p.work_mode_verified_at)})</span>}</dd>
-              <dt>Employment type</dt><dd>{p.employment_type ?? '—'}</dd>
-              <dt>In role since</dt><dd>{date(p.current_start)}</dd>
-              <dt>Total experience</dt><dd>{p.total_exp_months != null ? `${(p.total_exp_months / 12).toFixed(1)} yrs` : '—'}</dd>
-              <dt>Practice · seniority</dt><dd>{p.practice ?? '—'} · {p.seniority ?? '—'}</dd>
-              <dt>Notice</dt><dd>{p.notice_days != null ? `${p.notice_days} days` : '—'}</dd>
-              <dt>Availability</dt><dd>{p.availability}</dd>
-              <dt>Source</dt><dd>{p.source ?? '—'}</dd>
-            </dl>
-            {['admin', 'finance', 'hr_ops'].includes(user?.role ?? '') && <div style={{ marginTop: 12 }}>
-              <b className="small">Bank details</b><div className="small">{data.bank ? `${data.bank.account_name} · ${data.bank.account} · ${data.bank.ifsc}` : 'Not added'}</div>
-              <Button small onClick={() => setBank(true)}>{data.bank ? 'Update' : 'Add'} bank details</Button></div>}
-          </Card>
-          <Card title="Skills (years from roles where used)">
-            {data.skills.length ? data.skills.map((s: any) => (
-              <div key={s.skill} style={{ marginBottom: 6 }}>
-                <div className="spread small"><span>{p.primary_stack.includes(s.skill) ? <b>{s.skill}</b> : s.skill}</span><span className="muted">{s.months ? `${(s.months / 12).toFixed(1)} yrs` : 'listed'}{s.last_used ? ` · last ${s.last_used.slice(0, 4)}` : ''}</span></div>
-                <div className="bar"><div style={{ width: `${Math.min(100, (s.months / Math.max(1, p.total_exp_months ?? 120)) * 100)}%` }} /></div>
-              </div>)) : <Empty>No skills extracted</Empty>}
-            {p.certifications.length > 0 && <><h3 style={{ marginTop: 12 }}>Certifications</h3><ul className="small">{p.certifications.map((c: string) => <li key={c}>{c}</li>)}</ul></>}
-          </Card>
-          <Card title="Experience">
-            {data.employment.length ? <div className="timeline">{data.employment.map((e: any) => (
-              <div key={e.id} className="item"><b>{e.title ?? 'Role'}</b><span className="small">{e.employer ?? '—'} {e.location && `· ${e.location}`} {e.work_mode && <Badge>{e.work_mode}</Badge>}</span>
-                <div className="small muted">{date(e.start_date)} – {e.end_date ? date(e.end_date) : 'Present'}</div></div>))}</div> : <Empty>No employment timeline</Empty>}
-            {p.education?.length > 0 && <><h3 style={{ marginTop: 12 }}>Education</h3>{p.education.map((e: any, i: number) => <div key={i} className="small">{e.text}</div>)}</>}
-          </Card>
-          {p.summary && <Card title="Summary" style={{ gridColumn: '1 / -1' }}><p style={{ margin: 0 }}>{p.summary}</p></Card>}
-        </div>
-      )}
+      {tab === 'profile' && <LinkedInProfile data={data} onChanged={reload} canEdit={user?.role !== 'finance'}
+        finance={['admin', 'finance', 'hr_ops'].includes(user?.role ?? '') && <div style={{ marginTop: 12 }}>
+          <b className="small">Bank details</b><div className="small">{data.bank ? `${data.bank.account_name} · ${data.bank.account} · ${data.bank.ifsc}` : 'Not added'}</div>
+          <Button small onClick={() => setBank(true)}>{data.bank ? 'Update' : 'Add'} bank details</Button></div>} />}
       {tab === 'docs' && (
         <div className="grid g2">
           <Card title="Source documents" pad={false}>

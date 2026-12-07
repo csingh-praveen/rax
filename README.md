@@ -93,6 +93,13 @@ Invoices are produced from an Excel template, so they look exactly like the invo
 - **One invoice per contractor** by default (as in the template); switch to one per PO in Settings or per client.
 - **Working days:** monthly invoices bill *days billed ÷ working days × monthly rate*. Edit a month's working days (client holidays) on the Timesheets page before invoicing.
 
+## Candidate database: roles, duplicates, profiles
+
+- **Browse by role** (`/roles`): every profile is placed under up to three of ~75 technical roles (Java Developer, Azure / AWS / GCP Data Engineer, AWS DevOps Engineer, AI Architect, GenAI Engineer, SAP FICO Technical / Functional Consultant, Oracle Fusion HCM, Salesforce Developer…), grouped by practice. Placement uses the current and past job titles plus hands-on skills (every skill group of a role must be present; years of use count). Add your own roles with **Add a role**; change a person's roles on their profile (manual choices are kept). With AI set up, **AI: place unplaced** classifies profiles the rules could not place, choosing only from the same list.
+- **Duplicates** (`/duplicates`): a scan runs after every import (and on demand). Records are compared on email (Gmail dots and `+tags` ignored), phone (last 10 digits), LinkedIn, PAN, name (initials and spelling variants), employers with joining dates, education, skills and city; different PAN or LinkedIn counts against a match. Matches are grouped, so three copies merge in one step. With AI set up, look-alike pairs are checked by the model (same / different person) and "different" pairs are hidden. **Review & merge** shows a field-by-field plan (choose the keeper and any field), the combined job history (TCS and Tata Consultancy Services become one job; AI can do this grouping) and what moves; nothing is lost: extra emails and phones stay on the profile, skills keep the longest experience, documents, pipeline, assignments and messages move across. **Merge all safe** merges groups that share a hard identifier and a matching career.
+- **LinkedIn-style profiles**: headline, About, experience grouped by company with durations, education, certifications, skills with years, roles, similar people and possible duplicates. The headline and About are generated from the imported resume (rules), can be written by AI (**Write with AI**, facts only) or edited by your team; edits are never overwritten.
+- AI uses `ANTHROPIC_API_KEY` in `.env`. Without it everything works on rules.
+
 ## How the resume pipeline works
 
 Each uploaded or imported file is processed in this order:

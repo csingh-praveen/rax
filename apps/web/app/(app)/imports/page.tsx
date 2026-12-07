@@ -13,7 +13,6 @@ export default function ImportsPage() {
   const jobs = useApi<any[]>('/imports');
   const review = useApi<any[]>('/documents?status=review');
   const failed = useApi<any[]>('/documents?status=failed');
-  const dupes = useApi<any[]>(tab === 'duplicates' ? '/persons/duplicates' : null, [tab]);
   const settings = useApi('/settings');
   const [kind, setKind] = useState<'drive' | 'local'>('drive');
   const [folder, setFolder] = useState('');
@@ -27,7 +26,7 @@ export default function ImportsPage() {
   useEffect(() => { if (!running) return; const t = setInterval(() => { jobs.reload(); review.reload(); failed.reload(); }, 2500); return () => clearInterval(t); }, [running]); // eslint-disable-line
   const start = () => a.run(async () => { await api('/imports', { body: { kind, folder_ref: folder, send_consent: consent } }); setFolder(''); jobs.reload(); setTab('jobs'); });
   const act = (path: string, msg: (r: any) => string) => a.run(async () => { const r = await api(path, { body: {} }); setInfo(msg(r)); jobs.reload(); });
-  const merge = (from: number, into: number) => a.run(async () => { const r = await api(`/persons/${from}/merge-into/${into}`, { body: {} }); if (!r.ok) throw new Error(r.error); dupes.reload(); review.reload(); setInfo('Merged'); });
+  const merge = (from: number, into: number) => a.run(async () => { const r = await api(`/persons/${from}/merge-into/${into}`, { body: {} }); if (!r.ok) throw new Error(r.error); review.reload(); setInfo('Merged'); });
   const driveReady = settings.data?.integrations?.googleDrive;
   return (
     <Page title="Imports & review" subtitle="Bring in your resume archive, then check what the parser was unsure about and merge duplicate people"
@@ -89,18 +88,7 @@ export default function ImportsPage() {
             <td>{d.person_id && <Button small kind="primary" onClick={() => setReviewId(d.person_id)}>Review</Button>}</td></tr>)}
         </tbody></table></div>)}</Card>}
 
-      {tab === 'duplicates' && <Card pad={false}>{!dupes.data ? <Loading /> : !dupes.data.length ? <Empty>No likely duplicates found</Empty> : (
-        <div className="table-wrap"><table className="t"><thead><tr><th>Why</th><th>Person A</th><th>Person B</th><th></th></tr></thead><tbody>
-          {dupes.data.map((p, i) => {
-            const cell = (x: any) => <><Link href={`/talent/${x.id}`}><b>{x.full_name}</b></Link><div className="small muted">{x.email ?? '—'} · {x.phone ?? '—'}</div><div className="small muted">{x.current_designation ?? ''}{x.current_org ? ` at ${x.current_org}` : ''} · {x.city ?? '—'} · {years(x.total_exp_months)} · {x.documents} doc(s){x.resume_date ? ` · resume ${dateTime(x.resume_date)}` : ''}</div></>;
-            const newerA = p.a.resume_date && (!p.b.resume_date || p.a.resume_date > p.b.resume_date);
-            return (
-              <tr key={i}><td className="small">{p.reasons}</td><td>{cell(p.a)}</td><td>{cell(p.b)}</td>
-                <td><div className="stack" style={{ gap: 6 }}>
-                  <Button small kind={newerA ? 'ghost' : 'primary'} onClick={() => merge(p.a.id, p.b.id)}>Merge A into B</Button>
-                  <Button small kind={newerA ? 'primary' : 'ghost'} onClick={() => merge(p.b.id, p.a.id)}>Merge B into A</Button></div></td></tr>);
-          })}
-        </tbody></table><p className="small muted" style={{ padding: '0 16px' }}>Merging moves documents, pipeline entries, skills and tags; the profile with the newer resume sets the details.</p></div>)}</Card>}
+      {tab === 'duplicates' && <Card><p style={{ margin: 0 }}>Duplicate people are now handled on the <Link href="/duplicates">Duplicates</Link> page: grouped records, AI checks, a field-by-field merge preview and one-click merging of the safe ones. A scan runs automatically after every import.</p></Card>}
 
       {tab === 'failed' && <Card pad={false}>{!(failed.data ?? []).length ? <Empty>No failures</Empty> : <table className="t"><tbody>{failed.data!.map((d) => <tr key={d.id}><td>{d.filename}<div className="small muted">{d.source_path}</div></td><td className="small">{d.error}</td></tr>)}</tbody></table>}</Card>}
 

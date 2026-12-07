@@ -1,0 +1,113 @@
+import type { FastifyInstance } from 'fastify';
+import { q, one } from '../db/index.js';
+import { roles } from '../lib/auth.js';
+import { llmEnabled } from '../lib/llm.js';
+import { roleTree, allRoles, reclassifyAll, aiClassify, rawCustomRoles, saveCustomRoles, ROLES } from '../lib/roles.js';
+import { scanDuplicates, aiReviewPairs, clusters, mergePlan, mergeCluster, mergeAllSafe, dismissPairs } from '../lib/dedupe.js';
+import { refreshProfile, aiProfile, groupExperience } from '../lib/profile.js';
+import { searchPersons } from '../lib/search.js';
+import { defineTask, startTask, runTaskNow, taskStatus } from '../lib/tasks.js';
+import { refreshTags } from '../lib/ingest.js';
+
+const canRecruit = roles('recruiter', 'account_manager', 'hr_ops');
+
+// ---------------------------------------------------------------- background tasks
+defineTask('dedupe_scan', async (args) => {
+  let ids: number[] | undefined;
+  if (args?.importJobId) ids = (await q('SELECT DISTINCT person_id FROM documents WHERE import_job_id = $1 AND person_id IS NOT NULL', [args.importJobId])).map((r) => r.person_id);
+  const r = await scanDuplicates(ids?.length ? ids : undefined);
+  if (llmEnabled() && args?.ai !== false) Object.assign(r, await aiReviewPairs(Number(args?.aiLimit ?? 60)).catch((e) => ({ ai_error: e.message })));
+  return r;
+});
+defineTask('dedupe_ai', async (args) => aiReviewPairs(Number(args?.limit ?? 200)));
+defineTask('dedupe_merge_safe', async (args) => mergeAllSafe(args?.userId));
+defineTask('roles_reclassify', async (args) => reclassifyAll(!!args?.force));
+defineTask('roles_ai', async (args) => {
+  const ids = (await q(`SELECT id FROM persons WHERE status <> 'do_not_engage' ${args?.all ? '' : "AND tech_roles = '{}'"} ORDER BY id LIMIT $1`, [Number(args?.limit ?? 2000)])).map((r) => r.id);
+  return aiClassify(ids);
+});
+defineTask('profiles_refresh', async () => {
+  const ids = (await q(`SELECT id FROM persons WHERE coalesce(profile_source, 'auto') = 'auto' ORDER BY id`)).map((r) => r.id);
+  for (const id of ids) await refreshProfile(id);
+  return { refreshed: ids.length };
+});
+defineTask('profiles_ai', async (args) => {
+  const ids = (await q(`SELECT id FROM persons WHERE coalesce(profile_source, 'auto') = 'auto' ${args?.role ? 'AND $2 = ANY(tech_roles)' : ''} ORDER BY resume_date DESC NULLS LAST LIMIT $1`,
+    args?.role ? [Number(args?.limit ?? 200), args.role] : [Number(args?.limit ?? 200)])).map((r) => r.id);
+  let done = 0, failed = 0;
+  for (const id of ids) { try { await aiProfile(id); done++; } catch { failed++; } }
+  return { written: done, failed };
+});
+const TASKS = ['dedupe_scan', 'dedupe_ai', 'dedupe_merge_safe', 'roles_reclassify', 'roles_ai', 'profiles_refresh', 'profiles_ai'];
+
+export default async function talentRoutes(app: FastifyInstance) {
+  app.get('/tasks/:name', async (req) => taskStatus((req.params as any).name));
+  app.post('/tasks/:name', { preHandler: canRecruit }, async (req, reply) => {
+    const name = (req.params as any).name;
+    if (!TASKS.includes(name)) return reply.code(404).send({ error: 'Unknown task' });
+    if (/_ai$/.test(name) && !llmEnabled()) return reply.code(400).send({ error: 'AI is not configured. Add ANTHROPIC_API_KEY to the .env file and restart.' });
+    const args = { ...(req.body as any ?? {}), userId: req.user?.id };
+    return (req.query as any).wait === '1' ? { status: 'done', result: await runTaskNow(name, args) } : startTask(name, args);
+  });
+
+  // ---------------- Technical-role navigator
+  app.get('/roles/tree', async () => ({ ...(await roleTree()), ai_enabled: llmEnabled() }));
+  app.get('/roles/definitions', async () => ({
+    builtIn: ROLES.map((r) => ({ name: r.name, category: r.category, title: r.title?.source ?? null, skills: r.skills, without: r.without ?? [] })),
+    custom: await rawCustomRoles(),
+  }));
+  app.put('/roles/custom', { preHandler: roles('account_manager', 'recruiter') }, async (req, reply) => {
+    try { const saved = await saveCustomRoles((req.body as any)?.roles ?? []); await startTask('roles_reclassify', {}); return saved; }
+    catch (e: any) { return reply.code(400).send({ error: e.message }); }
+  });
+  app.post('/roles/people', async (req) => {
+    const b = (req.body ?? {}) as any;
+    const res: any = await searchPersons({ ...b, techRoles: b.role === '__unplaced' ? undefined : b.role ? [b.role] : undefined, unplaced: b.role === '__unplaced', limit: Math.min(Number(b.limit ?? 24), 60), facets: true });
+    return res;
+  });
+  app.put('/persons/:id/roles', { preHandler: canRecruit }, async (req, reply) => {
+    const id = Number((req.params as any).id);
+    const names = new Set((await allRoles()).map((r) => r.name));
+    const list = ((req.body as any)?.roles ?? []).filter((r: string) => names.has(r)).slice(0, 5);
+    if ((req.body as any)?.auto) { await q(`UPDATE persons SET roles_source = 'rules' WHERE id = $1`, [id]); await refreshTags(id); return one('SELECT tech_roles, roles_source FROM persons WHERE id = $1', [id]); }
+    if (!list.length && (req.body as any)?.roles?.length) return reply.code(400).send({ error: 'Unknown role' });
+    return one(`UPDATE persons SET tech_roles = $2, roles_source = 'manual' WHERE id = $1 RETURNING tech_roles, roles_source`, [id, list]);
+  });
+
+  // ---------------- LinkedIn-style profile
+  app.get('/persons/:id/profile', async (req, reply) => {
+    const id = Number((req.params as any).id);
+    const p = await one('SELECT id, profile_headline, profile_about, profile_source, tech_roles, role_scores, roles_source, alt_emails, alt_phones, merged_from FROM persons WHERE id = $1', [id]);
+    if (!p) return reply.code(404).send({ error: 'Not found' });
+    const jobs = await q('SELECT * FROM employment_entries WHERE person_id = $1 ORDER BY end_date DESC NULLS FIRST, start_date DESC NULLS LAST', [id]);
+    const similar = p.tech_roles?.length ? await q(`SELECT id, full_name, profile_headline, current_designation, current_org, city, total_exp_months FROM persons
+      WHERE id <> $1 AND tech_roles && $2 AND status <> 'do_not_engage' ORDER BY (tech_roles[1] = $3) DESC, coalesce(resume_date, updated_at) DESC LIMIT 5`, [id, p.tech_roles, p.tech_roles[0]]) : [];
+    const dupes = await q(`SELECT CASE WHEN a = $1 THEN b ELSE a END AS other, score, ai_verdict FROM dedupe_pairs WHERE status = 'open' AND (a = $1 OR b = $1) AND score >= 60 ORDER BY score DESC LIMIT 5`, [id]);
+    return { ...p, experience: groupExperience(jobs), similar, possible_duplicates: dupes, ai_enabled: llmEnabled() };
+  });
+  app.patch('/persons/:id/profile', { preHandler: canRecruit }, async (req) => {
+    const id = Number((req.params as any).id); const b = req.body as any;
+    if (b.reset) { await refreshProfile(id, true); return one('SELECT profile_headline, profile_about, profile_source FROM persons WHERE id = $1', [id]); }
+    return one(`UPDATE persons SET profile_headline = $2, profile_about = $3, profile_source = 'edited' WHERE id = $1 RETURNING profile_headline, profile_about, profile_source`,
+      [id, String(b.headline ?? '').slice(0, 220), String(b.about ?? '').slice(0, 2600)]);
+  });
+  app.post('/persons/:id/profile/ai', { preHandler: canRecruit }, async (req, reply) => {
+    try { return await aiProfile(Number((req.params as any).id)); } catch (e: any) { return reply.code(400).send({ error: e.message }); }
+  });
+
+  // ---------------- Duplicates
+  app.get('/duplicates', async (req) => {
+    const { filter, min } = req.query as any;
+    return { ...(await clusters({ filter, minConfidence: min ? Number(min) : undefined })), scan: await taskStatus('dedupe_scan'), ai: await taskStatus('dedupe_ai'), merge: await taskStatus('dedupe_merge_safe') };
+  });
+  app.post('/duplicates/plan', { preHandler: canRecruit }, async (req, reply) => {
+    const b = req.body as any;
+    try { return await mergePlan(Number(b.primary), (b.ids ?? []).map(Number), !!b.ai); } catch (e: any) { return reply.code(400).send({ error: e.message }); }
+  });
+  app.post('/duplicates/merge', { preHandler: canRecruit }, async (req, reply) => {
+    const b = req.body as any;
+    try { return await mergeCluster(Number(b.primary), (b.ids ?? []).map(Number), { choices: b.choices, useAi: !!b.ai, userId: req.user?.id }); }
+    catch (e: any) { return reply.code(400).send({ error: e.message }); }
+  });
+  app.post('/duplicates/dismiss', { preHandler: canRecruit }, async (req) => dismissPairs(((req.body as any).ids ?? []).map(Number), req.user?.id));
+}
