@@ -31,6 +31,24 @@ docker compose exec api node dist/db/seed.js --demo   # optional demo data
 
 Open http://localhost:3000. Sign in with `admin@rax.local` / `admin123` (change it in Settings → Users). With demo data you also get `am@`, `recruiter@`, `hr@` and `finance@rax.local`, all with the password `demo123`.
 
+## Deploy to Google Cloud
+
+One script sets up Cloud Run (API and web), Cloud SQL for PostgreSQL 16, a Cloud Storage bucket for documents, Secret Manager and Artifact Registry. Run it in **Google Cloud Shell**, which is already signed in to your account:
+
+```bash
+git clone https://github.com/csingh-praveen/rax && cd rax
+PROJECT_ID=<your-project-id> bash deploy/gcp/deploy.sh
+# options: REGION=asia-south1 (default, Mumbai)  DB_TIER=db-g1-small  LOAD_DEMO_DATA=true  ADMIN_EMAIL=you@company.com
+```
+
+- The first run takes about 15–20 minutes, mostly creating the Cloud SQL instance. Re-running the script builds and deploys the latest code.
+- When it finishes, it prints the app URL. The admin password is generated and stored in Secret Manager: `gcloud secrets versions access latest --secret rax-admin-password`.
+- Database password, JWT secret and the data-encryption key are also generated into Secret Manager. Nothing secret is stored in the repository.
+- Documents live in `gs://<project>-rax-files`, mounted into the API. For a server-folder import, upload folders to `gs://<project>-rax-files/import/`.
+- Add integrations (AI, WhatsApp, MSG91, SMTP, Google Drive key) with `bash deploy/gcp/set-integrations.sh`. It stores each value in Secret Manager.
+- **Costs:** the API runs one always-on instance (`--min-instances 1`, CPU always allocated) so reminders and chasers fire on time. Together with the Cloud SQL instance, these are the fixed monthly costs. The web service scales to zero. Check the GCP pricing calculator for your region.
+- **Custom domain:** map one with `gcloud beta run domain-mappings create --service rax-web --domain app.yourdomain.com --region asia-south1`, or put a load balancer in front. Then re-run the script so `PUBLIC_WEB_URL` matches.
+
 ## Local development
 
 Requires Node 22+ and PostgreSQL 16.

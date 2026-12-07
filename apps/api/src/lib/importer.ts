@@ -24,8 +24,11 @@ function tally(c: Counts, r: IngestResult) {
 }
 
 export function driveClient(): drive_v3.Drive {
-  if (!config.google.serviceAccountFile) throw new Error('Google Drive is not configured: set GOOGLE_SERVICE_ACCOUNT_FILE and share the folder with the service account email');
-  const auth = new GoogleAuth({ keyFile: config.google.serviceAccountFile, scopes: ['https://www.googleapis.com/auth/drive.readonly'] });
+  const scopes = ['https://www.googleapis.com/auth/drive.readonly'];
+  let auth: GoogleAuth;
+  if (config.google.serviceAccountJson) auth = new GoogleAuth({ credentials: JSON.parse(config.google.serviceAccountJson), scopes });
+  else if (config.google.serviceAccountFile) auth = new GoogleAuth({ keyFile: config.google.serviceAccountFile, scopes });
+  else throw new Error('Google Drive is not configured: set GOOGLE_DRIVE_KEY_JSON or GOOGLE_SERVICE_ACCOUNT_FILE and share the folder with the service account email');
   return driveApi({ version: 'v3', auth });
 }
 

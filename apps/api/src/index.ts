@@ -1,6 +1,6 @@
 import { buildApp } from './app.js';
 import { config } from './config.js';
-import { migrate } from './db/migrate.js';
+import { seed } from './db/seed.js';
 import { startWorker } from './lib/jobs.js';
 
 if (process.env.NODE_ENV === 'production' && (config.jwtSecret === 'dev-secret-change-me' || !process.env.DATA_KEY)) {
@@ -8,6 +8,7 @@ if (process.env.NODE_ENV === 'production' && (config.jwtSecret === 'dev-secret-c
   process.exit(1);
 }
 const app = await buildApp();
-await migrate();
+// migrations + first admin user (from ADMIN_EMAIL / ADMIN_PASSWORD); LOAD_DEMO_DATA=true also loads sample data once
+await seed(process.env.LOAD_DEMO_DATA === 'true');
 if (config.workerEnabled) startWorker(config.workerIntervalMs);
 await app.listen({ port: config.port, host: '0.0.0.0' });

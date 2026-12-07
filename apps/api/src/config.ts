@@ -4,7 +4,8 @@ const env = process.env;
 
 export const config = {
   port: Number(env.PORT ?? 4000),
-  databaseUrl: env.DATABASE_URL ?? 'postgres://rax:rax@localhost:5432/rax',
+  // DATABASE_URL, or the standard PGHOST/PGUSER/PGPASSWORD/PGDATABASE variables (used on Cloud Run with the Cloud SQL socket)
+  databaseUrl: env.DATABASE_URL ?? (env.PGHOST ? undefined : 'postgres://rax:rax@localhost:5432/rax'),
   jwtSecret: env.JWT_SECRET ?? 'dev-secret-change-me',
   publicWebUrl: env.PUBLIC_WEB_URL ?? 'http://localhost:3000',
   storageDir: path.resolve(env.STORAGE_DIR ?? './storage'),
@@ -42,6 +43,8 @@ export const config = {
   google: {
     // Path to a service-account JSON key; share the Drive folders with its client_email.
     serviceAccountFile: env.GOOGLE_SERVICE_ACCOUNT_FILE ?? '',
+    // or the key JSON itself (e.g. from Secret Manager on Cloud Run)
+    serviceAccountJson: env.GOOGLE_DRIVE_KEY_JSON ?? '',
   },
 };
 
@@ -50,5 +53,5 @@ export const integrationStatus = () => ({
   whatsapp: !!(config.whatsapp.token && config.whatsapp.phoneNumberId),
   sms: !!config.sms.msg91AuthKey,
   email: !!config.smtp.host,
-  googleDrive: !!config.google.serviceAccountFile,
+  googleDrive: !!(config.google.serviceAccountFile || config.google.serviceAccountJson),
 });
