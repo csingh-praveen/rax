@@ -6,6 +6,10 @@ import { runInvoices, recordPayment, runPayouts, markPayoutPaid, payoutBankCsv, 
 import { notifyPerson } from '../lib/messaging.js';
 import { saveFile, readFile } from '../lib/storage.js';
 import { periodLabel } from '../lib/hr.js';
+import { renderInvoiceXlsx, renderInvoicePdf, listTemplates, uploadTemplate, setMaster, deleteTemplate, previewTemplate, templateBytes, templateFor, PLACEHOLDER_HELP, templateWarnings } from '../lib/invoiceTemplate.js';
+
+const XLSX = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
+const disposition = (name: string) => `attachment; filename="${name.replace(/[^\x20-\x7e]/g, '_').replace(/"/g, '')}"; filename*=UTF-8''${encodeURIComponent(name)}`;
 
 const pick = (b: any, keys: string[]) => Object.fromEntries(keys.filter((k) => b[k] !== undefined).map((k) => [k, b[k] === '' ? null : b[k]]));
 const hr = roles('hr_ops', 'account_manager');
@@ -55,6 +59,16 @@ export default async function deliveryRoutes(app: FastifyInstance) {
     if (!ts?.attachment_path) return reply.code(404).send({ error: 'No attachment' });
     return reply.header('content-disposition', `attachment; filename="${ts.attachment_path.split('/').pop()}"`).send(await readFile(ts.attachment_path));
   });
+  // Working days for the month (client holidays): only before the timesheet is invoiced
+  app.patch('/timesheets/:id', { preHandler: hr }, async (req, reply) => {
+    const id = Number((req.params as any).id);
+    const ts = await one('SELECT * FROM timesheets WHERE id = $1', [id]);
+    if (!ts) return reply.code(404).send({ error: 'Not found' });
+    if (ts.invoice_id) return reply.code(400).send({ error: 'Already invoiced: cancel the invoice first' });
+    const b = pick(req.body, ['billable_days']);
+    if (b.billable_days !== undefined && !(Number(b.billable_days) > 0 && Number(b.billable_days) <= 31)) return reply.code(400).send({ error: 'Working days must be between 1 and 31' });
+    return update('timesheets', id, b);
+  });
   app.post('/timesheets/:id/submit', { preHandler: roles(...DELIVERY) }, async (req, reply) => {
     try { return await submitTimesheet(Number((req.params as any).id), pick(req.body, ['hours', 'ot_hours', 'days_worked', 'notes'])); }
     catch (e: any) { return reply.code(400).send({ error: e.message }); }
@@ -83,6 +97,50 @@ export default async function deliveryRoutes(app: FastifyInstance) {
     return { invoice, lines: await q('SELECT * FROM invoice_lines WHERE invoice_id = $1 ORDER BY id', [id]), payments: await q('SELECT * FROM payments WHERE invoice_id = $1 ORDER BY paid_on', [id]) };
   });
   app.get('/invoices/:id/html', { preHandler: fin }, async (req, reply) => reply.type('text/html').send(await invoiceHtml(Number((req.params as any).id))));
+  app.get('/invoices/:id/xlsx', { preHandler: fin }, async (req, reply) => {
+    const x = await renderInvoiceXlsx(Number((req.params as any).id));
+    return reply.header('content-type', XLSX).header('content-disposition', disposition(x.filename)).header('x-template', encodeURIComponent(x.template)).send(x.buf);
+  });
+  app.get('/invoices/:id/pdf', { preHandler: fin }, async (req, reply) => {
+    const x = await renderInvoicePdf(Number((req.params as any).id));
+    if (!x) return reply.code(501).send({ error: 'PDF export needs LibreOffice on the server. Download the Excel file instead.' });
+    return reply.header('content-type', 'application/pdf').header('content-disposition', disposition(x.filename).replace(/^attachment/, 'inline')).send(x.buf);
+  });
+
+  // ---------------- Invoice templates (master + per-client overrides)
+  app.get('/invoice-templates', { preHandler: fin }, async () => ({ templates: (await listTemplates()).map((t: any) => ({ ...t, warnings: t.built_in ? [] : templateWarnings(t.placeholders) })), placeholders: PLACEHOLDER_HELP }));
+  app.post('/invoice-templates', { preHandler: roles('admin', 'finance') }, async (req, reply) => {
+    let name = '', filename = '', buf: Buffer | null = null, master = false;
+    for await (const part of req.parts()) {
+      if (part.type === 'file') { filename = part.filename; buf = await part.toBuffer(); }
+      else if (part.fieldname === 'name') name = String(part.value ?? '');
+      else if (part.fieldname === 'make_master') master = String(part.value) === 'true';
+    }
+    if (!buf) return reply.code(400).send({ error: 'Choose an .xlsx file' });
+    try {
+      const t: any = await uploadTemplate(name, filename, buf, req.user?.id);
+      if (master) await setMaster(t.id);
+      return { ...t, is_master: master };
+    } catch (e: any) { return reply.code(400).send({ error: e.message }); }
+  });
+  app.post('/invoice-templates/:id/master', { preHandler: roles('admin', 'finance') }, async (req, reply) => {
+    try { return await setMaster(Number((req.params as any).id)); } catch (e: any) { return reply.code(400).send({ error: e.message }); }
+  });
+  app.patch('/invoice-templates/:id', { preHandler: roles('admin', 'finance') }, async (req) => update('invoice_templates', Number((req.params as any).id), pick(req.body, ['name'])));
+  app.delete('/invoice-templates/:id', { preHandler: roles('admin', 'finance') }, async (req, reply) => {
+    try { return await deleteTemplate(Number((req.params as any).id)); } catch (e: any) { return reply.code(400).send({ error: e.message }); }
+  });
+  app.get('/invoice-templates/:id/file', { preHandler: fin }, async (req, reply) => {
+    const t = await one('SELECT * FROM invoice_templates WHERE id = $1', [Number((req.params as any).id)]);
+    if (!t) return reply.code(404).send({ error: 'Not found' });
+    return reply.header('content-type', XLSX).header('content-disposition', disposition(`${t.name}.xlsx`)).send(await templateBytes(t));
+  });
+  app.get('/invoice-templates/:id/sample', { preHandler: fin }, async (req, reply) => {
+    try { const x = await previewTemplate(Number((req.params as any).id)); return reply.header('content-type', XLSX).header('content-disposition', disposition(x.filename)).send(x.buf); }
+    catch (e: any) { return reply.code(400).send({ error: e.message }); }
+  });
+  app.get('/clients/:id/invoice-template', { preHandler: fin }, async (req) => templateFor(Number((req.params as any).id)));
+
   app.post('/invoices/run', { preHandler: fin }, async (req) => {
     const b = req.body as any;
     return runInvoices(b.period_start, b.period_end, b.client_id ? Number(b.client_id) : undefined);

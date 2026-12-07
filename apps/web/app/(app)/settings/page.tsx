@@ -1,11 +1,13 @@
 'use client';
-import { useEffect, useState } from 'react';
-import { api, getUser } from '@/lib/api';
+import { useEffect, useRef, useState } from 'react';
+import { api, fileUrl, getUser } from '@/lib/api';
 import { Alert, Badge, Button, Card, Field, Loading, Modal, Page, useAction, useApi, useForm } from '@/lib/ui';
 
 const FIELDS: [string, string, string?][] = [
-  ['company_name', 'Company name'], ['company_gstin', 'Company GSTIN'], ['company_state_code', 'GST state code', 'e.g. 29 for Karnataka'], ['company_address', 'Address'],
-  ['invoice_prefix', 'Invoice prefix'], ['gst_rate', 'GST rate (%)'], ['sac_code', 'SAC code', 'Confirm with your CA'], ['min_margin_pct', 'Minimum margin (%)', 'Offers below this need account manager approval'],
+  ['company_name', 'Company name'], ['company_gstin', 'Company GSTIN'], ['company_pan', 'Company PAN', 'Defaults to the PAN inside the GSTIN'], ['company_state_code', 'GST state code', 'e.g. 29 for Karnataka'], ['company_address', 'Address'],
+  ['invoice_prefix', 'Invoice prefix', 'e.g. SD'], ['invoice_number_format', 'Invoice number format', '{prefix}/{fy_short}/{seq:3} gives SD/26-27/038. Also {fy} = 2026-27'],
+  ['invoice_next_seq', 'Next invoice number', 'Optional: continue from your old series, e.g. 39'],
+  ['gst_rate', 'GST rate (%)'], ['sac_code', 'SAC code', 'Confirm with your CA'], ['service_description', 'Service description (on invoices)'], ['min_margin_pct', 'Minimum margin (%)', 'Offers below this need account manager approval'],
   ['default_tds_pct', 'Default TDS on payouts (%)', 'Confirm the section and rate with your CA'], ['timesheet_due_day', 'Remind contractors from (days before month end)'], ['escalate_after_days', 'Escalate overdue timesheets after (days)'],
   ['bank_name', 'Bank name (on invoices)'], ['bank_account', 'Bank account (on invoices)'], ['bank_ifsc', 'IFSC (on invoices)'],
 ];
@@ -27,11 +29,15 @@ export default function SettingsPage() {
       <div className="grid g2">
         <Card title="Company & billing rules" actions={isAdmin && <Button kind="primary" small busy={a.busy} onClick={() => a.run(async () => {
           const num = ['gst_rate', 'min_margin_pct', 'default_tds_pct', 'timesheet_due_day', 'escalate_after_days'];
-          await api('/settings', { method: 'PUT', body: Object.fromEntries(Object.entries(f.v).map(([k, v]) => [k, num.includes(k) ? Number(v) : v])) }); setSaved(true); reload(); })}>Save</Button>}>
+          await api('/settings', { method: 'PUT', body: Object.fromEntries(Object.entries(f.v).map(([k, v]) => [k, num.includes(k) ? Number(v) : k === 'invoice_next_seq' ? (v ? Number(v) : null) : v])) }); setSaved(true); reload(); })}>Save</Button>}>
           <Alert>{a.error}</Alert>{saved && <Alert tone="good">Saved</Alert>}
-          <div className="form">{FIELDS.map(([k, l, h]) => <Field key={k} label={l} hint={h}><input value={f.v[k] ?? ''} onChange={f.set(k)} disabled={!isAdmin} /></Field>)}</div>
+          <div className="form">{FIELDS.map(([k, l, h]) => <Field key={k} label={l} hint={h}><input value={f.v[k] ?? ''} onChange={f.set(k)} disabled={!isAdmin} /></Field>)}
+            <Field label="Invoice per" hint="Clients can override this"><select value={f.v.invoice_grouping ?? 'per_contractor'} onChange={f.set('invoice_grouping')} disabled={!isAdmin}>
+              <option value="per_contractor">Contractor (one invoice each)</option><option value="per_po">Client PO (all contractors together)</option></select></Field>
+          </div>
         </Card>
         <div className="stack">
+          <InvoiceTemplates canEdit={isAdmin || getUser()?.role === 'finance'} />
           <Card title="Integrations">
             <table className="t"><tbody>
               {[['llm', 'AI resume parsing & rewriting', 'ANTHROPIC_API_KEY'], ['whatsapp', 'WhatsApp Cloud API', 'WHATSAPP_TOKEN, WHATSAPP_PHONE_NUMBER_ID'], ['sms', 'SMS (MSG91, DLT templates)', 'MSG91_AUTH_KEY, SMS_FLOWS'], ['email', 'Email (SMTP)', 'SMTP_HOST, SMTP_USER, SMTP_PASS'], ['googleDrive', 'Google Drive import', 'GOOGLE_SERVICE_ACCOUNT_FILE']].map(([k, l, env]) => (
@@ -60,4 +66,61 @@ function UserForm({ onClose, onSaved }: any) {
     <Field label="Role"><select value={f.v.role} onChange={f.set('role')}><option value="recruiter">Recruiter</option><option value="account_manager">Account manager</option><option value="hr_ops">HR / delivery ops</option><option value="finance">Finance</option><option value="admin">Admin</option></select></Field>
     <Field label="Temporary password"><input value={f.v.password} onChange={f.set('password')} /></Field>
   </div><div className="modal-foot"><Button onClick={onClose}>Cancel</Button><Button kind="primary" busy={a.busy} disabled={!f.v.email || f.v.password.length < 8} onClick={() => a.run(async () => { await api('/users', { body: f.v }); onSaved(); })}>Create user</Button></div></Modal>;
+}
+
+function InvoiceTemplates({ canEdit }: { canEdit: boolean }) {
+  const { data, error, reload } = useApi('/invoice-templates');
+  const [upload, setUpload] = useState(false);
+  const [help, setHelp] = useState(false);
+  const a = useAction();
+  return (
+    <Card title="Invoice templates" actions={<>{canEdit && <Button small onClick={() => setUpload(true)}>Upload template</Button>}<Button small kind="ghost" onClick={() => setHelp(!help)}>{help ? 'Hide' : 'Placeholders'}</Button></>} pad={false}>
+      <Alert>{error ?? a.error}</Alert>
+      <p className="small muted" style={{ padding: '10px 16px 0', margin: 0 }}>Every invoice is generated from the <b>master</b> Excel template. A client set to another template on its client page uses that one instead.</p>
+      {data && <table className="t"><tbody>{data.templates.map((t: any) => (
+        <tr key={t.id}>
+          <td><b>{t.name}</b> {t.is_master && <Badge tone="green">master</Badge>}
+            <div className="small muted">{t.is_master ? 'All clients without their own template' : t.clients.length ? `Used by ${t.clients.map((c: any) => c.name).join(', ')}` : 'Not assigned to a client yet'}</div>
+            {t.warnings?.map((w: string) => <div key={w} className="small" style={{ color: 'var(--warn, #b45309)' }}>{w}</div>)}</td>
+          <td><div className="row" style={{ justifyContent: 'flex-end' }}>
+            <a className="btn small" href={fileUrl(`/invoice-templates/${t.id}/file`)}>Template</a>
+            <a className="btn small" href={fileUrl(`/invoice-templates/${t.id}/sample`)}>Sample</a>
+            {canEdit && !t.is_master && <Button small onClick={() => a.run(async () => { await api(`/invoice-templates/${t.id}/master`, { body: {} }); reload(); })}>Make master</Button>}
+            {canEdit && !t.is_master && !t.built_in && <Button small kind="danger" onClick={() => confirm(`Delete “${t.name}”? Clients using it go back to the master template.`) && a.run(async () => { await api(`/invoice-templates/${t.id}`, { method: 'DELETE' }); reload(); })}>Delete</Button>}
+          </div></td>
+        </tr>))}</tbody></table>}
+      {help && data && <div style={{ padding: '0 16px 12px' }}>
+        <p className="small">To make your own: download the master, edit it in Excel (logo, layout, wording, terms) and keep the <span className="mono">{'{{placeholders}}'}</span> where values go. Put <span className="mono">{'{{line.…}}'}</span> fields in the first row of the line table; blank rows under it are extra line slots and RAX adds rows when there are more contractors. Formulas such as totals keep working.</p>
+        <table className="t"><tbody>{data.placeholders.map((p: any) => <tr key={p.key}><td className="mono small">{p.key.split(' / ').map((k: string) => `{{${k}}}`).join(' ')}</td><td className="small">{p.label}</td></tr>)}</tbody></table>
+      </div>}
+      {upload && <UploadTemplate onClose={() => setUpload(false)} onSaved={() => { setUpload(false); reload(); }} />}
+    </Card>
+  );
+}
+
+function UploadTemplate({ onClose, onSaved }: any) {
+  const [name, setName] = useState('');
+  const [master, setMaster] = useState(false);
+  const file = useRef<HTMLInputElement>(null);
+  const a = useAction();
+  const [result, setResult] = useState<any>(null);
+  return <Modal title="Upload invoice template" onClose={onClose}><Alert>{a.error}</Alert>
+    {result ? <>
+      <Alert tone="good">Uploaded “{result.name}” with {result.placeholders.fields.length} fields and {result.placeholders.lineFields.length} line fields.</Alert>
+      {result.warnings.map((w: string) => <Alert key={w}>{w}</Alert>)}
+      <p className="small">Assign it to a client from the client&apos;s Edit form{master ? '' : ', or make it the master here'}.</p>
+      <div className="modal-foot"><Button kind="primary" onClick={onSaved}>Done</Button></div>
+    </> : <>
+      <div className="form">
+        <Field label="Name" span={2}><input value={name} onChange={(e) => setName(e.target.value)} placeholder="e.g. Successive Technologies format" /></Field>
+        <Field label="Excel file (.xlsx)" span={2}><input ref={file} type="file" accept=".xlsx" /></Field>
+        <label className="row small" style={{ gap: 6 }}><input type="checkbox" checked={master} onChange={(e) => setMaster(e.target.checked)} style={{ width: 'auto' }} /> Make this the master template</label>
+      </div>
+      <div className="modal-foot"><Button onClick={onClose}>Cancel</Button><Button kind="primary" busy={a.busy} onClick={() => a.run(async () => {
+        const f = file.current?.files?.[0]; if (!f) throw new Error('Choose an .xlsx file');
+        const fd = new FormData(); fd.append('name', name); fd.append('make_master', String(master)); fd.append('file', f);
+        setResult(await api('/invoice-templates', { form: fd }));
+      })}>Upload</Button></div>
+    </>}
+  </Modal>;
 }

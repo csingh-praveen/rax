@@ -6,6 +6,11 @@ export interface CompanySettings {
   company_state_code: string;
   company_address: string;
   invoice_prefix: string;
+  invoice_number_format: string;    // tokens: {prefix} {fy} {fy_short} {seq} {seq:3}
+  invoice_next_seq: number | null;  // continue numbering from your previous system, e.g. 39
+  invoice_grouping: 'per_contractor' | 'per_po';
+  company_pan: string;
+  service_description: string;
   gst_rate: number;
   sac_code: string;
   min_margin_pct: number;
@@ -24,8 +29,13 @@ export const DEFAULT_SETTINGS: CompanySettings = {
   company_state_code: '29',
   company_address: 'Bengaluru, Karnataka',
   invoice_prefix: 'RAX',
+  invoice_number_format: '{prefix}/{fy_short}/{seq:3}',
+  invoice_next_seq: null,
+  invoice_grouping: 'per_contractor',
+  company_pan: '',
+  service_description: 'IT design and development services',
   gst_rate: 18,
-  sac_code: '998519',
+  sac_code: '998314',
   min_margin_pct: 15,
   default_tds_pct: 10,
   timesheet_due_day: 2,

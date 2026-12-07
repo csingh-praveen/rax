@@ -233,9 +233,22 @@ test('accounting: inter-state IGST invoice, pay-when-paid payouts, payment relea
   assert.equal(inv.igst, 53784);
   assert.equal(inv.cgst, 0);
   assert.equal(inv.total, 352584);
-  assert.match(inv.number, /^RAX\/2026-27\/0001$/);
+  assert.match(inv.number, /^RAX\/26-27\/001$/);
   const html = await app.inject({ method: 'GET', url: `/invoices/${inv.id}/html`, headers: H() });
   assert.match(html.body, /IGST @ 18%/);
+  // Excel invoice from the master template: header, line and tax cells filled, formulas kept
+  const xl = await app.inject({ method: 'GET', url: `/invoices/${inv.id}/xlsx`, headers: H() });
+  assert.equal(xl.statusCode, 200, xl.body);
+  const JSZip = (await import('jszip')).default;
+  const sheet = await (await JSZip.loadAsync(xl.rawPayload)).file('xl/worksheets/sheet1.xml')!.async('string');
+  assert.match(sheet, /RAX\/26-27\/001/);
+  assert.match(sheet, /Ananya Rao \(DOJ: 03-Nov-2026\)/);
+  assert.match(sheet, /OT Hours/);
+  assert.match(sheet, /IGST 18%/);
+  assert.match(sheet, /ROUND\(M\d+\*18\/100,2\)/);
+  assert.match(sheet, /Rupees Three Lakh Fifty Two Thousand Five Hundred Eighty Four Only/);
+  assert.doesNotMatch(sheet, /\{\{/);
+  ctx.inv = inv;
   await call('POST', `/invoices/${inv.id}/issue`);
 
   const pays = (await call('POST', '/payouts/run', { period_start: '2026-11-01', period_end: '2026-11-30' })).body;
@@ -264,6 +277,40 @@ test('accounting: inter-state IGST invoice, pay-when-paid payouts, payment relea
   assert.equal(paid.status, 'paid');
   const rem = (await call('GET', `/messages?ref_type=payout&ref_id=${pays[0].id}`)).body;
   assert.ok(rem.some((m: any) => m.template === 'payout_remittance' && /₹2,09,160\.00/.test(m.body)));
+});
+
+test('invoice templates: upload a client override, sample, master fallback', async () => {
+  const fs = await import('node:fs/promises');
+  const JSZip = (await import('jszip')).default;
+  const list = (await call('GET', '/invoice-templates')).body;
+  const master = list.templates.find((t: any) => t.is_master);
+  assert.ok(master.built_in);
+  // client template: the master with a different heading
+  const zip = await JSZip.loadAsync(await fs.readFile(new URL('../templates/invoice-master.xlsx', import.meta.url)));
+  const sx = await zip.file('xl/worksheets/sheet1.xml')!.async('string');
+  zip.file('xl/worksheets/sheet1.xml', sx.replace('{{client_name}}', 'Bill to: {{client_name}} / PO {{po_number}}'));
+  const buf = await zip.generateAsync({ type: 'nodebuffer' });
+  const boundary = '----rax';
+  const body = Buffer.concat([
+    Buffer.from(`--${boundary}\r\nContent-Disposition: form-data; name="name"\r\n\r\nGlobex format\r\n--${boundary}\r\nContent-Disposition: form-data; name="file"; filename="globex.xlsx"\r\nContent-Type: application/octet-stream\r\n\r\n`),
+    buf, Buffer.from(`\r\n--${boundary}--\r\n`)]);
+  const up = await app.inject({ method: 'POST', url: '/invoice-templates', headers: { ...H(), 'content-type': `multipart/form-data; boundary=${boundary}` }, payload: body });
+  assert.equal(up.statusCode, 200, up.body);
+  const t = up.json();
+  assert.ok(t.placeholders.lineFields.includes('line.contractor'));
+  assert.deepEqual(t.warnings, []);
+  const bad = await app.inject({ method: 'POST', url: '/invoice-templates', headers: { ...H(), 'content-type': `multipart/form-data; boundary=${boundary}` },
+    payload: Buffer.concat([Buffer.from(`--${boundary}\r\nContent-Disposition: form-data; name="file"; filename="x.xlsx"\r\n\r\n`), Buffer.from('not excel'), Buffer.from(`\r\n--${boundary}--\r\n`)]) });
+  assert.equal(bad.statusCode, 400);
+  const sample = await app.inject({ method: 'GET', url: `/invoice-templates/${t.id}/sample`, headers: H() });
+  assert.equal(sample.statusCode, 200);
+
+  await call('PATCH', `/clients/${ctx.inv.client_id}`, { invoice_template_id: t.id });
+  const read = async () => (await JSZip.loadAsync((await app.inject({ method: 'GET', url: `/invoices/${ctx.inv.id}/xlsx`, headers: H() })).rawPayload)).file('xl/worksheets/sheet1.xml')!.async('string');
+  assert.match(await read(), /Bill to: /, 'client override wins');
+  await call('DELETE', `/invoice-templates/${t.id}`);
+  assert.doesNotMatch(await read(), /Bill to: /, 'falls back to the master');
+  assert.equal((await call('DELETE', `/invoice-templates/${master.id}`)).status, 400, 'master cannot be deleted');
 });
 
 test('HRMS daily routines: timesheet chaser and contract-end alert', async () => {

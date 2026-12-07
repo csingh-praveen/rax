@@ -34,7 +34,7 @@ export default function TimesheetsPage() {
               <tr key={t.id}>
                 <td><Link href={`/talent/${t.person_id}`}><b>{t.full_name}</b></Link><div className="small muted">{t.role_title}</div></td>
                 <td>{t.client}</td>
-                <td className="n">{t.rate_unit === 'hour' ? <>{t.hours} h{Number(t.ot_hours) > 0 && <> + {t.ot_hours} OT</>}</> : <>{t.days_worked} / {t.billable_days} days</>}</td>
+                <td className="n">{t.rate_unit === 'hour' ? <>{t.hours} h{Number(t.ot_hours) > 0 && <> + {t.ot_hours} OT</>}</> : <>{t.days_worked} / {t.billable_days} days{!t.invoice_id && <button className="linklike small" title="Change working days for this month (client holidays)" onClick={() => { const v = prompt(`Working days in the month for ${t.full_name} (holidays at the client)`, String(t.billable_days)); if (v) act(() => api(`/timesheets/${t.id}`, { method: 'PATCH', body: { billable_days: Number(v) } }), 'Working days updated'); }}> edit</button>}</>}</td>
                 <td className="small">{t.attachment_path ? <a href={fileUrl(`/timesheets/${t.id}/attachment`)}>file</a> : '—'}</td>
                 <td><Badge>{t.status}</Badge>{t.approved_by && <div className="small muted">{t.approved_by}</div>}{t.rejection_reason && <div className="small" style={{ color: 'var(--bad)' }}>{t.rejection_reason}</div>}{t.submitted_at && <div className="small muted">submitted {dateTime(t.submitted_at)}</div>}</td>
                 <td className="small">{t.invoice_id ? <Link href={`/invoices/${t.invoice_id}`}>invoiced</Link> : '—'}{t.payout_id ? ' · payout' : ''}</td>

@@ -7,6 +7,7 @@ import { Alert, Badge, Button, Card, Empty, Field, Loading, Modal, Page, Stat, d
 export default function InvoiceDetail({ params }: { params: Promise<{ id: string }> }) {
   const { id } = use(params);
   const { data, error, reload } = useApi(`/invoices/${id}`);
+  const tpl = useApi(data ? `/clients/${data.invoice.client_id}/invoice-template` : null);
   const [pay, setPay] = useState(false);
   const [info, setInfo] = useState<string | null>(null);
   const a = useAction();
@@ -18,12 +19,14 @@ export default function InvoiceDetail({ params }: { params: Promise<{ id: string
     <Page title={`Invoice ${i.number}`} subtitle={<><Link href={`/clients/${i.client_id}`}>{i.client}</Link> · {date(i.period_start)} – {date(i.period_end)} {i.po_number && `· PO ${i.po_number}`}</>}
       actions={<>
         <Badge>{i.status}</Badge>
-        <a className="btn" href={fileUrl(`/invoices/${id}/html`)} target="_blank" rel="noreferrer">Print / PDF</a>
+        <a className="btn" href={fileUrl(`/invoices/${id}/xlsx`)}>Download Excel</a>
+        <a className="btn" href={fileUrl(`/invoices/${id}/pdf`)} target="_blank" rel="noreferrer">PDF</a>
         {i.status === 'draft' && <Button kind="primary" busy={a.busy} onClick={() => a.run(async () => { await api(`/invoices/${id}/issue`, { body: {} }); reload(); })}>Issue invoice</Button>}
         {['issued', 'part_paid'].includes(i.status) && <><Button onClick={() => a.run(async () => { await api(`/invoices/${id}/remind`, { body: {} }); setInfo('Payment reminder emailed to the client AP contact'); })}>Send reminder</Button><Button kind="primary" onClick={() => setPay(true)}>Record payment</Button></>}
         {['draft', 'issued'].includes(i.status) && i.amount_received === 0 && <Button kind="danger" onClick={() => confirm('Cancel this invoice? Its timesheets become billable again.') && a.run(async () => { await api(`/invoices/${id}/cancel`, { body: {} }); reload(); })}>Cancel</Button>}
       </>}>
       <Alert>{a.error}</Alert><Alert tone="good">{info}</Alert>
+      {tpl.data && <p className="small muted" style={{ marginTop: 0 }}>Excel and PDF use the <b>{tpl.data.name}</b> template{tpl.data.is_master ? ' (master)' : ` (set for ${i.client})`}. Change it on the <Link href={`/clients/${i.client_id}`}>client</Link> or in <Link href="/settings">Settings</Link>.</p>}
       <div className="grid g4" style={{ marginBottom: 16 }}>
         <Stat label="Total (incl. GST)" value={inr(i.total, 2)} /><Stat label="Received" value={inr(i.amount_received, 2)} />
         <Stat label="TDS deducted by client" value={inr(i.tds_received, 2)} hint="Reconcile with Form 26AS" /><Stat label="Outstanding" value={inr(outstanding, 2)} tone={outstanding > 1 && new Date(i.due_date) < new Date() ? 'bad' : undefined} hint={`due ${date(i.due_date)}`} />

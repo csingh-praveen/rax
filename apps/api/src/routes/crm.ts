@@ -2,7 +2,7 @@ import type { FastifyInstance } from 'fastify';
 import { q, one, insert, update } from '../db/index.js';
 import { roles } from '../lib/auth.js';
 
-const CLIENT_FIELDS = ['name', 'legal_name', 'gstin', 'pan', 'state_code', 'billing_address', 'payment_terms_days', 'currency', 'stage', 'account_manager_id', 'notes'];
+const CLIENT_FIELDS = ['name', 'legal_name', 'gstin', 'pan', 'state_code', 'billing_address', 'payment_terms_days', 'currency', 'stage', 'account_manager_id', 'notes', 'invoice_template_id', 'invoice_grouping'];
 const CONTACT_FIELDS = ['client_id', 'name', 'email', 'phone', 'role'];
 const CONTRACT_FIELDS = ['client_id', 'name', 'billing_model', 'po_number', 'ot_multiplier', 'start_date', 'end_date', 'msa_expiry', 'payout_policy'];
 const RATE_FIELDS = ['contract_id', 'role', 'exp_band', 'bill_rate', 'unit', 'effective_from'];

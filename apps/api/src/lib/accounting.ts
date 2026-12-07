@@ -23,45 +23,66 @@ export function financialYear(d: Date) {
 /** Billing amount for one approved timesheet at a given rate. */
 export function timesheetLines(ts: any, pl: any, rate: number, otMultiplier = 1.5) {
   if (pl.rate_unit === 'hour') {
-    const lines = [{ description: `${pl.full_name} – ${pl.role_title} – ${periodLabel(ts.period_start)}`, qty: Number(ts.hours), unit: 'hours', rate, amount: r2(Number(ts.hours) * rate) }];
-    if (Number(ts.ot_hours) > 0) lines.push({ description: `${pl.full_name} – overtime – ${periodLabel(ts.period_start)}`, qty: Number(ts.ot_hours), unit: 'hours', rate: r2(rate * otMultiplier), amount: r2(Number(ts.ot_hours) * rate * otMultiplier) });
+    const lines = [{ description: `${pl.full_name} – ${pl.role_title} – ${periodLabel(ts.period_start)}`, qty: Number(ts.hours), unit: 'hours', rate, amount: r2(Number(ts.hours) * rate), kind: 'base' }];
+    if (Number(ts.ot_hours) > 0) lines.push({ description: `${pl.full_name} – overtime – ${periodLabel(ts.period_start)}`, qty: Number(ts.ot_hours), unit: 'hours', rate: r2(rate * otMultiplier), amount: r2(Number(ts.ot_hours) * rate * otMultiplier), kind: 'overtime' });
     return lines;
   }
   const fraction = Number(ts.billable_days) > 0 ? Number(ts.days_worked) / Number(ts.billable_days) : 0;
-  return [{ description: `${pl.full_name} – ${pl.role_title} – ${periodLabel(ts.period_start)} (${ts.days_worked}/${ts.billable_days} days)`, qty: r2(fraction), unit: 'month', rate, amount: r2(fraction * rate) }];
+  return [{ description: `${pl.full_name} – ${pl.role_title} – ${periodLabel(ts.period_start)} (${ts.days_worked}/${ts.billable_days} days)`, qty: r2(fraction), unit: 'month', rate, amount: r2(fraction * rate), kind: 'base' }];
 }
 
-/** Draft invoices for every approved, un-invoiced timesheet in the period, one invoice per client + PO. */
+/** Invoice number from the format in Settings, e.g. {prefix}/{fy_short}/{seq:3} -> SD/26-27/038. */
+export function formatInvoiceNumber(format: string, prefix: string, fy: string, seq: number) {
+  return format.replace(/\{(\w+)(?::(\d+))?\}/g, (m, k, w) => {
+    if (k === 'prefix') return prefix;
+    if (k === 'fy') return fy;
+    if (k === 'fy_short') return fy.slice(2);
+    if (k === 'seq') return String(seq).padStart(Number(w ?? 1), '0');
+    return m;
+  });
+}
+
+async function nextInvoiceNumber(c: any, s: any, fy: string) {
+  const r = (await c.query(`SELECT coalesce(max(seq), 0) AS m, count(*) FILTER (WHERE seq IS NULL AND number LIKE $2) AS legacy FROM invoices WHERE fy = $1 OR (fy IS NULL AND number LIKE $2)`, [fy, `%${fy.slice(2)}%`])).rows[0];
+  let seq = Math.max(Number(r.m), Number(r.legacy)) + 1;
+  if (s.invoice_next_seq && Number(s.invoice_next_seq) > seq) seq = Number(s.invoice_next_seq);
+  for (;;) {
+    const number = formatInvoiceNumber(s.invoice_number_format || '{prefix}/{fy}/{seq:4}', s.invoice_prefix, fy, seq);
+    if (!(await c.query('SELECT 1 FROM invoices WHERE number = $1', [number])).rowCount) return { number, seq };
+    seq++;
+  }
+}
+
+/** Draft invoices for every approved, un-invoiced timesheet in the period: one per contractor (default) or per client + PO. */
 export async function runInvoices(periodStart: string, periodEnd: string, clientId?: number, issueDate = new Date()) {
   const s = await getSettings();
   const rows = await q(`SELECT ts.*, pl.client_id, pl.rate_unit, pl.bill_rate, pl.role_title, p.full_name, coalesce(ct.po_number, '') AS po,
-      coalesce(ct.ot_multiplier, 1.5) AS ot_multiplier, c.state_code, c.gstin, c.payment_terms_days
+      coalesce(ct.ot_multiplier, 1.5) AS ot_multiplier, c.state_code, c.gstin, c.payment_terms_days, c.invoice_grouping
     FROM timesheets ts JOIN placements pl ON pl.id = ts.placement_id JOIN persons p ON p.id = pl.person_id
     JOIN clients c ON c.id = pl.client_id LEFT JOIN contracts ct ON ct.id = pl.contract_id
     WHERE ts.status = 'approved' AND ts.invoice_id IS NULL AND ts.period_start >= $1 AND ts.period_end <= $2 ${clientId ? 'AND pl.client_id = $3' : ''}
     ORDER BY pl.client_id, p.full_name`, clientId ? [periodStart, periodEnd, clientId] : [periodStart, periodEnd]);
   const groups = new Map<string, any[]>();
-  for (const r of rows) { const k = `${r.client_id}|${r.po}`; groups.set(k, [...(groups.get(k) ?? []), r]); }
+  for (const r of rows) { const k = `${r.client_id}|${r.po}|${(r.invoice_grouping ?? s.invoice_grouping) === 'per_po' ? '' : r.placement_id}`; groups.set(k, [...(groups.get(k) ?? []), r]); }
 
   const created = [];
   for (const items of groups.values()) {
     const first = items[0];
     const inv = await tx(async (c) => {
       const fy = financialYear(issueDate);
-      const seq = (await c.query(`SELECT count(*)::int AS n FROM invoices WHERE number LIKE $1`, [`${s.invoice_prefix}/${fy}/%`])).rows[0].n + 1;
-      const number = `${s.invoice_prefix}/${fy}/${String(seq).padStart(4, '0')}`;
+      const { number, seq } = await nextInvoiceNumber(c, s, fy);
       const lines = items.flatMap((ts) => timesheetLines(ts, ts, Number(ts.bill_rate), Number(ts.ot_multiplier)).map((l) => ({ ...l, timesheet_id: ts.id, placement_id: ts.placement_id })));
       const subtotal = r2(lines.reduce((a, l) => a + l.amount, 0));
       const clientState = first.state_code ?? (first.gstin ? String(first.gstin).slice(0, 2) : null);
       const g = gstSplit(subtotal, clientState, s.company_state_code, s.gst_rate);
       const total = r2(subtotal + g.cgst + g.sgst + g.igst);
       const due = new Date(issueDate.getTime() + Number(first.payment_terms_days) * 864e5);
-      const inv = (await c.query(`INSERT INTO invoices (number, client_id, period_start, period_end, issue_date, due_date, po_number, subtotal, cgst, sgst, igst, total)
-        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12) RETURNING *`,
-        [number, first.client_id, periodStart, periodEnd, issueDate.toISOString().slice(0, 10), due.toISOString().slice(0, 10), first.po || null, subtotal, g.cgst, g.sgst, g.igst, total])).rows[0];
+      const inv = (await c.query(`INSERT INTO invoices (number, client_id, period_start, period_end, issue_date, due_date, po_number, subtotal, cgst, sgst, igst, total, fy, seq)
+        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14) RETURNING *`,
+        [number, first.client_id, periodStart, periodEnd, issueDate.toISOString().slice(0, 10), due.toISOString().slice(0, 10), first.po || null, subtotal, g.cgst, g.sgst, g.igst, total, fy, seq])).rows[0];
       for (const l of lines) {
-        await c.query(`INSERT INTO invoice_lines (invoice_id, timesheet_id, placement_id, description, qty, unit, rate, amount) VALUES ($1,$2,$3,$4,$5,$6,$7,$8)`,
-          [inv.id, l.timesheet_id, l.placement_id, l.description, l.qty, l.unit, l.rate, l.amount]);
+        await c.query(`INSERT INTO invoice_lines (invoice_id, timesheet_id, placement_id, description, qty, unit, rate, amount, kind) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)`,
+          [inv.id, l.timesheet_id, l.placement_id, l.description, l.qty, l.unit, l.rate, l.amount, l.kind]);
       }
       await c.query(`UPDATE timesheets SET invoice_id = $1 WHERE id = ANY($2)`, [inv.id, items.map((i) => i.id)]);
       await c.query(`UPDATE payouts SET invoice_id = $1 WHERE timesheet_id = ANY($2)`, [inv.id, items.map((i) => i.id)]);

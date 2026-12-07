@@ -6,3 +6,4 @@ import/
 .env
 *.log
 apps/web/next-env.d.ts
+*.tsbuildinfo

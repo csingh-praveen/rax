@@ -81,6 +81,18 @@ Until a channel is configured, RAX still logs every message as **simulated** in 
 - **Google Drive import:** create a Google Cloud service account, download its JSON key, mount it into the API container and set `GOOGLE_SERVICE_ACCOUNT_FILE`. Share your contractor folders (Viewer) with the service account's email, then paste a folder link in **Imports & review**. **Sync changes** later picks up new and edited files.
 - **AI (optional):** set `ANTHROPIC_API_KEY` to have resumes parsed by an LLM, cross-checked against the rule-based parser, and to rephrase JD-aligned resumes. A guardrail rejects any rewrite that introduces a skill not in the source resume. Without a key, the rule-based parser handles typical resumes well.
 
+## Invoice templates
+
+Invoices are produced from an Excel template, so they look exactly like the invoices you already send.
+
+- **Master template:** `apps/api/templates/invoice-master.xlsx` (built from the Vermis invoice format) is used for every client unless overridden. Upload another .xlsx in **Settings → Invoice templates** and click **Make master** to replace it.
+- **Per-client override:** edit a client and pick a template under *Invoice template*. That client's invoices use it; everyone else keeps the master.
+- **Placeholders:** cells hold `{{invoice_number}}`, `{{client_name}}`, `{{place_of_supply}}`, `{{total_in_words}}` and so on. The line table's first row holds `{{line.contractor}}`, `{{line.doj}}`, `{{line.rate}}`, `{{line.qty}}`…; blank styled rows beneath are extra slots and rows are inserted when there are more lines (logo, payment box, form controls and totals move down with them). Formulas stay live. The full list is under **Placeholders** on the Settings card.
+- **Downloads:** every invoice page has **Download Excel** and **PDF** (PDF is converted by LibreOffice, installed in the API Docker image).
+- **Numbering:** Settings → *Invoice number format* (default `{prefix}/{fy_short}/{seq:3}` → `SD/26-27/038`) and *Next invoice number* to continue an existing series.
+- **One invoice per contractor** by default (as in the template); switch to one per PO in Settings or per client.
+- **Working days:** monthly invoices bill *days billed ÷ working days × monthly rate*. Edit a month's working days (client holidays) on the Timesheets page before invoicing.
+
 ## How the resume pipeline works
 
 Each uploaded or imported file is processed in this order:
@@ -108,7 +120,7 @@ apps/web      Next.js app (app router); components/ holds shared forms and panel
 
 - **Calendars:** interview invites go out as `.ics` email attachments. There is no direct Google or Microsoft calendar sync, and no free/busy lookup.
 - **OCR:** scanned PDFs and images go to the review queue. Add Tesseract in `src/lib/extract.ts` to read them automatically.
-- **E-invoicing:** invoices are GST tax invoices (printable, and saveable as PDF from the print view). IRN/QR e-invoicing through the GST portal and GSTR exports are not built in.
+- **E-invoicing:** invoices are GST tax invoices (Excel and PDF from your template). IRN/QR e-invoicing through the GST portal and GSTR exports are not built in.
 - **Rules to confirm:** SAC code, TDS sections and rates, and the 168-hour month used for hourly↔monthly margin are settings or defaults. Confirm them with your CA.
 - **File storage:** files are kept on local disk (a Docker volume). Swap `src/lib/storage.ts` for S3 or MinIO for multi-server setups.
 - **Client and contractor access:** both use signed links for timesheets, approvals and consent. There are no full login portals for clients or contractors yet.
