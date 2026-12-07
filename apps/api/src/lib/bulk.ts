@@ -50,8 +50,6 @@ export async function processImportJob(jobId: number) {
           const { startTask } = await import('./tasks.js');
           await startTask('quality_scan', { importJobId: jobId, ai: true }).catch(() => undefined);
           await startTask('dedupe_scan', { importJobId: jobId }).catch(() => undefined);
-          const { linkedinEnabled } = await import('./linkedin.js');
-          if (linkedinEnabled()) await startTask('linkedin_find', { importJobId: jobId }).catch(() => undefined);
         }
         else await update('import_jobs', jobId, { counts: await jobCounts(jobId) });
         return;

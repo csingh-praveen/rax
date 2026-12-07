@@ -77,6 +77,7 @@ export default function ImportsPage() {
                 <td className="n">{c.created ?? 0}</td><td className="n">{c.merged ?? 0}</td><td className="n">{c.duplicate ?? 0}</td><td className="n">{c.review ?? 0}</td><td className="n">{c.failed ?? 0}</td>
                 <td><div className="row" style={{ justifyContent: 'flex-end' }}>
                   {ACTIVE.includes(j.status) && <Button small kind="danger" onClick={() => act(`/imports/${j.id}/cancel`, () => 'Import stopped')}>Stop</Button>}
+                  {!ACTIVE.includes(j.status) && <Link className="btn small" href={`/linkedin?import=${j.id}`}>LinkedIn</Link>}
                   {!ACTIVE.includes(j.status) && (c.failed ?? 0) > 0 && <Button small onClick={() => act(`/imports/${j.id}/retry-failed`, (r) => `Retrying ${r.retried} file(s)`)}>Retry failed</Button>}
                   {j.kind === 'drive' && j.status === 'done' && <Button small onClick={() => act(`/imports/${j.id}/sync`, () => 'Drive changes synced')}>Sync Drive</Button>}
                   {isAdmin && !ACTIVE.includes(j.status) && <Button small kind="ghost" title="Read every resume in this import again, e.g. after a parser improvement" onClick={() => confirm('Re-read every resume in this import? Profiles are updated in place.') && act(`/imports/${j.id}/reprocess`, (r) => `Re-reading ${r.reprocessing} resume(s)`)}>Re-run</Button>}

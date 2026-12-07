@@ -325,3 +325,43 @@ test('LinkedIn: from resume, found by AI web search (only URLs the search return
     assert.ok(sum.found >= 1 && sum.confirmed >= 1 && sum.from_resume >= 1);
   } finally { globalThis.fetch = realFetch; config.llm.anthropicKey = ''; }
 });
+
+test('LinkedIn links hidden in existing resume files are found for free; lookups skip anyone who has one', async () => {
+  const { Document, Packer, Paragraph, ExternalHyperlink, TextRun } = await import('docx');
+  const docx = await Packer.toBuffer(new Document({ sections: [{ children: [
+    new Paragraph({ children: [new TextRun('Sana Qureshi | '), new ExternalHyperlink({ link: 'https://www.linkedin.com/in/sana-qureshi-7b2/', children: [new TextRun('LinkedIn')] })] }),
+    new Paragraph('Experience: Infosys, Data Engineer 2019-2024'),
+  ] }] }));
+  const { findLinkedInInFile } = await import('../src/lib/extract.js');
+  assert.equal(await findLinkedInInFile(docx, 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', 'cv.docx'), 'https://www.linkedin.com/in/sana-qureshi-7b2');
+  // an existing person imported before this change: the link only exists behind the clickable word in the stored file
+  const { saveFile } = await import('../src/lib/storage.js');
+  const p = await person({ full_name: 'Sana Qureshi', email: 'sana.q@x.com', resume_text: 'Sana Qureshi | LinkedIn\nExperience: Infosys' }, [['Infosys', 'Data Engineer', '2019-01-01', null]], [['SQL', 50]]);
+  await db.insert('documents', { person_id: p.id, filename: 'cv.docx', mime: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', storage_path: await saveFile('documents', 'cv.docx', docx), sha256: 'sana', source: 'upload', status: 'processed', doc_class: 'resume' });
+  const t = (await call('POST', '/tasks/linkedin_scan_files?wait=1', {})).body;
+  assert.ok(t.result.from_files >= 1, JSON.stringify(t));
+  const row = (await db.one('SELECT linkedin_url, linkedin_status FROM persons WHERE id = $1', [p.id]))!;
+  assert.equal(row.linkedin_url, 'https://www.linkedin.com/in/sana-qureshi-7b2');
+  assert.equal(row.linkedin_status, 'from_resume');
+
+  // lists after an import / for the database: with and without a link
+  const has = (await call('GET', '/linkedin?filter=has')).body.items.map((x: any) => x.id);
+  const missing = (await call('GET', '/linkedin?filter=missing')).body.items.map((x: any) => x.id);
+  assert.ok(has.includes(p.id) && !missing.includes(p.id));
+  // manual entry
+  const m = missing[0];
+  assert.equal((await call('POST', `/persons/${m}/linkedin`, { url: 'linkedin.com/in/manual-entry/' })).body.url, 'https://www.linkedin.com/in/manual-entry');
+  assert.equal((await call('POST', `/persons/${m}/linkedin`, { url: 'https://example.com/me' })).status, 400);
+
+  // a lookup for selected people never searches (or spends credit) for someone who already has a link
+  const { config } = await import('../src/config.js');
+  const realFetch = globalThis.fetch;
+  let calls = 0;
+  config.llm.anthropicKey = 'test-key';
+  globalThis.fetch = (async () => { calls++; return new Response(JSON.stringify({ content: [{ type: 'text', text: '{"url":null,"confidence":0}' }] })); }) as any;
+  try {
+    const r = (await call('POST', '/tasks/linkedin_find?wait=1', { ids: [p.id, m] })).body;
+    assert.equal(calls, 0, JSON.stringify(r));
+    assert.equal(r.result.total, 0);
+  } finally { globalThis.fetch = realFetch; config.llm.anthropicKey = ''; }
+});

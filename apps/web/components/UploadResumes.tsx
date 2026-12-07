@@ -22,6 +22,8 @@ export function UploadResumes({ requirementId, onClose, onDone }: { requirementI
   const [review, setReview] = useState<number | null>(null);
   const [bulk, setBulk] = useState<BulkProgress | null>(null);
   const [job, setJob] = useState<any>(null);
+  const finishedJob = job && ['done', 'cancelled', 'failed'].includes(job.status);
+  const linkedin = useApi(finishedJob && bulk?.jobId ? `/linkedin?filter=missing&import=${bulk.jobId}` : null, [finishedJob, bulk?.jobId]).data;
   const cancel = useRef({ cancelled: false });
   const fileInput = useRef<HTMLInputElement>(null);
   const folderInput = useRef<HTMLInputElement>(null);
@@ -78,6 +80,7 @@ export function UploadResumes({ requirementId, onClose, onDone }: { requirementI
     const finished = job && ['done', 'cancelled', 'failed'].includes(job.status);
     const uploading = bulk.sent < bulk.total && !finished;
     const failedFiles = bulk.failedFiles ?? [];
+    const li = linkedin?.summary;
     return (
       <Modal title={`Importing ${folderName}`} onClose={onClose} wide>
         <Alert>{a.error}</Alert>
@@ -101,6 +104,14 @@ export function UploadResumes({ requirementId, onClose, onDone }: { requirementI
             {failedFiles.length} file(s) did not reach the server after several tries{bulk.lastError ? ` (${bulk.lastError})` : ''}: {failedFiles.slice(0, 5).map((f) => f.path).join(', ')}{failedFiles.length > 5 ? '…' : ''}.{' '}
             <button className="linklike" onClick={() => { const retry = failedFiles; setBulk(null); setJob(null); setFiles(retry); }}>Upload just these again</button>
           </Alert>}
+          {finished && li && <div className="card" style={{ padding: '10px 14px' }}>
+            <b className="small">LinkedIn profiles in this import</b>
+            <div className="row small" style={{ marginTop: 4 }}>
+              <Link href={`/linkedin?import=${bulk.jobId}&filter=has`}><Badge tone="green">{`${li.with_linkedin} have a LinkedIn link in their resume`}</Badge></Link>
+              <Link href={`/linkedin?import=${bulk.jobId}&filter=missing`}><Badge tone={li.without_linkedin ? 'amber' : 'gray'}>{`${li.without_linkedin} without a LinkedIn link`}</Badge></Link>
+              {li.without_linkedin > 0 && <Link href={`/linkedin?import=${bulk.jobId}&filter=missing`}>Add links or look them up →</Link>}
+            </div>
+          </div>}
           {finished && <Alert tone="good">Import {job.status}. {c.review ? <>{c.review} file(s) need a quick check in <Link href="/imports">Imports &amp; review</Link>.</> : 'Nothing needs review.'}</Alert>}
           <div className="modal-foot">
             {uploading && <Button kind="danger" onClick={() => { cancel.current.cancelled = true; }}>Stop upload</Button>}

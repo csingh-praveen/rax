@@ -2,7 +2,7 @@ import { classifyPerson } from './roles.js';
 import { refreshProfile } from './profile.js';
 import { checkQuality } from './quality.js';
 import { q, one, insert, update, pool } from '../db/index.js';
-import { extractTextFrom } from './extract.js';
+import { extractTextFrom, findLinkedInInFile } from './extract.js';
 import { classifyDocument, parseResume, SENSITIVE_CLASSES, type ParsedResume } from './parser.js';
 import { saveFile, readFile, sha256, mimeFromName, encryptStoredFile } from './storage.js';
 import { roleFamilyOf } from './skills.js';
@@ -115,6 +115,8 @@ export async function processDocument(docId: number, opts: IngestOptions, bufIn?
 
     // 4. Parse resume
     const parsed = await parseResume(ex.text, opts.today);
+    // the link is often only behind a clickable "LinkedIn" word in the file
+    if (!parsed.linkedin_url) parsed.linkedin_url = (await findLinkedInInFile(buf, doc.mime ?? mimeFromName(filename), filename)) ?? undefined;
     const threshold = opts.autoApproveAt ?? 0.8;
     const confident = parsed.confidence >= threshold && !!parsed.full_name && !!(parsed.email || parsed.phone);
     const docDate: Date = doc.file_modified_at ? new Date(doc.file_modified_at) : new Date();

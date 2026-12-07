@@ -32,10 +32,8 @@ if (config.workerEnabled) {
     if (r.profiles) await startTask('profiles_refresh', {});
     if (r.n > 1 && (await taskStatus('dedupe_scan')).status === 'idle') await startTask('dedupe_scan', { ai: false });
     if (r.n && (await taskStatus('quality_scan')).status === 'idle') await startTask('quality_scan', {});
-    // one pass to find LinkedIn profiles for everyone already in the database (needs the Anthropic key)
-    const { linkedinEnabled } = await import('./lib/linkedin.js');
-    const done = (await q(`SELECT value FROM settings WHERE key = 'linkedin_backfill_done'`))[0]?.value;
-    if (r.n && linkedinEnabled() && !done && !['queued', 'running'].includes((await taskStatus('linkedin_find')).status)) await startTask('linkedin_find', { backfill: true });
+    // one free pass: LinkedIn links already inside existing resumes (text and clickable links in the files). No web search.
+    if (r.n && (await taskStatus('linkedin_scan_files')).status === 'idle') await startTask('linkedin_scan_files', {});
   }, 5000);
 }
 await app.listen({ port: config.port, host: '0.0.0.0' });

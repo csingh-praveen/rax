@@ -15,7 +15,7 @@ import { llmEnabled } from './llm.js';
 import { linkedinSlug } from './dedupe.js';
 
 export const ACCEPT = 0.85, SUGGEST = 0.55;
-export const linkedinEnabled = () => llmEnabled() && config.llm.linkedinLookup;
+export const linkedinEnabled = () => llmEnabled();
 
 export function normaliseLinkedIn(u: string) {
   const slug = String(u).match(/linkedin\.com\/in\/([^/?#\s]+)/i)?.[1];
@@ -48,8 +48,11 @@ async function searchCall(prompt: string) {
 export async function findLinkedIn(personId: number, force = false) {
   const p = await one(`SELECT id, full_name, current_designation, current_org, city, state, country, linkedin_url, linkedin_status, total_exp_months FROM persons WHERE id = $1`, [personId]);
   if (!p) throw new Error('Person not found');
-  if (p.linkedin_url && !force) return { status: p.linkedin_status ?? 'from_resume', url: p.linkedin_url };
-  if (!force && ['confirmed', 'rejected'].includes(p.linkedin_status)) return { status: p.linkedin_status, url: p.linkedin_url };
+  if (p.linkedin_url) return { status: p.linkedin_status ?? 'from_resume', url: p.linkedin_url }; // already known: no search, no credit
+  if (!force && p.linkedin_status === 'rejected') return { status: p.linkedin_status, url: null };
+  // last free check before paying for a search: the person's own files
+  const fromFiles = await scanFilesForLinkedIn([personId]);
+  if (fromFiles.from_text || fromFiles.from_files) { const u = (await one('SELECT linkedin_url FROM persons WHERE id = $1', [personId]))!.linkedin_url; return { status: 'from_resume', url: u }; }
   const jobs = await q(`SELECT employer, title, to_char(start_date, 'YYYY') AS s, coalesce(to_char(end_date, 'YYYY'), 'now') AS e FROM employment_entries WHERE person_id = $1 ORDER BY start_date DESC NULLS LAST LIMIT 5`, [personId]);
   const edu = (await one('SELECT education FROM persons WHERE id = $1', [personId]))?.education ?? [];
   const skills = (await q('SELECT skill FROM person_skills WHERE person_id = $1 ORDER BY months DESC LIMIT 6', [personId])).map((s) => s.skill);
@@ -117,24 +120,63 @@ export async function linkedinPass(opts: { ids?: number[]; all?: boolean; retryN
   return stats;
 }
 
-export async function linkedinSummary() {
-  const s = await one(`SELECT count(*) FILTER (WHERE archived_at IS NULL)::int AS people,
-      count(*) FILTER (WHERE archived_at IS NULL AND linkedin_url IS NOT NULL)::int AS with_linkedin,
-      count(*) FILTER (WHERE archived_at IS NULL AND linkedin_status = 'from_resume')::int AS from_resume,
-      count(*) FILTER (WHERE archived_at IS NULL AND linkedin_status = 'found')::int AS found,
-      count(*) FILTER (WHERE archived_at IS NULL AND linkedin_status = 'confirmed')::int AS confirmed,
-      count(*) FILTER (WHERE archived_at IS NULL AND linkedin_status = 'suggested')::int AS suggested,
-      count(*) FILTER (WHERE archived_at IS NULL AND linkedin_status = 'not_found')::int AS not_found,
-      count(*) FILTER (WHERE archived_at IS NULL AND linkedin_status = 'error')::int AS errors,
-      count(*) FILTER (WHERE archived_at IS NULL AND linkedin_url IS NULL AND linkedin_status IS NULL AND quality <> 'junk')::int AS not_checked
-    FROM persons`);
+/**
+ * Free pass over existing profiles: find links already in their resumes (visible text, wrapped LinkedIn-export lines,
+ * or hidden behind a clickable "LinkedIn" word in the stored file). No search, no credit.
+ */
+export async function scanFilesForLinkedIn(ids?: number[], onProgress?: (p: any) => Promise<void>) {
+  const { findLinkedInInFile } = await import('./extract.js');
+  const { readFile, mimeFromName } = await import('./storage.js');
+  const people = await q(`SELECT id, resume_text FROM persons WHERE linkedin_url IS NULL AND archived_at IS NULL ${ids?.length ? 'AND id = ANY($1)' : ''} ORDER BY id`, ids?.length ? [ids] : []);
+  const stats = { total: people.length, done: 0, from_text: 0, from_files: 0, none: 0 };
+  for (const p of people) {
+    let url: string | null = null;
+    const text = String(p.resume_text ?? '').replace(/(linkedin\.com\/in\/[\w\-%]*-)\s*\n\s*([\w\-%]+)/gi, '$1$2');
+    const m = text.match(/(?:https?:\/\/)?(?:[a-z]{2,3}\.)?linkedin\.com\/in\/[\w\-%]+/i)?.[0];
+    if (m) { url = normaliseLinkedIn(m); if (url) stats.from_text++; }
+    if (!url) {
+      const docs = await q(`SELECT storage_path, mime, filename FROM documents WHERE person_id = $1 AND coalesce(storage_path, '') <> '' AND NOT sensitive
+        AND coalesce(doc_class, 'resume') IN ('resume', 'other') ORDER BY id DESC LIMIT 5`, [p.id]);
+      for (const d of docs) {
+        try { url = await findLinkedInInFile(await readFile(d.storage_path), d.mime ?? mimeFromName(d.filename), d.filename); } catch { url = null; }
+        if (url) { url = normaliseLinkedIn(url); stats.from_files++; break; }
+      }
+    }
+    if (url) await q(`UPDATE persons SET linkedin_url = $2, linkedin_status = 'from_resume', linkedin_checked_at = now() WHERE id = $1`, [p.id, url]);
+    else stats.none++;
+    stats.done++;
+    if (stats.done % 50 === 0) await onProgress?.({ ...stats });
+  }
+  return stats;
+}
+
+/** Scope: one import (people created or updated by it) or the whole database. */
+const scopeSql = (importJobId?: number) => importJobId
+  ? `archived_at IS NULL AND id IN (SELECT person_id FROM documents WHERE import_job_id = ${Number(importJobId)} AND person_id IS NOT NULL)`
+  : 'archived_at IS NULL';
+
+export async function linkedinSummary(importJobId?: number) {
+  const s = await one(`SELECT count(*)::int AS people,
+      count(*) FILTER (WHERE linkedin_url IS NOT NULL)::int AS with_linkedin,
+      count(*) FILTER (WHERE linkedin_url IS NULL)::int AS without_linkedin,
+      count(*) FILTER (WHERE linkedin_status = 'from_resume')::int AS from_resume,
+      count(*) FILTER (WHERE linkedin_status = 'found')::int AS found,
+      count(*) FILTER (WHERE linkedin_status = 'confirmed')::int AS confirmed,
+      count(*) FILTER (WHERE linkedin_status = 'suggested')::int AS suggested,
+      count(*) FILTER (WHERE linkedin_url IS NULL AND linkedin_status IN ('not_found','error','rejected'))::int AS not_found,
+      count(*) FILTER (WHERE linkedin_url IS NULL AND linkedin_status IS NULL)::int AS not_checked
+    FROM persons WHERE ${scopeSql(importJobId)}`);
   return { ...s, enabled: linkedinEnabled() };
 }
 
-export async function linkedinList(filter: string, offset = 0) {
-  const where = filter === 'found' ? "linkedin_status IN ('found')" : filter === 'not_found' ? "linkedin_status IN ('not_found','error')" : filter === 'confirmed' ? "linkedin_status IN ('confirmed','from_resume')" : "linkedin_status = 'suggested'";
-  return q(`SELECT id, full_name, current_designation, current_org, city, linkedin_url, linkedin_status, linkedin_candidates, linkedin_confidence, linkedin_evidence, linkedin_checked_at
-    FROM persons WHERE archived_at IS NULL AND ${where} ORDER BY linkedin_confidence DESC NULLS LAST, id LIMIT 200 OFFSET $1`, [offset]);
+export async function linkedinList(filter: string, offset = 0, importJobId?: number) {
+  const where = filter === 'has' ? 'linkedin_url IS NOT NULL'
+    : filter === 'suggested' ? "linkedin_url IS NULL AND linkedin_status = 'suggested'"
+    : filter === 'not_found' ? "linkedin_url IS NULL AND linkedin_status IN ('not_found','error','rejected')"
+    : 'linkedin_url IS NULL';
+  return q(`SELECT id, full_name, current_designation, current_org, city, email, linkedin_url, linkedin_status, linkedin_candidates, linkedin_confidence, linkedin_evidence, linkedin_checked_at,
+      count(*) OVER() AS total
+    FROM persons WHERE ${scopeSql(importJobId)} AND ${where} ORDER BY (linkedin_status = 'suggested') DESC NULLS LAST, lower(full_name), id LIMIT 200 OFFSET $1`, [offset]);
 }
 
 /** Recruiter decision on a lookup: confirm a URL (picked from candidates or typed), or say none is right. */

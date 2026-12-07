@@ -8,7 +8,7 @@ import { refreshProfile, aiProfile, groupExperience } from '../lib/profile.js';
 import { searchPersons } from '../lib/search.js';
 import { defineTask, startTask, runTaskNow, taskStatus } from '../lib/tasks.js';
 import { refreshTags } from '../lib/ingest.js';
-import { linkedinPass, linkedinSummary, linkedinList, decideLinkedIn, findLinkedIn, linkedinEnabled } from '../lib/linkedin.js';
+import { linkedinPass, linkedinSummary, linkedinList, decideLinkedIn, findLinkedIn, linkedinEnabled, scanFilesForLinkedIn } from '../lib/linkedin.js';
 import { checkQuality, aiQuality, archive, restore, markReal, archiveAllJunk, qualityList } from '../lib/quality.js';
 
 const canRecruit = roles('recruiter', 'account_manager', 'hr_ops');
@@ -47,17 +47,17 @@ defineTask('quality_scan', async (args) => {
   if (args?.ai && llmEnabled()) Object.assign(r, { ai: await aiQuality({ ids, limit: 2000 }).catch((e) => ({ error: e.message })) });
   return r;
 });
+// web search lookups only run when someone asks for them (selected people, one import, or everyone still missing)
 defineTask('linkedin_find', async (args, progress) => {
-  let ids: number[] | undefined;
-  if (args?.importJobId) ids = (await q('SELECT DISTINCT person_id FROM documents WHERE import_job_id = $1 AND person_id IS NOT NULL', [args.importJobId])).map((r) => r.person_id);
-  if (args?.importJobId && !ids?.length) return { total: 0 };
-  const r = await linkedinPass({ ids, retryNotFound: !!args?.retryNotFound, limit: args?.limit ? Number(args.limit) : undefined, onProgress: progress });
-  if (args?.backfill && !r.stopped) await q(`INSERT INTO settings (key, value) VALUES ('linkedin_backfill_done', 'true') ON CONFLICT (key) DO UPDATE SET value = 'true'`);
-  return r;
+  let ids: number[] | undefined = Array.isArray(args?.ids) && args.ids.length ? args.ids.map(Number) : undefined;
+  if (!ids && args?.importJobId) ids = (await q('SELECT DISTINCT person_id FROM documents WHERE import_job_id = $1 AND person_id IS NOT NULL', [args.importJobId])).map((r) => r.person_id);
+  if ((args?.ids || args?.importJobId) && !ids?.length) return { total: 0 };
+  return linkedinPass({ ids, retryNotFound: !!args?.retryNotFound || !!args?.ids, limit: args?.limit ? Number(args.limit) : undefined, onProgress: progress });
 });
+defineTask('linkedin_scan_files', async (args, progress) => scanFilesForLinkedIn(args?.ids, progress));
 defineTask('quality_ai', async (args) => aiQuality({ all: !!args?.all, limit: Number(args?.limit ?? 2000) }));
 defineTask('quality_archive_junk', async (args) => archiveAllJunk(args?.userId));
-const TASKS = ['linkedin_find', 'quality_scan', 'quality_ai', 'quality_archive_junk', 'dedupe_scan', 'dedupe_ai', 'dedupe_merge_safe', 'roles_reclassify', 'roles_ai', 'profiles_refresh', 'profiles_ai'];
+const TASKS = ['linkedin_find', 'linkedin_scan_files', 'quality_scan', 'quality_ai', 'quality_archive_junk', 'dedupe_scan', 'dedupe_ai', 'dedupe_merge_safe', 'roles_reclassify', 'roles_ai', 'profiles_refresh', 'profiles_ai'];
 
 export default async function talentRoutes(app: FastifyInstance) {
   app.get('/tasks/:name', async (req) => taskStatus((req.params as any).name));
@@ -115,7 +115,13 @@ export default async function talentRoutes(app: FastifyInstance) {
   });
 
   // ---------------- LinkedIn profile URLs
-  app.get('/linkedin', async (req) => ({ summary: await linkedinSummary(), items: await linkedinList((req.query as any).filter ?? 'suggested', Number((req.query as any).offset ?? 0)), task: await taskStatus('linkedin_find') }));
+  app.get('/linkedin', async (req) => {
+    const { filter, offset, import: imp } = req.query as any;
+    const importJobId = imp ? Number(imp) : undefined;
+    const imports = await q(`SELECT id, folder_ref, created_at, status FROM import_jobs ORDER BY id DESC LIMIT 30`);
+    return { summary: await linkedinSummary(importJobId), items: await linkedinList(filter ?? 'missing', Number(offset ?? 0), importJobId), imports,
+      task: await taskStatus('linkedin_find'), scan: await taskStatus('linkedin_scan_files') };
+  });
   app.post('/persons/:id/linkedin/find', { preHandler: canRecruit }, async (req, reply) => {
     if (!linkedinEnabled()) return reply.code(400).send({ error: 'AI is not configured (ANTHROPIC_API_KEY)' });
     try { return await findLinkedIn(Number((req.params as any).id), true); } catch (e: any) { return reply.code(400).send({ error: e.message }); }
