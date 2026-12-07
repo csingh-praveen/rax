@@ -16,6 +16,8 @@ export const config = {
   llm: {
     anthropicKey: env.ANTHROPIC_API_KEY ?? '',
     model: env.LLM_MODEL ?? 'claude-sonnet-5-5',
+    fastModel: env.LLM_FAST_MODEL ?? 'claude-haiku-5-5',   // high-volume lookups (LinkedIn search)
+    linkedinLookup: env.LINKEDIN_LOOKUP !== 'off',
   },
 
   whatsapp: {

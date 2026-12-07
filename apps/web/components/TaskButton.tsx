@@ -25,6 +25,7 @@ export function TaskButton({ task, label, args, kind = 'secondary', done, confir
         setErr(null);
         try { setState(await api(`/tasks/${task}`, { body: args ?? {} })); timer.current = setTimeout(poll, 1200); } catch (e: any) { setErr(e.message); }
       }}>{busy ? `${label}…` : label}</Button>
+      {busy && state?.progress?.total > 0 && <span className="small muted">{state.progress.done} / {state.progress.total} done</span>}
       {(err || state?.status === 'failed') && <span className="small" style={{ color: 'var(--bad)', maxWidth: 280 }}>{err ?? state.error}</span>}
       {!err && state?.status === 'done' && state.finished && Date.now() - new Date(state.finished).getTime() < 10 * 60e3 && <span className="small muted" style={{ maxWidth: 320, textAlign: 'right' }}>Done · {summary(state.result)}</span>}
     </span>

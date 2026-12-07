@@ -163,7 +163,9 @@ export function parseResumeHeuristic(raw: string, today = new Date()): ParsedRes
   out.email = text.match(/[\w.+-]+@[\w-]+\.[\w.-]+/)?.[0]?.toLowerCase();
   const phone = text.match(/(?:\+?91[\s-]?)?[6-9]\d{4}[\s-]?\d{5}\b|\+\d{1,3}[\s-]?\(?\d{2,4}\)?[\s-]?\d{3,4}[\s-]?\d{3,4}/);
   if (phone) out.phone = normalisePhone(phone[0]);
-  out.linkedin_url = text.match(/(?:https?:\/\/)?(?:[a-z]{2,3}\.)?linkedin\.com\/in\/[\w\-%]+/i)?.[0];
+  // LinkedIn "Save to PDF" exports wrap long profile URLs onto the next line: join them back first
+  const liText = text.replace(/(linkedin\.com\/in\/[\w\-%]*-)\s*\n\s*([\w\-%]+)/gi, '$1$2');
+  out.linkedin_url = liText.match(/(?:https?:\/\/)?(?:[a-z]{2,3}\.)?linkedin\.com\/in\/[\w\-%]+/i)?.[0];
 
   // Name: explicit label, else first short alphabetic line near the top
   const labelled = text.match(/^\s*name\s*[:\-]\s*([A-Za-z .']{3,40})$/im)?.[1];

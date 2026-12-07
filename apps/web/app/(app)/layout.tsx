@@ -7,7 +7,7 @@ import { clearSession, getToken, getUser, type User } from '@/lib/api';
 const NAV: { group: string; items: { href: string; label: string; roles?: string[] }[] }[] = [
   { group: 'Overview', items: [{ href: '/', label: 'Dashboard' }] },
   { group: 'Clients', items: [{ href: '/clients', label: 'Clients & contracts' }, { href: '/requirements', label: 'Requirements' }] },
-  { group: 'Talent', items: [{ href: '/sourcing', label: 'Sourcing & search' }, { href: '/talent', label: 'Contractor database' }, { href: '/roles', label: 'Browse by role' }, { href: '/duplicates', label: 'Duplicates' }, { href: '/quality', label: 'Junk clean-up' }, { href: '/imports', label: 'Imports & review' }, { href: '/interviews', label: 'Interviews' }] },
+  { group: 'Talent', items: [{ href: '/sourcing', label: 'Sourcing & search' }, { href: '/talent', label: 'Contractor database' }, { href: '/roles', label: 'Browse by role' }, { href: '/duplicates', label: 'Duplicates' }, { href: '/quality', label: 'Junk clean-up' }, { href: '/linkedin', label: 'LinkedIn matching' }, { href: '/imports', label: 'Imports & review' }, { href: '/interviews', label: 'Interviews' }] },
   { group: 'Delivery', items: [{ href: '/contractors', label: 'Contractors (HRMS)' }, { href: '/timesheets', label: 'Timesheets' }] },
   { group: 'Accounting', items: [{ href: '/invoices', label: 'Invoices & receivables', roles: ['admin', 'finance', 'account_manager'] }, { href: '/payouts', label: 'Contractor payouts', roles: ['admin', 'finance', 'account_manager'] }] },
   { group: 'System', items: [{ href: '/messages', label: 'Message log' }, { href: '/settings', label: 'Settings' }] },

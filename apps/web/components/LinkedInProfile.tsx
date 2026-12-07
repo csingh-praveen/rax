@@ -46,9 +46,17 @@ export function LinkedInProfile({ data, onChanged, canEdit, finance, compact }: 
             <div className="li-meta">
               {[location, p.total_exp_months != null ? `${yrs(p.total_exp_months)} experience` : null, p.seniority,
                 p.email ? <a key="e" href={`mailto:${p.email}`}>{p.email}</a> : null, p.phone,
-                p.linkedin_url ? <a key="l" href={url(p.linkedin_url)} target="_blank" rel="noreferrer">LinkedIn</a> : null]
+                p.linkedin_url ? <a key="l" href={url(p.linkedin_url)} target="_blank" rel="noreferrer">LinkedIn{p.linkedin_status === 'found' ? ' (found by search)' : ''}</a> : null]
                 .filter(Boolean).map((x, i) => <span key={i}>{i > 0 && ' · '}{x}</span>)}
             </div>
+            {canEdit && !p.linkedin_url && <div className="small" style={{ marginTop: 6 }}>
+              {p.linkedin_status === 'suggested' ? <>Possible LinkedIn: {(p.linkedin_candidates ?? []).filter((c: any) => c.picked).map((c: any) => <a key={c.url} href={c.url} target="_blank" rel="noreferrer">{c.title ?? c.url}</a>)}{' '}
+                <button className="linklike" onClick={() => a.run(async () => { await api(`/persons/${p.id}/linkedin`, { body: { url: (p.linkedin_candidates ?? []).find((c: any) => c.picked)?.url } }); reload(); })}>Confirm</button>{' · '}
+                <button className="linklike" onClick={() => a.run(async () => { await api(`/persons/${p.id}/linkedin`, { body: { reject: true } }); reload(); })}>Not them</button></>
+              : <>{p.linkedin_status === 'not_found' ? 'No LinkedIn profile found. ' : p.linkedin_status === 'rejected' ? 'Marked: no LinkedIn match. ' : 'No LinkedIn link yet. '}
+                {x?.ai_enabled && <button className="linklike" onClick={() => a.run(async () => { await api(`/persons/${p.id}/linkedin/find`, { body: {} }); reload(); })}>{a.busy ? 'Searching…' : 'Find on LinkedIn'}</button>}
+                {' · '}<button className="linklike" onClick={() => { const u = prompt('Paste their LinkedIn profile link (linkedin.com/in/…)'); if (u) a.run(async () => { await api(`/persons/${p.id}/linkedin`, { body: { url: u } }); reload(); }); }}>Add link</button></>}
+            </div>}
             <div className="li-pills">
               {(x?.tech_roles ?? p.tech_roles ?? []).map((r: string) => <Link key={r} className="pill blue" href={`/roles?role=${encodeURIComponent(r)}`}>{r}</Link>)}
               {!(x?.tech_roles ?? p.tech_roles ?? []).length && <span className="pill">No role yet</span>}

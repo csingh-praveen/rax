@@ -16,6 +16,9 @@ const app = await buildApp();
 // migrations + first admin user (from ADMIN_EMAIL / ADMIN_PASSWORD); LOAD_DEMO_DATA=true also loads sample data once
 await seed(process.env.LOAD_DEMO_DATA === 'true');
 if (config.workerEnabled) {
+  // jobs cut off by a restart (e.g. a long LinkedIn pass) carry on from where they stopped
+  const { q } = await import('./db/index.js');
+  await q(`UPDATE jobs SET status = 'pending', run_at = now() WHERE status = 'running'`);
   startWorker(config.workerIntervalMs);
   // finish bulk imports interrupted by a restart
   setInterval(() => resumeImports().catch((e) => console.error(e)), 30000);
@@ -29,6 +32,10 @@ if (config.workerEnabled) {
     if (r.profiles) await startTask('profiles_refresh', {});
     if (r.n > 1 && (await taskStatus('dedupe_scan')).status === 'idle') await startTask('dedupe_scan', { ai: false });
     if (r.n && (await taskStatus('quality_scan')).status === 'idle') await startTask('quality_scan', {});
+    // one pass to find LinkedIn profiles for everyone already in the database (needs the Anthropic key)
+    const { linkedinEnabled } = await import('./lib/linkedin.js');
+    const done = (await q(`SELECT value FROM settings WHERE key = 'linkedin_backfill_done'`))[0]?.value;
+    if (r.n && linkedinEnabled() && !done && !['queued', 'running'].includes((await taskStatus('linkedin_find')).status)) await startTask('linkedin_find', { backfill: true });
   }, 5000);
 }
 await app.listen({ port: config.port, host: '0.0.0.0' });

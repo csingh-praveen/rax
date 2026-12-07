@@ -3,7 +3,7 @@ import { useEffect, useState } from 'react';
 import Link from 'next/link';
 import { api } from '@/lib/api';
 import { Alert, Badge, Button, Card, ChipInput, Empty, Field, Snippet, label, useAction } from '@/lib/ui';
-import { Avatar } from '@/components/Profile';
+import { Avatar, LinkedInLink } from '@/components/Profile';
 import { ProfileDrawer } from '@/components/ProfileDrawer';
 
 const MODES = [{ id: 'remote', label: 'Remote' }, { id: 'hybrid', label: 'Hybrid' }, { id: 'onsite', label: 'Work from office' }];
@@ -91,6 +91,7 @@ export function SearchPanel({ requirement, initial, onAdded }: { requirement?: a
             <div className="who">
               <div className="row" style={{ gap: 6 }}>
                 <button className="nm" onClick={() => setOpen(i)}>{r.name}</button>
+                {r.linkedin_url && <LinkedInLink url={r.linkedin_url} />}
                 {r.needs_review && <Badge tone="amber">needs review</Badge>}
                 {['junk', 'suspect'].includes(r.quality) && <Badge tone="red">{r.quality === 'junk' ? 'likely junk' : 'check: real?'}</Badge>}
                 {r.status !== 'candidate' && <Badge>{label(r.status)}</Badge>}

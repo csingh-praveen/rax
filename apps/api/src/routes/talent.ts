@@ -8,6 +8,7 @@ import { refreshProfile, aiProfile, groupExperience } from '../lib/profile.js';
 import { searchPersons } from '../lib/search.js';
 import { defineTask, startTask, runTaskNow, taskStatus } from '../lib/tasks.js';
 import { refreshTags } from '../lib/ingest.js';
+import { linkedinPass, linkedinSummary, linkedinList, decideLinkedIn, findLinkedIn, linkedinEnabled } from '../lib/linkedin.js';
 import { checkQuality, aiQuality, archive, restore, markReal, archiveAllJunk, qualityList } from '../lib/quality.js';
 
 const canRecruit = roles('recruiter', 'account_manager', 'hr_ops');
@@ -46,16 +47,24 @@ defineTask('quality_scan', async (args) => {
   if (args?.ai && llmEnabled()) Object.assign(r, { ai: await aiQuality({ ids, limit: 2000 }).catch((e) => ({ error: e.message })) });
   return r;
 });
+defineTask('linkedin_find', async (args, progress) => {
+  let ids: number[] | undefined;
+  if (args?.importJobId) ids = (await q('SELECT DISTINCT person_id FROM documents WHERE import_job_id = $1 AND person_id IS NOT NULL', [args.importJobId])).map((r) => r.person_id);
+  if (args?.importJobId && !ids?.length) return { total: 0 };
+  const r = await linkedinPass({ ids, retryNotFound: !!args?.retryNotFound, limit: args?.limit ? Number(args.limit) : undefined, onProgress: progress });
+  if (args?.backfill && !r.stopped) await q(`INSERT INTO settings (key, value) VALUES ('linkedin_backfill_done', 'true') ON CONFLICT (key) DO UPDATE SET value = 'true'`);
+  return r;
+});
 defineTask('quality_ai', async (args) => aiQuality({ all: !!args?.all, limit: Number(args?.limit ?? 2000) }));
 defineTask('quality_archive_junk', async (args) => archiveAllJunk(args?.userId));
-const TASKS = ['quality_scan', 'quality_ai', 'quality_archive_junk', 'dedupe_scan', 'dedupe_ai', 'dedupe_merge_safe', 'roles_reclassify', 'roles_ai', 'profiles_refresh', 'profiles_ai'];
+const TASKS = ['linkedin_find', 'quality_scan', 'quality_ai', 'quality_archive_junk', 'dedupe_scan', 'dedupe_ai', 'dedupe_merge_safe', 'roles_reclassify', 'roles_ai', 'profiles_refresh', 'profiles_ai'];
 
 export default async function talentRoutes(app: FastifyInstance) {
   app.get('/tasks/:name', async (req) => taskStatus((req.params as any).name));
   app.post('/tasks/:name', { preHandler: canRecruit }, async (req, reply) => {
     const name = (req.params as any).name;
     if (!TASKS.includes(name)) return reply.code(404).send({ error: 'Unknown task' });
-    if (/_ai$/.test(name) && !llmEnabled()) return reply.code(400).send({ error: 'AI is not configured. Add ANTHROPIC_API_KEY to the .env file and restart.' });
+    if ((/_ai$/.test(name) || name === 'linkedin_find') && !llmEnabled()) return reply.code(400).send({ error: 'AI is not configured. Add ANTHROPIC_API_KEY to the .env file and restart.' });
     const args = { ...(req.body as any ?? {}), userId: req.user?.id };
     return (req.query as any).wait === '1' ? { status: 'done', result: await runTaskNow(name, args) } : startTask(name, args);
   });
@@ -103,6 +112,16 @@ export default async function talentRoutes(app: FastifyInstance) {
   });
   app.post('/persons/:id/profile/ai', { preHandler: canRecruit }, async (req, reply) => {
     try { return await aiProfile(Number((req.params as any).id)); } catch (e: any) { return reply.code(400).send({ error: e.message }); }
+  });
+
+  // ---------------- LinkedIn profile URLs
+  app.get('/linkedin', async (req) => ({ summary: await linkedinSummary(), items: await linkedinList((req.query as any).filter ?? 'suggested', Number((req.query as any).offset ?? 0)), task: await taskStatus('linkedin_find') }));
+  app.post('/persons/:id/linkedin/find', { preHandler: canRecruit }, async (req, reply) => {
+    if (!linkedinEnabled()) return reply.code(400).send({ error: 'AI is not configured (ANTHROPIC_API_KEY)' });
+    try { return await findLinkedIn(Number((req.params as any).id), true); } catch (e: any) { return reply.code(400).send({ error: e.message }); }
+  });
+  app.post('/persons/:id/linkedin', { preHandler: canRecruit }, async (req, reply) => {
+    try { return await decideLinkedIn(Number((req.params as any).id), req.body as any); } catch (e: any) { return reply.code(400).send({ error: e.message }); }
   });
 
   // ---------------- Real candidates vs junk

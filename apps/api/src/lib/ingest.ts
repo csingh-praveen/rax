@@ -306,6 +306,7 @@ export async function refreshTags(personId: number, sourcePath?: string) {
   await classifyPerson(personId);
   await refreshProfile(personId);
   await checkQuality([personId]);
+  await pool.query(`UPDATE persons SET linkedin_status = 'from_resume' WHERE id = $1 AND linkedin_url IS NOT NULL AND linkedin_status IS NULL`, [personId]);
 }
 
 export async function addToRequirement(requirementId: number, personId: number, ownerId?: number) {

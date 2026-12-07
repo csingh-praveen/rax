@@ -275,3 +275,53 @@ test('dedupe re-run on existing profiles can reconsider pairs marked "not the sa
   await call('POST', '/tasks/dedupe_scan?wait=1', { reconsiderDismissed: true });
   assert.equal(await has(), true);
 });
+
+test('LinkedIn: from resume, found by AI web search (only URLs the search returned), suggestions, decisions, credit stop', async () => {
+  const { parseResumeHeuristic } = await import('../src/lib/parser.js');
+  const pdfExport = 'Contact\nwww.linkedin.com/in/kavya-menon-\n4a1b2c3d (LinkedIn)\nKavya Menon\nData Engineer at Fractal\nExperience\nFractal\nData Engineer\nJan 2021 - Present';
+  assert.match(String(parseResumeHeuristic(pdfExport).linkedin_url), /kavya-menon-4a1b2c3d/, 'wrapped URL in a LinkedIn PDF export is joined');
+
+  const withUrl = await person({ full_name: 'Has Link', linkedin_url: 'https://www.linkedin.com/in/has-link', email: 'has@x.com' }, [['Acme', 'Dev', '2020-01-01', null]], [['Java', 30]]);
+  assert.equal((await db.one('SELECT linkedin_status FROM persons WHERE id = $1', [withUrl.id]))!.linkedin_status, 'from_resume');
+
+  const mk = async (name: string) => person({ full_name: name, email: `${name.replace(/\W/g, '').toLowerCase()}@x.com`, phone: String(9000000000 + Math.floor(Math.random() * 99999999)), current_org: 'Fractal', current_designation: 'Data Engineer', city: 'Bengaluru' },
+    [['Fractal', 'Data Engineer', '2021-01-01', null]], [['Python', 40], ['SQL', 40]]);
+  const good = await mk('Good Match'), made = await mk('Invented Link'), mid = await mk('Maybe Match'), broke = await mk('No Credit');
+  const { config } = await import('../src/config.js');
+  const realFetch = globalThis.fetch;
+  config.llm.anthropicKey = 'test-key';
+  let calls = 0;
+  globalThis.fetch = (async (_u: any, init: any) => {
+    calls++;
+    const body = JSON.parse(init.body);
+    assert.equal(body.tools[0].type, 'web_search_20250305');
+    assert.deepEqual(body.tools[0].allowed_domains, ['linkedin.com']);
+    const prompt: string = body.messages[0].content;
+    const results = [{ type: 'web_search_result', url: 'https://in.linkedin.com/in/good-match-123?trk=x', title: 'Good Match - Data Engineer - Fractal | LinkedIn' }, { type: 'web_search_result', url: 'https://www.linkedin.com/in/maybe-match', title: 'Maybe Match - Analyst' }];
+    const say = (o: any) => new Response(JSON.stringify({ content: [{ type: 'server_tool_use', name: 'web_search', input: { query: 'x' } }, { type: 'web_search_tool_result', content: results }, { type: 'text', text: JSON.stringify(o) }] }));
+    if (prompt.includes('No Credit')) return new Response(JSON.stringify({ error: { message: 'Your credit balance is too low to access the Anthropic API.' } }), { status: 400 });
+    if (prompt.includes('Good Match')) return say({ url: 'https://www.linkedin.com/in/good-match-123', confidence: 0.93, evidence: 'Data Engineer at Fractal, Bengaluru' });
+    if (prompt.includes('Invented Link')) return say({ url: 'https://www.linkedin.com/in/invented-link', confidence: 0.99, evidence: 'made up' });
+    return say({ url: 'https://www.linkedin.com/in/maybe-match', confidence: 0.6, evidence: 'name matches, title differs' });
+  }) as any;
+  try {
+    const { findLinkedIn, linkedinPass } = await import('../src/lib/linkedin.js');
+    assert.equal((await findLinkedIn(withUrl.id)).status, 'from_resume');
+    assert.equal(calls, 0, 'no search when the resume already has the link');
+    const g = await findLinkedIn(good.id);
+    assert.equal(g.status, 'found');
+    assert.equal((await db.one('SELECT linkedin_url FROM persons WHERE id = $1', [good.id]))!.linkedin_url, 'https://www.linkedin.com/in/good-match-123');
+    assert.equal((await findLinkedIn(made.id)).status, 'not_found', 'a URL that was not in the search results is ignored');
+    assert.equal((await findLinkedIn(mid.id)).status, 'suggested');
+    assert.equal((await db.one('SELECT linkedin_url FROM persons WHERE id = $1', [mid.id]))!.linkedin_url, null, 'suggestions are not saved until confirmed');
+    const list = (await call('GET', '/linkedin?filter=suggested')).body;
+    assert.ok(list.items.some((x: any) => x.id === mid.id && x.linkedin_candidates.length === 2));
+    await call('POST', `/persons/${mid.id}/linkedin`, { url: 'https://www.linkedin.com/in/maybe-match' });
+    assert.equal((await db.one('SELECT linkedin_status, linkedin_url FROM persons WHERE id = $1', [mid.id]))!.linkedin_status, 'confirmed');
+    const pass = await linkedinPass({ ids: [broke.id] });
+    assert.match(String(pass.stopped), /credit/i, 'runs out of credit -> stops with a clear message');
+    assert.equal((await db.one('SELECT linkedin_status FROM persons WHERE id = $1', [broke.id]))!.linkedin_status, null, 'left unchecked so the next pass picks it up');
+    const sum = (await call('GET', '/linkedin')).body.summary;
+    assert.ok(sum.found >= 1 && sum.confirmed >= 1 && sum.from_resume >= 1);
+  } finally { globalThis.fetch = realFetch; config.llm.anthropicKey = ''; }
+});

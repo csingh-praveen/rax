@@ -272,3 +272,4 @@ a.pill:hover { text-decoration: none; border-color: var(--accent); }
 .li-result .snip { font-size: 12px; color: var(--ink-2); margin-top: 6px; background: #f7f8fa; border-radius: 6px; padding: 6px 8px; }
 .linkbtn { background: none; border: 0; padding: 0; cursor: pointer; font-family: inherit; }
 .linkbtn:hover { color: var(--accent); text-decoration: underline; }
+.li-in { display: inline-flex; align-items: center; justify-content: center; width: 17px; height: 17px; border-radius: 3px; background: #0a66c2; color: #fff !important; font: 700 11px/1 Arial, sans-serif; text-decoration: none !important; vertical-align: 1px; }

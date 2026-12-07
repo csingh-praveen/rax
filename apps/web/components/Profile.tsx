@@ -31,9 +31,14 @@ export function ProfileCard({ p, extra, onOpen }: { p: any; extra?: React.ReactN
         {p.top_skills?.length > 0 && <div className="pc-skills">{p.top_skills.slice(0, 5).map((s: string) => <span key={s}>{s}</span>)}</div>}
       </div>
       <div className="pc-foot">
-        <span className="muted" style={{ margin: 0 }}>{(p.tech_roles ?? [])[0] ?? p.role_family ?? '—'}</span>
+        <span className="muted" style={{ margin: 0 }}>{p.linkedin_url && <><LinkedInLink url={p.linkedin_url} /> </>}{(p.tech_roles ?? [])[0] ?? p.role_family ?? '—'}</span>
         <span>{extra ?? <span className={`pill ${p.availability === 'immediate' || p.status === 'bench' ? 'green' : ''}`} style={{ padding: '1px 8px' }}>{p.status === 'candidate' && p.availability && p.availability !== 'unknown' ? p.availability.replace(/_/g, ' ') : p.status.replace(/_/g, ' ')}</span>}</span>
       </div>
     </div>
   );
+}
+
+/** Small LinkedIn badge link. */
+export function LinkedInLink({ url }: { url: string }) {
+  return <a className="li-in" href={url.startsWith('http') ? url : `https://${url}`} target="_blank" rel="noreferrer" title="LinkedIn profile" onClick={(e) => e.stopPropagation()}>in</a>;
 }

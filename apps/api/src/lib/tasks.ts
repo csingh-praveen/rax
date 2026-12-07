@@ -3,7 +3,7 @@ import { q, one } from '../db/index.js';
 import { enqueue, registerHandler, runDueJobs } from './jobs.js';
 import { config } from '../config.js';
 
-type TaskFn = (args: any) => Promise<unknown>;
+type TaskFn = (args: any, progress: (p: any) => Promise<void>) => Promise<unknown>;
 const tasks = new Map<string, TaskFn>();
 export function defineTask(name: string, fn: TaskFn) { tasks.set(name, fn); }
 
@@ -34,7 +34,7 @@ export async function runTaskNow(name: string, args: any = {}) {
   const started = new Date().toISOString();
   await setStatus(name, { status: 'running', at: started, args });
   try {
-    const result = await fn(args);
+    const result = await fn(args, (p) => setStatus(name, { status: 'running', at: started, args, progress: p }));
     await setStatus(name, { status: 'done', at: started, finished: new Date().toISOString(), result });
     return result;
   } catch (e: any) {
