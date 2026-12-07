@@ -1,5 +1,5 @@
 # Build from the repository root:  docker build -f apps/web/Dockerfile .
-FROM node:22-slim AS build
+FROM node:22-bookworm-slim AS build
 WORKDIR /app
 COPY package.json package-lock.json ./
 COPY apps/api/package.json apps/api/
@@ -11,7 +11,7 @@ ARG API_URL=http://api:4000
 ENV API_URL=$API_URL NEXT_TELEMETRY_DISABLED=1
 RUN npm run build -w apps/web
 
-FROM node:22-slim
+FROM node:22-bookworm-slim
 WORKDIR /app
 ENV NODE_ENV=production PORT=3000 HOSTNAME=0.0.0.0 NEXT_TELEMETRY_DISABLED=1
 COPY --from=build /app/apps/web/.next/standalone ./

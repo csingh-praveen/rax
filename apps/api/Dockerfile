@@ -1,5 +1,5 @@
 # Build from the repository root:  docker build -f apps/api/Dockerfile .
-FROM node:22-slim AS build
+FROM node:22-bookworm-slim AS build
 WORKDIR /app
 COPY package.json package-lock.json ./
 COPY apps/api/package.json apps/api/
@@ -8,10 +8,16 @@ RUN npm ci -w apps/api
 COPY apps/api apps/api
 RUN npm run build -w apps/api
 
-FROM node:22-slim
-# OCR for scanned resumes (tesseract + pdftoppm); LibreOffice Calc turns Excel invoices into PDFs
+FROM node:22-bookworm-slim
+# OCR for scanned resumes: tesseract (English) + pdftoppm
 RUN apt-get update && apt-get install -y --no-install-recommends tesseract-ocr tesseract-ocr-eng poppler-utils \
-    libreoffice-calc-nogui fonts-dejavu-core fonts-liberation fonts-ibm-plex \
+    && rm -rf /var/lib/apt/lists/*
+# LibreOffice Calc turns Excel invoices into PDFs. Optional: if it can't be installed the app still starts
+# and invoices download as Excel; the PDF button then explains that PDF export is unavailable.
+RUN apt-get update \
+    && (apt-get install -y --no-install-recommends libreoffice-calc-nogui || apt-get install -y --no-install-recommends libreoffice-calc \
+        || echo "WARNING: LibreOffice not installed - PDF invoices disabled") \
+    && (apt-get install -y --no-install-recommends fonts-dejavu-core fonts-liberation fonts-ibm-plex || true) \
     && rm -rf /var/lib/apt/lists/*
 WORKDIR /app
 ENV NODE_ENV=production
