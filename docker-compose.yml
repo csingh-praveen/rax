@@ -1,6 +1,7 @@
 services:
   db:
     image: postgres:16
+    restart: unless-stopped
     environment:
       POSTGRES_USER: rax
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-rax}
@@ -14,9 +15,11 @@ services:
 
   api:
     build: { context: ., dockerfile: apps/api/Dockerfile }
+    restart: unless-stopped          # come back by itself if it ever stops
     env_file: .env
     environment:
       DATABASE_URL: postgres://rax:${POSTGRES_PASSWORD:-rax}@db:5432/rax
+      NODE_OPTIONS: --max-old-space-size=3072
     volumes:
       - storage:/data/storage
       - ./import:/data/import            # drop folders here for "Server folder" imports
@@ -30,6 +33,7 @@ services:
       context: .
       dockerfile: apps/web/Dockerfile
       args: { API_URL: http://api:4000 }
+    restart: unless-stopped
     depends_on: [api]
     ports: ["3000:3000"]
 

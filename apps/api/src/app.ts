@@ -2,6 +2,7 @@ import Fastify from 'fastify';
 import cors from '@fastify/cors';
 import multipart from '@fastify/multipart';
 import { authHook } from './lib/auth.js';
+import { recordError } from './lib/errlog.js';
 import coreRoutes from './routes/core.js';
 import crmRoutes from './routes/crm.js';
 import recruitingRoutes from './routes/recruiting.js';
@@ -15,11 +16,11 @@ import './lib/hr.js';
 export async function buildApp() {
   const app = Fastify({ maxParamLength: 1000, logger: process.env.NODE_ENV === 'test' ? false : { level: 'info' }, bodyLimit: 5 * 1024 * 1024 });
   await app.register(cors, { origin: true });
-  await app.register(multipart, { limits: { fileSize: 25 * 1024 * 1024, files: 300 } });
+  await app.register(multipart, { limits: { fileSize: 60 * 1024 * 1024, files: 300, fieldSize: 5 * 1024 * 1024 } });
   app.addHook('onRequest', authHook);
   app.setErrorHandler((err: any, _req, reply) => {
     const status = err.statusCode ?? (err.code === '23505' ? 409 : err.code?.startsWith?.('23') ? 400 : 500);
-    if (status >= 500) app.log.error(err);
+    if (status >= 500) { app.log.error(err); void recordError(`${_req.method} ${_req.url.split('?')[0]}`, err); }
     reply.code(status).send({ error: err.code === '23505' ? 'That record already exists' : err.message });
   });
   await app.register(coreRoutes);

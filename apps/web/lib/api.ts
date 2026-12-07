@@ -35,7 +35,10 @@ export async function api<T = any>(path: string, opts: { method?: string; body?:
   const text = await res.text();
   let data: any; try { data = text ? JSON.parse(text) : null; } catch { data = text; }
   if (!res.ok || (data && typeof data === 'object' && !Array.isArray(data) && data.error && !data.id)) {
-    throw new ApiError(data?.error ?? `Request failed (${res.status})`, res.status);
+    const msg = data?.error ?? (res.status >= 500
+      ? 'The RAX server did not answer (it may be busy or restarting). Wait a minute and try again; nothing already saved is lost.'
+      : `Request failed (${res.status})`);
+    throw new ApiError(msg, res.status);
   }
   return data as T;
 }

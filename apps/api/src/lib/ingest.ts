@@ -229,19 +229,36 @@ async function replaceSkillsAndEmployment(personId: number, p: ParsedResume, old
 }
 
 export async function matchPerson(p: Partial<ParsedResume> & { pan?: string }): Promise<{ id: number; by: string } | null> {
-  if (p.email) { const r = await one('SELECT id FROM persons WHERE lower(email) = lower($1) LIMIT 1', [p.email]); if (r) return { id: r.id, by: 'email' }; }
-  if (p.phone) { const r = await one('SELECT id FROM persons WHERE phone = $1 LIMIT 1', [p.phone]); if (r) return { id: r.id, by: 'phone' }; }
-  if (p.pan) { const r = await one('SELECT id FROM persons WHERE upper(pan) = upper($1) LIMIT 1', [p.pan]); if (r) return { id: r.id, by: 'pan' }; }
-  if (p.linkedin_url) {
-    const slug = p.linkedin_url.split('/in/')[1]?.replace(/\/$/, '');
-    if (slug) { const r = await one(`SELECT id FROM persons WHERE linkedin_url ILIKE $1 LIMIT 1`, [`%/in/${slug}%`]); if (r) return { id: r.id, by: 'linkedin' }; }
+  const { normEmail, phone10, linkedinSlug } = await import('./dedupe.js');
+  const live = 'archived_at IS NULL';
+  const email = normEmail(p.email);
+  if (email) {
+    // Gmail dots / +tags ignored; earlier addresses kept after a merge count too
+    const r = await one(`SELECT id FROM persons WHERE ${live} AND (lower(email) = lower($1) OR lower($1) = ANY(SELECT lower(x) FROM unnest(alt_emails) x)
+      OR (lower(email) LIKE '%@gmail.com' AND replace(split_part(split_part(lower(email), '@', 1), '+', 1), '.', '') || '@gmail.com' = $2)) ORDER BY id LIMIT 1`, [p.email, email]);
+    if (r) return { id: r.id, by: 'email' };
   }
+  const ph = phone10(p.phone);
+  if (ph) {
+    const r = await one(`SELECT id FROM persons WHERE ${live} AND (right(regexp_replace(phone, '\\D', '', 'g'), 10) = $1
+      OR $1 = ANY(SELECT right(regexp_replace(x, '\\D', '', 'g'), 10) FROM unnest(alt_phones) x)) ORDER BY id LIMIT 1`, [ph]);
+    if (r) return { id: r.id, by: 'phone' };
+  }
+  if (p.pan) { const r = await one(`SELECT id FROM persons WHERE ${live} AND upper(pan) = upper($1) LIMIT 1`, [p.pan]); if (r) return { id: r.id, by: 'pan' }; }
+  const slug = linkedinSlug(p.linkedin_url);
+  if (slug) { const r = await one(`SELECT id FROM persons WHERE ${live} AND lower(linkedin_url) LIKE $1 LIMIT 1`, [`%/in/${slug}%`]); if (r) return { id: r.id, by: 'linkedin' }; }
   if (p.full_name) {
-    const r = await one('SELECT id, current_org FROM persons WHERE lower(full_name) = lower($1) ORDER BY id LIMIT 1', [p.full_name]);
-    if (r) {
-      if (p.current_org && r.current_org && r.current_org.toLowerCase() === p.current_org.toLowerCase()) return { id: r.id, by: 'name+employer' };
-      return { id: r.id, by: 'name' }; // uncertain -> review
+    const rows = await q(`SELECT id, current_org, email, phone, linkedin_url FROM persons WHERE ${live} AND lower(full_name) = lower($1) ORDER BY id LIMIT 5`, [p.full_name]);
+    let maybe: number | undefined;
+    for (const r of rows) {
+      // same name and employer is only "the same person" when no identifier says otherwise:
+      // two Rahul Sharmas at Infosys with different emails and phones are two people (the duplicate check weighs them later)
+      const conflict = (p.email && r.email && normEmail(r.email) !== email) || (ph && r.phone && phone10(r.phone) !== ph)
+        || (slug && r.linkedin_url && linkedinSlug(r.linkedin_url) !== slug);
+      if (!conflict && p.current_org && r.current_org && r.current_org.toLowerCase() === p.current_org.toLowerCase()) return { id: r.id, by: 'name+employer' };
+      if (!conflict) maybe ??= r.id;
     }
+    if (maybe) return { id: maybe, by: 'name' }; // uncertain -> new record, flagged for review and the duplicate check
   }
   return null;
 }

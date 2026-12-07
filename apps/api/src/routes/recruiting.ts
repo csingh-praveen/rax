@@ -225,12 +225,31 @@ export default async function recruitingRoutes(app: FastifyInstance) {
       const rel = String(m.path ?? part.filename).replace(/^\/+/, '');
       const folder = rel.includes('/') ? rel.slice(0, rel.lastIndexOf('/')) : '';
       const name = rel.split('/').pop() || part.filename;
-      const buf = await part.toBuffer();
-      const st = await stageFile(buf, name, { source: 'upload', importJobId: id, sourcePath: folder, sourceRef: rel }, part.mimetype, m.lastModified ? new Date(m.lastModified) : undefined);
-      results.push({ path: rel, ...st });
+      try {
+        const buf = await part.toBuffer();
+        const when = m.lastModified ? new Date(m.lastModified) : undefined;
+        const clean = (x: string) => x.replace(/[\u0000-\u001f]/g, '').slice(-250);
+        if (/\.zip$/i.test(name)) { // a zip inside the folder: its files join the import, tagged with the zip's name
+          const { default: JSZip } = await import('jszip');
+          const zip = await JSZip.loadAsync(buf);
+          for (const entry of Object.values(zip.files)) {
+            if (entry.dir || entry.name.startsWith('__MACOSX') || /(^|\/)\./.test(entry.name)) continue;
+            const inner = entry.name.split('/');
+            const st = await stageFile(await entry.async('nodebuffer'), clean(inner.pop()!), { source: 'upload', importJobId: id, sourcePath: clean([folder, name.replace(/\.zip$/i, ''), ...inner].filter(Boolean).join('/')), sourceRef: clean(`${rel}/${entry.name}`) }, undefined, when);
+            results.push({ path: `${rel}/${entry.name}`, ...st });
+          }
+        } else {
+          const st = await stageFile(buf, clean(name), { source: 'upload', importJobId: id, sourcePath: clean(folder), sourceRef: clean(rel) }, part.mimetype, when);
+          results.push({ path: rel, ...st });
+        }
+      } catch (e: any) {
+        results.push({ path: rel, status: 'failed', error: e?.code === 'FST_REQ_FILE_TOO_LARGE' ? 'File is larger than 60 MB' : String(e?.message ?? e) });
+        if (e?.code === 'FST_REQ_FILE_TOO_LARGE') continue;
+        throw e;
+      }
     }
     setImmediate(() => processImportJob(id));
-    return { staged: results.filter((r) => r.status === 'pending').length, duplicates: results.filter((r) => r.status === 'duplicate').length };
+    return { staged: results.filter((r) => r.status === 'pending').length, duplicates: results.filter((r) => r.status === 'duplicate').length, failed: results.filter((r) => r.status === 'failed') };
   });
   app.post('/imports/:id/complete', { preHandler: canRecruit }, async (req) => {
     const id = Number((req.params as any).id);

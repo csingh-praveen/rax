@@ -31,7 +31,9 @@ export function UploadResumes({ requirementId, onClose, onDone }: { requirementI
   const skipped = files.length - supported.length;
   const hasFolder = files.some((f) => f.path.includes('/'));
   const hasZip = supported.some((f) => /\.zip$/i.test(f.file.name));
-  const isBulk = !hasZip && (hasFolder || supported.length > DIRECT_LIMIT);
+  const totalBytes = supported.reduce((n, f) => n + f.file.size, 0);
+  // anything beyond a handful of small files goes through the chunked background import (zips included)
+  const isBulk = hasFolder || supported.length > DIRECT_LIMIT || totalBytes > 20 * 1024 * 1024;
   const folderName = hasFolder ? files[0].path.split('/')[0] : `${supported.length} files`;
   const add = (more: PickedFile[]) => setFiles((cur) => { const seen = new Set(cur.map((c) => c.path)); return [...cur, ...more.filter((m) => !seen.has(m.path))]; });
 
@@ -75,6 +77,7 @@ export function UploadResumes({ requirementId, onClose, onDone }: { requirementI
     const done = (c.processed ?? 0) + (c.review ?? 0) + (c.duplicate ?? 0) + (c.failed ?? 0);
     const finished = job && ['done', 'cancelled', 'failed'].includes(job.status);
     const uploading = bulk.sent < bulk.total && !finished;
+    const failedFiles = bulk.failedFiles ?? [];
     return (
       <Modal title={`Importing ${folderName}`} onClose={onClose} wide>
         <Alert>{a.error}</Alert>
@@ -91,9 +94,13 @@ export function UploadResumes({ requirementId, onClose, onDone }: { requirementI
             <Badge tone="green">{`new people: ${c.created ?? 0}`}</Badge><Badge tone="blue">{`merged into existing: ${c.merged ?? 0}`}</Badge>
             <Badge tone="gray">{`duplicates skipped: ${c.duplicate ?? 0}`}</Badge><Badge tone="amber">{`to review: ${c.review ?? 0}`}</Badge>
             <Badge tone={c.failed ? 'red' : 'gray'}>{`failed: ${c.failed ?? 0}`}</Badge>
-            {bulk.failedChunks > 0 && <Badge tone="red">{`${bulk.failedChunks} upload batch(es) failed: re-import the folder to pick them up`}</Badge>}
+            {failedFiles.length > 0 && <Badge tone="red">{`${failedFiles.length} file(s) could not be uploaded`}</Badge>}
           </div>
-          {uploading && <p className="small muted">Keep this tab open until every file is uploaded. Reading continues on the server after that, even if you close this window.</p>}
+          {uploading && <p className="small muted">Keep this tab open until every file is uploaded. Reading continues on the server after that, even if you close this window.{bulk.waiting ? <b> {bulk.waiting}</b> : null}</p>}
+          {!uploading && failedFiles.length > 0 && <Alert tone="warn">
+            {failedFiles.length} file(s) did not reach the server after several tries{bulk.lastError ? ` (${bulk.lastError})` : ''}: {failedFiles.slice(0, 5).map((f) => f.path).join(', ')}{failedFiles.length > 5 ? '…' : ''}.{' '}
+            <button className="linklike" onClick={() => { const retry = failedFiles; setBulk(null); setJob(null); setFiles(retry); }}>Upload just these again</button>
+          </Alert>}
           {finished && <Alert tone="good">Import {job.status}. {c.review ? <>{c.review} file(s) need a quick check in <Link href="/imports">Imports &amp; review</Link>.</> : 'Nothing needs review.'}</Alert>}
           <div className="modal-foot">
             {uploading && <Button kind="danger" onClick={() => { cancel.current.cancelled = true; }}>Stop upload</Button>}

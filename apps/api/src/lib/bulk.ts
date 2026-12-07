@@ -1,5 +1,6 @@
 import { q, one, update } from '../db/index.js';
 import { processDocument, type IngestOptions } from './ingest.js';
+import { recordError } from './errlog.js';
 
 /**
  * Bulk import processor. Files are staged quickly while the browser uploads them; this loop parses them in
@@ -55,12 +56,19 @@ export async function processImportJob(jobId: number) {
       }
       if (job.status !== 'uploading') await update('import_jobs', jobId, { status: 'running' });
       const opts = optsFor(job);
-      for (const d of batch) await processDocument(d.id, opts);
+      for (const d of batch) {
+        try { await processDocument(d.id, opts); }
+        catch (e: any) { // one unreadable file must not stop the import
+          await q(`UPDATE documents SET status = 'failed', error = $2 WHERE id = $1`, [d.id, String(e?.message ?? e).slice(0, 300)]);
+          void recordError(`import ${jobId} file ${d.id}`, e);
+        }
+        await new Promise((r) => setImmediate(r)); // keep the API responsive while a big import runs
+      }
       await update('import_jobs', jobId, { counts: await jobCounts(jobId) });
     }
   } catch (e: any) {
-    console.error(`import ${jobId} failed`, e);
-    await update('import_jobs', jobId, { error: String(e?.message ?? e).slice(0, 500) });
+    void recordError(`import ${jobId}`, e);
+    await update('import_jobs', jobId, { error: String(e?.message ?? e).slice(0, 500) }).catch(() => undefined);
   } finally {
     running.delete(jobId);
   }
@@ -68,6 +76,11 @@ export async function processImportJob(jobId: number) {
 
 /** Worker tick: recover work after a restart and finish anything left pending. */
 export async function resumeImports() {
+  // an upload whose browser tab closed (or lost its connection) before saying "complete": finish it with what arrived
+  await q(`UPDATE import_jobs j SET status = 'running', options = j.options || '{"uploadComplete": true, "autoCompleted": true}'::jsonb
+    WHERE j.status = 'uploading' AND j.created_at < now() - interval '20 minutes'
+      AND NOT EXISTS (SELECT 1 FROM documents d WHERE d.import_job_id = j.id AND d.created_at > now() - interval '20 minutes')`);
+  for (const j of await q(`SELECT id FROM import_jobs WHERE status = 'running' AND NOT EXISTS (SELECT 1 FROM documents d WHERE d.import_job_id = import_jobs.id AND d.status IN ('pending','processing'))`)) void processImportJob(j.id);
   await q(`UPDATE documents SET status = 'pending' WHERE status = 'processing' AND processing_started_at < now() - interval '10 minutes'`);
   const jobs = await q(`SELECT DISTINCT d.import_job_id AS id FROM documents d JOIN import_jobs j ON j.id = d.import_job_id
     WHERE d.status = 'pending' AND j.status NOT IN ('cancelled','failed')`);

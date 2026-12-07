@@ -31,6 +31,7 @@ export default async function coreRoutes(app: FastifyInstance) {
     const u = await update('users', Number((req.params as any).id), patch); if (u) delete u.password_hash; return u;
   });
 
+  app.get('/system/errors', { preHandler: roles() }, async () => (await import('../lib/errlog.js')).recentErrors());
   app.get('/settings', async () => ({ company: await getSettings(), integrations: integrationStatus(), templates: Object.entries(TEMPLATES).map(([k, t]) => ({ key: k, whatsapp_template: t.wa, text: t.text })) }));
   app.put('/settings', { preHandler: roles() }, async (req) => saveSettings(req.body as any));
 

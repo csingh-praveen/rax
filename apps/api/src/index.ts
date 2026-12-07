@@ -8,6 +8,10 @@ if (process.env.NODE_ENV === 'production' && (config.jwtSecret === 'dev-secret-c
   console.error('Refusing to start: set JWT_SECRET and DATA_KEY in production (see .env.example)');
   process.exit(1);
 }
+// never let one bad file or a lost connection take the whole server down
+const { recordError } = await import('./lib/errlog.js');
+process.on('unhandledRejection', (e) => { void recordError('background task', e); });
+process.on('uncaughtException', (e) => { void recordError('uncaught', e); });
 const app = await buildApp();
 // migrations + first admin user (from ADMIN_EMAIL / ADMIN_PASSWORD); LOAD_DEMO_DATA=true also loads sample data once
 await seed(process.env.LOAD_DEMO_DATA === 'true');

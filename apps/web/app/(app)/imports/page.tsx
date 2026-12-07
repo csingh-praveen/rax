@@ -22,6 +22,8 @@ export default function ImportsPage() {
   const [info, setInfo] = useState<string | null>(null);
   const a = useAction();
   const isAdmin = getUser()?.role === 'admin';
+  const errors = useApi<any[]>(isAdmin ? '/system/errors' : null);
+  const recent = (errors.data ?? []).filter((e) => Date.now() - new Date(e.at).getTime() < 48 * 3600e3);
   const running = (jobs.data ?? []).some((j) => ACTIVE.includes(j.status));
   useEffect(() => { if (!running) return; const t = setInterval(() => { jobs.reload(); review.reload(); failed.reload(); }, 2500); return () => clearInterval(t); }, [running]); // eslint-disable-line
   const start = () => a.run(async () => { await api('/imports', { body: { kind, folder_ref: folder, send_consent: consent } }); setFolder(''); jobs.reload(); setTab('jobs'); });
@@ -56,6 +58,10 @@ export default function ImportsPage() {
           </ol>
         </Card>
       </div>
+      {recent.length > 0 && <details className="card" style={{ padding: '10px 14px', marginBottom: 12 }}>
+        <summary className="small" style={{ cursor: 'pointer' }}><b style={{ color: 'var(--bad)' }}>{recent.length} server problem{recent.length > 1 ? 's' : ''} in the last 48 hours</b> · imports keep going; send a screenshot of this to whoever supports RAX</summary>
+        <table className="t" style={{ marginTop: 8 }}><tbody>{recent.slice(0, 15).map((e, i) => <tr key={i}><td className="small" style={{ whiteSpace: 'nowrap' }}>{dateTime(e.at)}</td><td className="small mono">{e.source}</td><td className="small">{e.message}{e.code ? ` (${e.code})` : ''}<div className="muted">{e.stack}</div></td></tr>)}</tbody></table>
+      </details>}
       <Tabs value={tab} onChange={setTab} tabs={[{ id: 'jobs', label: `Imports${running ? ' (running)' : ''}` }, { id: 'review', label: `Review queue (${review.data?.length ?? 0})` }, { id: 'duplicates', label: 'Duplicate people' }, { id: 'failed', label: `Failed (${failed.data?.length ?? 0})` }]} />
 
       {tab === 'jobs' && <Card pad={false}>{!jobs.data ? <Loading /> : !jobs.data.length ? <Empty>No imports yet. Use “Upload folder or files” to bring in your resume archive.</Empty> : (
