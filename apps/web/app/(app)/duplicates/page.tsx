@@ -17,17 +17,31 @@ export default function DuplicatesPage() {
   const { data, error, reload } = useApi(`/duplicates?filter=${filter}`, [filter]);
   const [merge, setMerge] = useState<any>(null);
   const [info, setInfo] = useState<string | null>(null);
+  const [opt, setOpt] = useState({ reconsiderDismissed: false, redoAi: false, ai: true });
   const a = useAction();
   const s = data?.stats;
   return (
     <Page title="Duplicates" subtitle="Records that look like the same person: matched on email, phone, LinkedIn, PAN, name, employers with joining dates, education and skills, and checked by AI when it is set up."
       actions={<>
-        <TaskButton task="dedupe_scan" label="Scan database" done={() => reload()} />
         {s?.ai_enabled && <TaskButton task="dedupe_ai" label={`AI check${s.ai_pending ? ` (${s.ai_pending})` : ''}`} done={() => reload()} />}
-        <TaskButton task="dedupe_merge_safe" kind="primary" label={`Merge all safe${s ? ` (${s.safe})` : ''}`} confirmText="Merge every group marked safe? Each merge keeps all documents, jobs, skills, emails and phone numbers on one profile." done={() => reload()} />
+        <TaskButton task="dedupe_merge_safe" label={`Merge all safe${s ? ` (${s.safe})` : ''}`} confirmText="Merge every group marked safe? Each merge keeps all documents, jobs, skills, emails and phone numbers on one profile." done={() => reload()} />
       </>}>
       <Alert>{error ?? a.error}</Alert><Alert tone="good">{info}</Alert>
       {s && !s.ai_enabled && <Alert tone="info">AI checking is off. Add ANTHROPIC_API_KEY to the .env file and restart RAX to have AI confirm or reject look-alike pairs and merge job histories written differently across resumes.</Alert>}
+      <div className="card" style={{ padding: '12px 16px', marginBottom: 14 }}>
+        <div className="spread" style={{ alignItems: 'center' }}>
+          <div>
+            <b>Re-run deduplication on every profile already in the system</b>
+            <div className="small muted">Compares all profiles again with the current rules{s?.ai_enabled ? ' and sends look-alikes to AI' : ''}. Runs in the background; you can keep working.
+              {data?.scan?.finished && <> Last run {new Date(data.scan.finished).toLocaleString('en-IN', { day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' })}{data.scan.result ? ` · ${data.scan.result.candidates ?? 0} pairs compared, ${data.scan.result.flagged ?? 0} flagged` : ''}.</>}</div>
+            <div className="row small" style={{ marginTop: 6, gap: 14 }}>
+              <label className="row" style={{ gap: 4 }}><input type="checkbox" style={{ width: 'auto' }} checked={opt.reconsiderDismissed} onChange={(e) => setOpt({ ...opt, reconsiderDismissed: e.target.checked })} />Also re-check pairs marked “Not the same”</label>
+              {s?.ai_enabled && <label className="row" style={{ gap: 4 }}><input type="checkbox" style={{ width: 'auto' }} checked={opt.redoAi} onChange={(e) => setOpt({ ...opt, redoAi: e.target.checked })} />Ask AI again on pairs it already judged</label>}
+            </div>
+          </div>
+          <TaskButton task="dedupe_scan" kind="primary" label="Re-run deduplication" args={{ ...opt, ai: !!s?.ai_enabled }} done={() => reload()} />
+        </div>
+      </div>
       {s && <div className="grid g4" style={{ marginBottom: 14 }}>
         <Stat label="Groups to resolve" value={s.clusters} />
         <Stat label="Safe to merge" value={s.safe} hint="Same email, phone, LinkedIn or PAN plus matching career" tone={s.safe ? 'good' : undefined} />

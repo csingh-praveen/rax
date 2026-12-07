@@ -249,8 +249,8 @@ ${JSON.stringify(people.map((p) => ({ id: p.id, title: p.current_designation, he
 
 export async function roleTree() {
   const roles = await allRoles();
-  const counts = new Map((await q(`SELECT r AS role, count(*)::int AS n FROM persons, unnest(tech_roles) r WHERE status <> 'do_not_engage' GROUP BY r`)).map((x) => [x.role, x.n]));
-  const unplaced = (await one(`SELECT count(*)::int AS n FROM persons WHERE tech_roles = '{}' AND status <> 'do_not_engage'`))!.n;
+  const counts = new Map((await q(`SELECT r AS role, count(*)::int AS n FROM persons, unnest(tech_roles) r WHERE status <> 'do_not_engage' AND archived_at IS NULL GROUP BY r`)).map((x) => [x.role, x.n]));
+  const unplaced = (await one(`SELECT count(*)::int AS n FROM persons WHERE tech_roles = '{}' AND status <> 'do_not_engage' AND archived_at IS NULL`))!.n;
   const cats = new Map<string, { category: string; total: number; roles: { name: string; count: number; custom?: boolean }[] }>();
   for (const r of roles) {
     const c = cats.get(r.category) ?? { category: r.category, total: 0, roles: [] };

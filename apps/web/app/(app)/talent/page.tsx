@@ -4,6 +4,7 @@ import { useRouter } from 'next/navigation';
 import Link from 'next/link';
 import { Alert, Badge, Button, Card, Empty, Loading, Page, label, useApi } from '@/lib/ui';
 import { UploadResumes } from '@/components/UploadResumes';
+import { ProfileDrawer } from '@/components/ProfileDrawer';
 import { ProfileCard, Avatar } from '@/components/Profile';
 
 export default function TalentPage() {
@@ -13,19 +14,20 @@ export default function TalentPage() {
   const [q, setQ] = useState('');
   const [upload, setUpload] = useState(false);
   const [view, setView] = useState<'cards' | 'table'>('cards');
-  const { data, error, reload } = useApi(`/persons?limit=200${status ? `&status=${status}` : ''}${q ? `&text=${encodeURIComponent(q)}` : ''}`, [status, q]);
+  const [open, setOpen] = useState<number | null>(null);
+  const { data, error, reload } = useApi(`/persons?limit=200${status === 'archived' ? '&archived=true' : status ? `&status=${status}` : ''}${q ? `&text=${encodeURIComponent(q)}` : ''}`, [status, q]);
   return (
     <Page title="Contractor database" subtitle="Everyone you have worked with or could place: candidates, active contractors, bench and alumni"
       actions={<><Link className="btn" href="/imports">Import from Google Drive</Link><Button kind="primary" onClick={() => setUpload(true)}>Upload resumes</Button></>}>
       <div className="row" style={{ marginBottom: 12 }}>
         <form onSubmit={(e) => { e.preventDefault(); setQ(text); }} className="row"><input style={{ width: 280 }} placeholder="Name, email, keyword…" value={text} onChange={(e) => setText(e.target.value)} /><Button type="submit">Find</Button></form>
-        <div className="seg">{['', 'candidate', 'active', 'bench', 'alumni', 'do_not_engage'].map((s) => <button key={s} className={status === s ? 'on' : ''} onClick={() => setStatus(s)}>{s ? label(s) : 'All'}</button>)}</div>
+        <div className="seg">{['', 'candidate', 'active', 'bench', 'alumni', 'do_not_engage', 'archived'].map((s) => <button key={s} className={status === s ? 'on' : ''} onClick={() => setStatus(s)}>{s ? label(s) : 'All'}</button>)}</div>
         <div className="seg"><button className={view === 'cards' ? 'on' : ''} onClick={() => setView('cards')}>Profiles</button><button className={view === 'table' ? 'on' : ''} onClick={() => setView('table')}>Table</button></div>
         <Link href="/roles" className="small">Browse by role →</Link>
         <Link href="/sourcing" className="small">Advanced search →</Link>
       </div>
       <Alert>{error}</Alert>
-      {view === 'cards' && data?.results.length > 0 && <div className="pcard-grid">{data.results.map((p: any) => <ProfileCard key={p.id} p={p} />)}</div>}
+      {view === 'cards' && data?.results.length > 0 && <div className="pcard-grid">{data.results.map((p: any, i: number) => <ProfileCard key={p.id} p={p} onOpen={() => setOpen(i)} />)}</div>}
       {(view === 'table' || !data?.results.length) && <Card pad={false}>
         {!data ? <Loading /> : !data.results.length ? <Empty>No people yet. Import a Drive folder or upload resumes.</Empty> : (
           <div className="table-wrap"><table className="t">
@@ -43,6 +45,8 @@ export default function TalentPage() {
           </table></div>
         )}
       </Card>}
+      {open !== null && data?.results?.[open] && <ProfileDrawer id={data.results[open].id} onClose={() => setOpen(null)} position={`${open + 1} of ${data.results.length}`}
+        onPrev={open > 0 ? () => setOpen(open - 1) : undefined} onNext={open < data.results.length - 1 ? () => setOpen(open + 1) : undefined} />}
       {upload && <UploadResumes onClose={() => { setUpload(false); reload(); }} />}
     </Page>
   );

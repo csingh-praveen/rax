@@ -47,6 +47,7 @@ export async function processImportJob(jobId: number) {
           await q('ANALYZE persons'); await q('ANALYZE person_skills'); await q('ANALYZE documents');
           // look for duplicates among the people this import created or updated
           const { startTask } = await import('./tasks.js');
+          await startTask('quality_scan', { importJobId: jobId, ai: true }).catch(() => undefined);
           await startTask('dedupe_scan', { importJobId: jobId }).catch(() => undefined);
         }
         else await update('import_jobs', jobId, { counts: await jobCounts(jobId) });

@@ -2,6 +2,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { api } from '@/lib/api';
 import { Alert, Button, ChipInput, Empty, Field, Loading, Modal, Page, useAction, useApi } from '@/lib/ui';
+import { ProfileDrawer } from '@/components/ProfileDrawer';
 import { ProfileCard } from '@/components/Profile';
 import { TaskButton } from '@/components/TaskButton';
 
@@ -21,6 +22,7 @@ export default function RolesPage() {
   const [total, setTotal] = useState(0);
   const [facets, setFacets] = useState<any>(null);
   const [addRole, setAddRole] = useState(false);
+  const [shown, setShown] = useState<number | null>(null);
   const a = useAction();
   const seq = useRef(0);
   const [ready, setReady] = useState(false);
@@ -89,11 +91,13 @@ export default function RolesPage() {
             </div>
           </div>
           {!rows ? <Loading /> : !rows.length ? <Empty>{role === '__unplaced' ? 'Everyone is placed under a role.' : 'Nobody here yet. Import resumes or add skills to profiles.'}</Empty> : <>
-            <div className="pcard-grid">{rows.map((p) => <ProfileCard key={p.id} p={p} />)}</div>
+            <div className="pcard-grid">{rows.map((p, i) => <ProfileCard key={p.id} p={p} onOpen={() => setShown(i)} />)}</div>
             {rows.length < total && <div style={{ textAlign: 'center', marginTop: 14 }}><Button busy={a.busy} onClick={() => load(true)}>Show more ({total - rows.length} left)</Button></div>}
           </>}
         </div>
       </div>
+      {shown !== null && rows?.[shown] && <ProfileDrawer id={rows[shown].id} onClose={() => setShown(null)} position={`${shown + 1} of ${total}`}
+        onPrev={shown > 0 ? () => setShown(shown - 1) : undefined} onNext={shown < rows.length - 1 ? () => setShown(shown + 1) : undefined} />}
       {addRole && <CustomRoles categories={(tree.data?.categories ?? []).map((c: any) => c.category)} onClose={() => setAddRole(false)} onSaved={() => { setAddRole(false); setTimeout(() => tree.reload(), 1500); }} />}
     </Page>
   );

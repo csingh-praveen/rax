@@ -1,6 +1,7 @@
 /** Long-running admin tasks (dedupe scan, AI review, reclassify) run in the background worker; status is kept in settings. */
 import { q, one } from '../db/index.js';
-import { enqueue, registerHandler } from './jobs.js';
+import { enqueue, registerHandler, runDueJobs } from './jobs.js';
+import { config } from '../config.js';
 
 type TaskFn = (args: any) => Promise<unknown>;
 const tasks = new Map<string, TaskFn>();
@@ -21,6 +22,8 @@ export async function startTask(name: string, args: any = {}) {
   const next = { status: 'queued', at: new Date().toISOString(), args };
   await setStatus(name, next);
   await enqueue('task', { name, args }, new Date(), `task:${name}:${Date.now()}`);
+  // start now instead of waiting for the next worker tick
+  if (config.workerEnabled) setTimeout(() => runDueJobs().catch(() => undefined), 50);
   return next;
 }
 

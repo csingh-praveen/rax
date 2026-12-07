@@ -156,20 +156,23 @@ async function candidatePairs(onlyIds?: number[]): Promise<[number, number][]> {
   await q(`SELECT set_limit(0.55)`);
   const rows = await q(`
     WITH k AS (
-      SELECT id, 'e:' || lower(e) AS key FROM persons, unnest(array_append(alt_emails, email)) e WHERE e IS NOT NULL AND e <> ''
+      SELECT id, 'e:' || lower(e) AS key FROM persons, unnest(array_append(alt_emails, email)) e WHERE archived_at IS NULL AND e IS NOT NULL AND e <> ''
       UNION SELECT id, 'p:' || right(regexp_replace(ph, '\\D', '', 'g'), 10) FROM persons, unnest(array_append(alt_phones, phone)) ph
-        WHERE ph IS NOT NULL AND length(regexp_replace(ph, '\\D', '', 'g')) >= 10
-      UNION SELECT id, 'l:' || lower(substring(linkedin_url from 'linkedin\\.com/in/([^/?#]+)')) FROM persons WHERE linkedin_url ~* 'linkedin\\.com/in/'
-      UNION SELECT id, 'n:' || upper(pan) FROM persons WHERE pan IS NOT NULL AND pan <> ''
+        WHERE archived_at IS NULL AND ph IS NOT NULL AND length(regexp_replace(ph, '\\D', '', 'g')) >= 10
+      UNION SELECT id, 'l:' || lower(substring(linkedin_url from 'linkedin\\.com/in/([^/?#]+)')) FROM persons WHERE archived_at IS NULL AND linkedin_url ~* 'linkedin\\.com/in/'
+      UNION SELECT id, 'n:' || upper(pan) FROM persons WHERE archived_at IS NULL AND pan IS NOT NULL AND pan <> ''
     )
     SELECT DISTINCT least(a.id, b.id) AS a, greatest(a.id, b.id) AS b FROM k a JOIN k b ON a.key = b.key AND a.id < b.id WHERE true ${scope}
     UNION
-    SELECT a.id, b.id FROM persons a JOIN persons b ON b.id > a.id AND a.full_name % b.full_name WHERE true ${scope}
+    SELECT a.id, b.id FROM persons a JOIN persons b ON b.id > a.id AND a.full_name % b.full_name WHERE a.archived_at IS NULL AND b.archived_at IS NULL ${scope}
     LIMIT 200000`, params);
   return rows.map((r) => [r.a, r.b]);
 }
 
-export async function scanDuplicates(onlyIds?: number[]) {
+export async function scanDuplicates(onlyIds?: number[], opts: { reconsiderDismissed?: boolean; redoAi?: boolean } = {}) {
+  if (opts.reconsiderDismissed) await q(`UPDATE dedupe_pairs SET status = 'open', updated_at = now() WHERE status = 'dismissed'`);
+  if (opts.redoAi) await q(`UPDATE dedupe_pairs SET ai_verdict = NULL, ai_confidence = NULL, ai_reason = NULL WHERE status = 'open'`);
+  const started = (await one('SELECT now() AS t'))!.t;
   const pairs = await candidatePairs(onlyIds);
   let stored = 0;
   for (let i = 0; i < pairs.length; i += 500) {
@@ -191,7 +194,7 @@ export async function scanDuplicates(onlyIds?: number[]) {
     }
   }
   // pairs whose people changed so they no longer look alike drop out
-  if (!onlyIds) await q(`DELETE FROM dedupe_pairs WHERE status = 'open' AND updated_at < now() - interval '1 minute' AND ai_verdict IS NULL`);
+  if (!onlyIds) await q(`DELETE FROM dedupe_pairs WHERE status = 'open' AND updated_at < $1 AND ai_verdict IS NULL`, [started]);
   return { candidates: pairs.length, flagged: stored };
 }
 
@@ -244,7 +247,7 @@ const effective = (p: any) => {
 export const SAFE = 90, REVIEW = 60;
 
 export async function clusters(opts: { minConfidence?: number; filter?: 'all' | 'safe' | 'review' | 'ai_same' | 'ai_different' } = {}) {
-  const pairs: any[] = (await q(`SELECT * FROM dedupe_pairs WHERE status = 'open'`)).map((p: any) => ({ ...p, confidence: effective(p) }));
+  const pairs: any[] = (await q(`SELECT d.* FROM dedupe_pairs d JOIN persons pa ON pa.id = d.a AND pa.archived_at IS NULL JOIN persons pb ON pb.id = d.b AND pb.archived_at IS NULL WHERE d.status = 'open'`)).map((p: any) => ({ ...p, confidence: effective(p) }));
   const min = opts.filter === 'ai_different' ? 0 : opts.minConfidence ?? REVIEW;
   const use = pairs.filter((p) => opts.filter === 'ai_different' ? p.ai_verdict === 'different' : p.confidence >= min);
   // union-find

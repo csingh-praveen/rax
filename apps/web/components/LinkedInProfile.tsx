@@ -9,7 +9,7 @@ const yrs = (m?: number | null) => (m == null ? null : m >= 12 ? `${Math.round(m
 const inst = (t?: string) => String(t ?? '').match(/[A-Z][\w.&' -]*?(University|Institute|College|School|Academy|IIT|NIT|IIIT|BITS)[\w ,.&'-]*/)?.[0]?.trim() ?? t ?? '';
 const url = (u: string) => (u.startsWith('http') ? u : `https://${u}`);
 
-export function LinkedInProfile({ data, onChanged, canEdit, finance }: { data: any; onChanged: () => void; canEdit: boolean; finance?: React.ReactNode }) {
+export function LinkedInProfile({ data, onChanged, canEdit, finance, compact }: { data: any; onChanged: () => void; canEdit: boolean; finance?: React.ReactNode; compact?: boolean }) {
   const p = data.person;
   const prof = useApi(`/persons/${p.id}/profile`, [p.updated_at]);
   const [edit, setEdit] = useState(false);
@@ -23,9 +23,14 @@ export function LinkedInProfile({ data, onChanged, canEdit, finance }: { data: a
   const skills = data.skills as any[];
   const reload = () => { prof.reload(); onChanged(); };
   return (
-    <div className="li-wrap">
+    <div className={compact ? '' : 'li-wrap'}>
       <div>
         <Alert>{a.error}</Alert>
+        {p.archived_at && <Alert tone="warn">Archived as junk{p.archived_reason ? ` (${p.archived_reason})` : ''}. It is hidden from search, roles and duplicate checks.{' '}
+          {canEdit && <button className="linklike" onClick={() => a.run(async () => { await api('/quality/restore', { body: { ids: [p.id] } }); reload(); })}>Restore as a real candidate</button>}</Alert>}
+        {!p.archived_at && ['junk', 'suspect'].includes(p.quality) && <Alert tone="warn">{p.quality === 'junk' ? 'Looks like junk, not a real candidate' : 'Might not be a real candidate'}: {(p.quality_reasons ?? []).join('; ')}.{' '}
+          {canEdit && <><button className="linklike" onClick={() => a.run(async () => { await api('/quality/keep', { body: { ids: [p.id] } }); reload(); })}>It is a real candidate</button>{' · '}
+            <button className="linklike" onClick={() => a.run(async () => { await api('/quality/archive', { body: { ids: [p.id], reason: p.quality_type ?? 'junk' } }); reload(); })}>Archive</button></>}</Alert>}
         <div className="li-card">
           <div className="li-banner" />
           <div className="li-top">
@@ -39,9 +44,10 @@ export function LinkedInProfile({ data, onChanged, canEdit, finance }: { data: a
             <div className="li-name">{p.full_name}</div>
             <div className="li-headline">{x?.profile_headline ?? p.headline ?? p.current_designation ?? ''}</div>
             <div className="li-meta">
-              {[location, p.total_exp_months != null ? `${yrs(p.total_exp_months)} experience` : null, p.seniority].filter(Boolean).join(' · ')}
-              {' · '}{p.email && <a href={`mailto:${p.email}`}>{p.email}</a>}{p.phone && <> · {p.phone}</>}
-              {p.linkedin_url && <> · <a href={url(p.linkedin_url)} target="_blank" rel="noreferrer">LinkedIn</a></>}
+              {[location, p.total_exp_months != null ? `${yrs(p.total_exp_months)} experience` : null, p.seniority,
+                p.email ? <a key="e" href={`mailto:${p.email}`}>{p.email}</a> : null, p.phone,
+                p.linkedin_url ? <a key="l" href={url(p.linkedin_url)} target="_blank" rel="noreferrer">LinkedIn</a> : null]
+                .filter(Boolean).map((x, i) => <span key={i}>{i > 0 && ' · '}{x}</span>)}
             </div>
             <div className="li-pills">
               {(x?.tech_roles ?? p.tech_roles ?? []).map((r: string) => <Link key={r} className="pill blue" href={`/roles?role=${encodeURIComponent(r)}`}>{r}</Link>)}
@@ -112,7 +118,7 @@ export function LinkedInProfile({ data, onChanged, canEdit, finance }: { data: a
         </div></div>
       </div>
 
-      <div>
+      {!compact && <div>
         <div className="li-card"><div className="li-body">
           <h2 className="li-h">Recruiter view</h2>
           <dl className="kv">
@@ -147,7 +153,7 @@ export function LinkedInProfile({ data, onChanged, canEdit, finance }: { data: a
           <h2 className="li-h">Tags</h2>
           <div className="row" style={{ gap: 4 }}>{p.tags.map((t: string) => <span key={t} className="chip plain">{t}</span>)}</div>
         </div></div>
-      </div>
+      </div>}
 
       {edit && <EditProfile id={p.id} headline={x?.profile_headline ?? ''} about={x?.profile_about ?? ''} onClose={() => setEdit(false)} onSaved={() => { setEdit(false); reload(); }} />}
       {roles && <EditRoles id={p.id} current={x?.tech_roles ?? []} source={x?.roles_source} onClose={() => setRoles(false)} onSaved={() => { setRoles(false); reload(); }} />}

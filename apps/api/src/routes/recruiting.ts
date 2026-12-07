@@ -82,8 +82,8 @@ export default async function recruitingRoutes(app: FastifyInstance) {
 
   // ---------------- Talent / contractor database
   app.get('/persons', async (req) => {
-    const { status, needs_review, text, limit, offset } = req.query as any;
-    return searchPersons({ statuses: status ? String(status).split(',') : undefined, text, limit: Number(limit ?? 50), offset: Number(offset ?? 0), includeDoNotEngage: true })
+    const { status, needs_review, text, limit, offset, archived } = req.query as any;
+    return searchPersons({ statuses: status ? String(status).split(',') : undefined, text, limit: Number(limit ?? 50), offset: Number(offset ?? 0), includeDoNotEngage: true, archivedOnly: archived === 'true' })
       .then(async (r) => needs_review === 'true' ? { ...r, results: r.results.filter((x: any) => x.needs_review) } : r);
   });
 
@@ -110,7 +110,7 @@ export default async function recruitingRoutes(app: FastifyInstance) {
   });
 
   app.post('/persons', { preHandler: canRecruit }, async (req) => {
-    const p = await insert('persons', { ...pick(req.body, PERSON_FIELDS), owner_id: req.user!.id });
+    const p = await insert('persons', { ...pick(req.body, PERSON_FIELDS), owner_id: req.user!.id, quality: 'verified', quality_source: 'manual' });
     await refreshTags(p.id); return p;
   });
   app.patch('/persons/:id', { preHandler: canRecruit }, async (req) => {

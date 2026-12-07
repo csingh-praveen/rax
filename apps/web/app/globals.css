@@ -251,3 +251,24 @@ a.pill:hover { text-decoration: none; border-color: var(--accent); }
 .plan-t td { vertical-align: top; }
 .plan-t label { display: flex; gap: 6px; align-items: flex-start; font-size: 12.5px; cursor: pointer; }
 .plan-t input[type=radio] { width: auto; margin-top: 3px; }
+.drawer-shade { position: fixed; inset: 0; background: rgba(15, 20, 30, .35); z-index: 60; }
+.drawer { position: fixed; top: 0; right: 0; bottom: 0; width: min(820px, 96vw); background: var(--bg); z-index: 61; display: flex; flex-direction: column; box-shadow: -12px 0 40px rgba(0,0,0,.18); animation: drawer-in .18s ease-out; }
+@keyframes drawer-in { from { transform: translateX(40px); opacity: .6; } to { transform: none; opacity: 1; } }
+.drawer-head { display: flex; justify-content: space-between; align-items: center; gap: 8px; padding: 10px 16px; background: var(--surface); border-bottom: 1px solid var(--line); }
+.drawer-body { overflow: auto; padding: 14px 16px 30px; flex: 1; }
+.li-result { display: flex; gap: 14px; padding: 16px 18px; border-bottom: 1px solid var(--line-2); align-items: flex-start; }
+.li-result:hover { background: #fafbfd; }
+.li-result .who { flex: 1; min-width: 0; }
+.li-result .nm { font-size: 16px; font-weight: 650; color: var(--ink); background: none; border: 0; padding: 0; cursor: pointer; text-align: left; font-family: inherit; }
+.li-result .nm:hover { color: var(--accent); text-decoration: underline; }
+.li-result .hl { font-size: 13.5px; color: var(--ink); margin-top: 1px; }
+.li-result .mt { font-size: 12.5px; color: var(--ink-3); margin-top: 2px; }
+.li-result .cur { font-size: 12.5px; color: var(--ink-2); margin-top: 6px; }
+.li-result .sk { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 8px; }
+.li-result .sk .chip { font-size: 11.5px; }
+.li-result .li-act { display: flex; flex-direction: column; align-items: flex-end; gap: 6px; flex: none; }
+.ring { width: 46px; height: 46px; border-radius: 50%; display: inline-flex; align-items: center; justify-content: center; font-weight: 700; font-size: 14px; border: 3px solid; }
+.ring.hi { color: var(--good); border-color: var(--good); } .ring.mid { color: var(--warn); border-color: var(--warn); } .ring.lo { color: var(--ink-3); border-color: var(--line); }
+.li-result .snip { font-size: 12px; color: var(--ink-2); margin-top: 6px; background: #f7f8fa; border-radius: 6px; padding: 6px 8px; }
+.linkbtn { background: none; border: 0; padding: 0; cursor: pointer; font-family: inherit; }
+.linkbtn:hover { color: var(--accent); text-decoration: underline; }

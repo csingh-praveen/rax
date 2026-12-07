@@ -1,5 +1,6 @@
 import { classifyPerson } from './roles.js';
 import { refreshProfile } from './profile.js';
+import { checkQuality } from './quality.js';
 import { q, one, insert, update, pool } from '../db/index.js';
 import { extractTextFrom } from './extract.js';
 import { classifyDocument, parseResume, SENSITIVE_CLASSES, type ParsedResume } from './parser.js';
@@ -287,6 +288,7 @@ export async function refreshTags(personId: number, sourcePath?: string) {
   // technical-role navigator and LinkedIn-style profile follow every profile change
   await classifyPerson(personId);
   await refreshProfile(personId);
+  await checkQuality([personId]);
 }
 
 export async function addToRequirement(requirementId: number, personId: number, ownerId?: number) {

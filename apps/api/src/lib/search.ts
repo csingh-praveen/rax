@@ -20,6 +20,8 @@ export interface SearchQuery {
   roleFamilies?: string[];
   techRoles?: string[];          // technical-role navigator (any of)
   unplaced?: boolean;            // no technical role yet
+  includeArchived?: boolean;     // junk archived in the clean-up stays out of search by default
+  archivedOnly?: boolean;
   tags?: string[];              // e.g. folder:Oracle, client:Acme (all must match)
   text?: string;                // free text over name/headline/resume
   sort?: 'relevance' | 'experience' | 'recent' | 'name';
@@ -75,6 +77,8 @@ export async function searchPersons(input: SearchQuery) {
   if (input.expMax != null) where.push(`p.total_exp_months <= ${p(Math.round(input.expMax * 12))}`);
   if (input.text) where.push(`(p.full_name ILIKE ${p(`%${input.text}%`)} OR p.headline ILIKE $${params.length} OR p.resume_text ILIKE $${params.length} OR p.email ILIKE $${params.length})`);
   if (!input.includeDoNotEngage) where.push(`p.status <> 'do_not_engage'`);
+  if (input.archivedOnly) where.push('p.archived_at IS NOT NULL');
+  else if (!input.includeArchived) where.push('p.archived_at IS NULL');
 
   const whereSql = where.length ? 'WHERE ' + where.join(' AND ') : '';
   const order = input.sort === 'experience' ? 'p.total_exp_months DESC NULLS LAST, p.id'
@@ -114,7 +118,7 @@ export async function searchPersons(input: SearchQuery) {
       total_exp_years: r.total_exp_months != null ? Number((r.total_exp_months / 12).toFixed(1)) : null,
       status: r.status, availability: r.availability, practice: r.practice, primary_stack: r.primary_stack,
       role_family: r.role_family, seniority: r.seniority,
-      tech_roles: r.tech_roles, profile_headline: r.profile_headline, linkedin_url: r.linkedin_url,
+      tech_roles: r.tech_roles, profile_headline: r.profile_headline, linkedin_url: r.linkedin_url, quality: r.quality, archived: !!r.archived_at,
       top_skills: mySkills.sort((x, y) => y.months - x.months).slice(0, 6).map((x) => x.skill),
       tags: r.tags, needs_review: r.needs_review,
       keyword_hits: hits,
@@ -124,7 +128,8 @@ export async function searchPersons(input: SearchQuery) {
   });
 
   if (input.requirementId || (!input.sort || input.sort === 'relevance')) {
-    results.sort((a, b) => (b.match_score ?? 0) - (a.match_score ?? 0) || b.matched_terms - a.matched_terms);
+    const junk = (r: any) => (r.quality === 'junk' ? 2 : r.quality === 'suspect' ? 1 : 0); // likely junk sinks to the bottom
+    results.sort((a, b) => junk(a) - junk(b) || (b.match_score ?? 0) - (a.match_score ?? 0) || b.matched_terms - a.matched_terms);
   }
   if (input.requirementId) results = results.slice(input.offset ?? 0, (input.offset ?? 0) + Math.min(input.limit ?? 50, 200));
   return { total, results, facets };

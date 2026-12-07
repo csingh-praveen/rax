@@ -8,6 +8,7 @@ import { refreshProfile, aiProfile, groupExperience } from '../lib/profile.js';
 import { searchPersons } from '../lib/search.js';
 import { defineTask, startTask, runTaskNow, taskStatus } from '../lib/tasks.js';
 import { refreshTags } from '../lib/ingest.js';
+import { checkQuality, aiQuality, archive, restore, markReal, archiveAllJunk, qualityList } from '../lib/quality.js';
 
 const canRecruit = roles('recruiter', 'account_manager', 'hr_ops');
 
@@ -15,7 +16,7 @@ const canRecruit = roles('recruiter', 'account_manager', 'hr_ops');
 defineTask('dedupe_scan', async (args) => {
   let ids: number[] | undefined;
   if (args?.importJobId) ids = (await q('SELECT DISTINCT person_id FROM documents WHERE import_job_id = $1 AND person_id IS NOT NULL', [args.importJobId])).map((r) => r.person_id);
-  const r = await scanDuplicates(ids?.length ? ids : undefined);
+  const r = await scanDuplicates(ids?.length ? ids : undefined, { reconsiderDismissed: !!args?.reconsiderDismissed, redoAi: !!args?.redoAi });
   if (llmEnabled() && args?.ai !== false) Object.assign(r, await aiReviewPairs(Number(args?.aiLimit ?? 60)).catch((e) => ({ ai_error: e.message })));
   return r;
 });
@@ -38,7 +39,16 @@ defineTask('profiles_ai', async (args) => {
   for (const id of ids) { try { await aiProfile(id); done++; } catch { failed++; } }
   return { written: done, failed };
 });
-const TASKS = ['dedupe_scan', 'dedupe_ai', 'dedupe_merge_safe', 'roles_reclassify', 'roles_ai', 'profiles_refresh', 'profiles_ai'];
+defineTask('quality_scan', async (args) => {
+  let ids: number[] | undefined;
+  if (args?.importJobId) ids = (await q('SELECT DISTINCT person_id FROM documents WHERE import_job_id = $1 AND person_id IS NOT NULL', [args.importJobId])).map((r) => r.person_id);
+  const r: any = await checkQuality(ids, !!args?.force);
+  if (args?.ai && llmEnabled()) Object.assign(r, { ai: await aiQuality({ ids, limit: 2000 }).catch((e) => ({ error: e.message })) });
+  return r;
+});
+defineTask('quality_ai', async (args) => aiQuality({ all: !!args?.all, limit: Number(args?.limit ?? 2000) }));
+defineTask('quality_archive_junk', async (args) => archiveAllJunk(args?.userId));
+const TASKS = ['quality_scan', 'quality_ai', 'quality_archive_junk', 'dedupe_scan', 'dedupe_ai', 'dedupe_merge_safe', 'roles_reclassify', 'roles_ai', 'profiles_refresh', 'profiles_ai'];
 
 export default async function talentRoutes(app: FastifyInstance) {
   app.get('/tasks/:name', async (req) => taskStatus((req.params as any).name));
@@ -93,6 +103,19 @@ export default async function talentRoutes(app: FastifyInstance) {
   });
   app.post('/persons/:id/profile/ai', { preHandler: canRecruit }, async (req, reply) => {
     try { return await aiProfile(Number((req.params as any).id)); } catch (e: any) { return reply.code(400).send({ error: e.message }); }
+  });
+
+  // ---------------- Real candidates vs junk
+  app.get('/quality', async (req) => { const { filter, offset } = req.query as any; return { ...(await qualityList(filter ?? 'junk', 200, Number(offset ?? 0))), scan: await taskStatus('quality_scan'), ai: await taskStatus('quality_ai') }; });
+  app.post('/quality/archive', { preHandler: canRecruit }, async (req) => archive(((req.body as any).ids ?? []).map(Number), String((req.body as any).reason ?? 'junk'), req.user?.id));
+  app.post('/quality/restore', { preHandler: canRecruit }, async (req) => restore(((req.body as any).ids ?? []).map(Number)));
+  app.post('/quality/keep', { preHandler: canRecruit }, async (req) => markReal(((req.body as any).ids ?? []).map(Number)));
+  // permanent removal of archived junk (admin only)
+  app.post('/quality/erase', { preHandler: roles() }, async (req) => {
+    const ids = ((req.body as any).ids ?? []).map(Number);
+    const ok = (await q(`SELECT id FROM persons WHERE id = ANY($1) AND archived_at IS NOT NULL AND NOT EXISTS (SELECT 1 FROM placements pl WHERE pl.person_id = persons.id)`, [ids])).map((r) => r.id);
+    if (ok.length) { await q('DELETE FROM documents WHERE person_id = ANY($1)', [ok]); await q('DELETE FROM persons WHERE id = ANY($1)', [ok]); }
+    return { erased: ok.length, kept: ids.length - ok.length };
   });
 
   // ---------------- Duplicates

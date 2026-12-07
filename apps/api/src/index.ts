@@ -24,6 +24,7 @@ if (config.workerEnabled) {
     if (r.roles) await startTask('roles_reclassify', {});
     if (r.profiles) await startTask('profiles_refresh', {});
     if (r.n > 1 && (await taskStatus('dedupe_scan')).status === 'idle') await startTask('dedupe_scan', { ai: false });
+    if (r.n && (await taskStatus('quality_scan')).status === 'idle') await startTask('quality_scan', {});
   }, 5000);
 }
 await app.listen({ port: config.port, host: '0.0.0.0' });

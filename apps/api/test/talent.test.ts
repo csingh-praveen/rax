@@ -212,3 +212,66 @@ test('AI paths (stubbed model): pair verdicts, job grouping, role picks, profile
     assert.equal((await db.one('SELECT profile_source FROM persons WHERE id = $1', [z.id]))!.profile_source, 'ai');
   } finally { globalThis.fetch = realFetch; config.llm.anthropicKey = ''; }
 });
+
+test('quality: job descriptions, templates and blank scans flagged as junk; archive hides them; restore and AI review', async () => {
+  const jdText = `Job Description - Senior Java Developer
+We are looking for a Senior Java Developer. Key Responsibilities: design services. Requirements: 5+ years Java, Spring Boot.
+Qualifications: B.Tech. Interested candidates apply now. Job Location: Pune. CTC offered as per industry. We offer great culture. Equal opportunity employer.`;
+  const jd = await person({ full_name: 'Job Description Java', resume_text: jdText }, [], [['Java', 0], ['Spring Boot', 0]]);
+  const tpl = await person({ full_name: 'Resume Template', resume_text: 'Name\nEmail\nPhone\nObjective' }, [], []);
+  const real = await person({ full_name: 'Neha Kulkarni', email: 'neha.k@gmail.com', phone: '9822012345', resume_text: 'Professional summary. Experience: Infosys 2018-2024 Java developer. Education: B.E. Skills: Java, SQL. '.repeat(5) },
+    [['Infosys', 'Developer', '2018-01-01', '2024-01-01'], ['Wipro', 'Engineer', '2016-01-01', '2017-12-31']], [['Java', 70], ['SQL', 60]]);
+  const q = async (id: number) => (await db.one('SELECT quality, quality_score, quality_reasons, quality_type FROM persons WHERE id = $1', [id]))!;
+  assert.equal((await q(jd.id)).quality, 'junk', JSON.stringify(await q(jd.id)));
+  assert.equal((await q(jd.id)).quality_type, 'job_description');
+  assert.equal((await q(tpl.id)).quality, 'junk', JSON.stringify(await q(tpl.id)));
+  assert.equal((await q(real.id)).quality, 'real', JSON.stringify(await q(real.id)));
+
+  const list = (await call('GET', '/quality?filter=junk')).body;
+  assert.ok(list.items.some((x: any) => x.id === jd.id));
+  assert.ok(list.stats.junk >= 2);
+  // archive all junk -> out of search, roles and the database list
+  const done = (await call('POST', '/tasks/quality_archive_junk?wait=1', {})).body;
+  assert.ok(done.result.archived >= 2);
+  assert.ok(!(await call('POST', '/search', { text: 'Job Description' })).body.results.some((x: any) => x.id === jd.id));
+  assert.ok(!(await call('GET', '/persons?limit=200')).body.results.some((x: any) => x.id === jd.id));
+  assert.ok((await call('GET', '/persons?archived=true&limit=200')).body.results.some((x: any) => x.id === jd.id));
+  // restore = a person vouched for, never re-flagged by rules
+  await call('POST', '/quality/restore', { ids: [tpl.id] });
+  const { checkQuality } = await import('../src/lib/quality.js');
+  await checkQuality();
+  assert.equal((await q(tpl.id)).quality, 'verified');
+  // permanent erase only for archived records
+  assert.equal((await call('POST', '/quality/erase', { ids: [jd.id, real.id] })).body.erased, 1);
+  assert.equal((await call('GET', `/persons/${real.id}`)).status, 200);
+
+  // AI review with a stubbed model
+  const { config } = await import('../src/config.js');
+  const realFetch = globalThis.fetch;
+  config.llm.anthropicKey = 'test-key';
+  const odd = await person({ full_name: 'Sanjay', resume_text: 'Sanjay Kumar\nSkills: SQL' }, [], [['SQL', 0]]);
+  assert.equal((await q(odd.id)).quality, 'suspect', JSON.stringify(await q(odd.id)));
+  globalThis.fetch = (async (_u: any, init: any) => {
+    const prompt: string = JSON.parse(init.body).messages[0].content;
+    const ids = [...prompt.matchAll(/"id":(\d+)/g)].map((m) => Number(m[1]));
+    return new Response(JSON.stringify({ content: [{ type: 'text', text: JSON.stringify({ results: ids.map((id) => ({ id, verdict: 'real', type: 'resume', confidence: 0.9, reason: 'A short but genuine CV' })) }) }] }));
+  }) as any;
+  try {
+    const r = (await call('POST', '/tasks/quality_ai?wait=1', {})).body;
+    assert.ok(r.result.reviewed >= 1);
+    assert.equal((await q(odd.id)).quality, 'real');
+    assert.match(JSON.stringify((await q(odd.id)).quality_reasons), /AI: A short but genuine CV/);
+  } finally { globalThis.fetch = realFetch; config.llm.anthropicKey = ''; }
+});
+
+test('dedupe re-run on existing profiles can reconsider pairs marked "not the same"', async () => {
+  const a = await person({ full_name: 'Farah Khan', email: 'farah.k@gmail.com', city: 'Mumbai' }, [['Accenture', 'Analyst', '2019-01-01', null]], [['SQL', 40]]);
+  const b = await person({ full_name: 'Farah Khan', email: 'farah.k@gmail.com', city: 'Mumbai' }, [['Accenture', 'Analyst', '2019-01-01', null]], [['SQL', 40]]);
+  await call('POST', '/tasks/dedupe_scan?wait=1', {});
+  await call('POST', '/duplicates/dismiss', { ids: [a.id, b.id] });
+  await call('POST', '/tasks/dedupe_scan?wait=1', {});
+  const has = async () => (await call('GET', '/duplicates?min=0')).body.clusters.some((c: any) => c.members.some((m: any) => m.id === a.id));
+  assert.equal(await has(), false);
+  await call('POST', '/tasks/dedupe_scan?wait=1', { reconsiderDismissed: true });
+  assert.equal(await has(), true);
+});

@@ -3,6 +3,8 @@ import { useEffect, useState } from 'react';
 import Link from 'next/link';
 import { api } from '@/lib/api';
 import { Alert, Badge, Button, Card, ChipInput, Empty, Field, Snippet, label, useAction } from '@/lib/ui';
+import { Avatar } from '@/components/Profile';
+import { ProfileDrawer } from '@/components/ProfileDrawer';
 
 const MODES = [{ id: 'remote', label: 'Remote' }, { id: 'hybrid', label: 'Hybrid' }, { id: 'onsite', label: 'Work from office' }];
 const SECTION_LABEL: Record<string, string> = { headline: 'Headline', summary: 'Summary', 'current role': 'Current role', 'past roles': 'Past roles', skills: 'Skills list', certifications: 'Certifications', resume: 'Resume text' };
@@ -24,6 +26,8 @@ export function SearchPanel({ requirement, initial, onAdded }: { requirement?: a
   const [c, setC] = useState<SearchCriteria>(initial ?? emptyCriteria());
   const [res, setRes] = useState<any>(null);
   const [added, setAdded] = useState<Record<number, boolean>>({});
+  const [view, setView] = useState<'profiles' | 'details'>('profiles');
+  const [open, setOpen] = useState<number | null>(null); // index of the result shown in the drawer
   const a = useAction();
   const set = (p: Partial<SearchCriteria>) => setC((s) => ({ ...s, ...p }));
   const toggle = (k: 'workModes' | 'statuses', v: string) => set({ [k]: c[k].includes(v) ? c[k].filter((x) => x !== v) : [...c[k], v] } as any);
@@ -66,7 +70,8 @@ export function SearchPanel({ requirement, initial, onAdded }: { requirement?: a
           <p className="small muted">Searches your contractor database: Drive imports, uploaded resumes, applications and past candidates.</p>
         </div>
       </Card>
-      <Card title={res ? `${res.total} profile${res.total === 1 ? '' : 's'}` : 'Results'} pad={false}>
+      <Card title={res ? `${res.total} profile${res.total === 1 ? '' : 's'}` : 'Results'} pad={false}
+        actions={res?.results?.length > 0 && <div className="seg"><button className={view === 'profiles' ? 'on' : ''} onClick={() => setView('profiles')}>Profiles</button><button className={view === 'details' ? 'on' : ''} onClick={() => setView('details')}>Details</button></div>}>
         <Alert>{a.error}</Alert>
         {res?.facets && (
           <div style={{ padding: '10px 16px', borderBottom: '1px solid var(--line-2)' }} className="stack">
@@ -80,7 +85,33 @@ export function SearchPanel({ requirement, initial, onAdded }: { requirement?: a
               </div>))}
           </div>
         )}
-        {!res ? <Empty>Set criteria and search</Empty> : !res.results.length ? <Empty>No profiles match. Try ANY instead of ALL, or widen the experience range.</Empty> : res.results.map((r: any) => (
+        {!res ? <Empty>Set criteria and search</Empty> : !res.results.length ? <Empty>No profiles match. Try ANY instead of ALL, or widen the experience range.</Empty> : view === 'profiles' ? res.results.map((r: any, i: number) => (
+          <div key={r.id} className="li-result">
+            <Avatar name={r.name} size={56} />
+            <div className="who">
+              <div className="row" style={{ gap: 6 }}>
+                <button className="nm" onClick={() => setOpen(i)}>{r.name}</button>
+                {r.needs_review && <Badge tone="amber">needs review</Badge>}
+                {['junk', 'suspect'].includes(r.quality) && <Badge tone="red">{r.quality === 'junk' ? 'likely junk' : 'check: real?'}</Badge>}
+                {r.status !== 'candidate' && <Badge>{label(r.status)}</Badge>}
+              </div>
+              <div className="hl clamp2">{r.profile_headline ?? r.title ?? [r.current_designation, r.current_organisation].filter(Boolean).join(' at ')}</div>
+              <div className="mt">{[r.location, r.total_exp_years != null ? `${r.total_exp_years} yrs` : null, r.work_mode ? `${label(r.work_mode === 'onsite' ? 'work_from_office' : r.work_mode)}${r.work_mode_verified ? ' ✓' : ''}` : null, r.availability && r.availability !== 'unknown' ? label(r.availability) : null].filter(Boolean).join(' · ')}</div>
+              {(r.current_designation || r.current_organisation) && <div className="cur"><b>Current:</b> {[r.current_designation, r.current_organisation].filter(Boolean).join(' at ')}{r.current_tenure ? ` · ${r.current_tenure}` : ''}</div>}
+              <div className="sk">
+                {(r.tech_roles ?? []).map((x: string) => <span key={x} className="pill blue" style={{ padding: '1px 8px', fontSize: 11.5 }}>{x}</span>)}
+                {(r.keyword_hits ?? []).map((h: any) => <span key={h.term} className={`chip ${h.found ? 'hit' : 'miss'}`} title={h.found ? h.sections.map((x: string) => SECTION_LABEL[x] ?? x).join(' · ') : 'not found'}>{h.term}</span>)}
+                {!(r.keyword_hits ?? []).length && (r.top_skills ?? []).slice(0, 6).map((x: string) => <span key={x} className="chip plain">{x}</span>)}
+              </div>
+              {r.keyword_hits?.find((h: any) => h.snippet) && <div className="snip"><Snippet text={r.keyword_hits.find((h: any) => h.snippet).snippet} /></div>}
+            </div>
+            <div className="li-act">
+              {r.match_score != null && <span className={`ring ${r.match_score >= 75 ? 'hi' : r.match_score >= 50 ? 'mid' : 'lo'}`} title={(r.match_reasons ?? []).join('\n')}>{r.match_score}</span>}
+              <Button small onClick={() => setOpen(i)}>View profile</Button>
+              {requirement && <Button small kind={added[r.id] ? 'ghost' : 'primary'} disabled={added[r.id]} onClick={() => add(r.id)}>{added[r.id] ? 'Added' : 'Add to pipeline'}</Button>}
+            </div>
+          </div>
+        )) : res.results.map((r: any) => (
           <div key={r.id} className="result">
             <div className="spread">
               <div className="row">
@@ -116,6 +147,11 @@ export function SearchPanel({ requirement, initial, onAdded }: { requirement?: a
         ))}
         {res && res.results.length < res.total && <div style={{ padding: 16, textAlign: 'center' }}><Button onClick={more} busy={a.busy}>Load more ({res.total - res.results.length} more)</Button></div>}
       </Card>
+      {open !== null && res?.results?.[open] && <ProfileDrawer id={res.results[open].id} onClose={() => setOpen(null)}
+        position={`${open + 1} of ${res.total}`}
+        onPrev={open > 0 ? () => setOpen(open - 1) : undefined}
+        onNext={open < res.results.length - 1 ? () => setOpen(open + 1) : res.results.length < res.total ? () => { more(); setOpen(open + 1); } : undefined}
+        actions={requirement && <Button small kind={added[res.results[open].id] ? 'ghost' : 'primary'} disabled={added[res.results[open].id]} onClick={() => add(res.results[open].id)}>{added[res.results[open].id] ? 'Added' : 'Add to pipeline'}</Button>} />}
     </div>
   );
 }

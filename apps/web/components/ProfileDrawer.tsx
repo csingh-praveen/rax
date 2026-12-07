@@ -1,0 +1,44 @@
+'use client';
+import { useEffect } from 'react';
+import Link from 'next/link';
+import { getUser } from '@/lib/api';
+import { Alert, Button, Loading, useApi } from '@/lib/ui';
+import { LinkedInProfile } from '@/components/LinkedInProfile';
+
+/** Slide-over LinkedIn-style profile for browsing search results without leaving the list. */
+export function ProfileDrawer({ id, onClose, onPrev, onNext, position, actions }: { id: number; onClose: () => void; onPrev?: () => void; onNext?: () => void; position?: string; actions?: React.ReactNode }) {
+  const { data, error, reload } = useApi(`/persons/${id}`, [id]);
+  useEffect(() => {
+    const key = (e: KeyboardEvent) => {
+      if ((e.target as HTMLElement)?.closest?.('input, textarea, select')) return;
+      if (e.key === 'Escape') onClose();
+      if (e.key === 'ArrowRight' || e.key === 'j') onNext?.();
+      if (e.key === 'ArrowLeft' || e.key === 'k') onPrev?.();
+    };
+    window.addEventListener('keydown', key);
+    return () => window.removeEventListener('keydown', key);
+  }, [onClose, onNext, onPrev]);
+  const user = getUser();
+  return (
+    <>
+      <div className="drawer-shade" onClick={onClose} />
+      <aside className="drawer" role="dialog" aria-label="Candidate profile">
+        <div className="drawer-head">
+          <div className="row" style={{ gap: 6 }}>
+            <Button small onClick={onPrev} disabled={!onPrev} title="Previous (←)">‹ Prev</Button>
+            <Button small onClick={onNext} disabled={!onNext} title="Next (→)">Next ›</Button>
+            {position && <span className="small muted">{position}</span>}
+          </div>
+          <div className="row" style={{ gap: 6 }}>
+            {actions}
+            <Link className="btn small" href={`/talent/${id}`} target="_blank">Open full profile</Link>
+            <Button small kind="ghost" onClick={onClose} title="Close (Esc)">✕</Button>
+          </div>
+        </div>
+        <div className="drawer-body">
+          {error ? <Alert>{error}</Alert> : !data ? <Loading /> : <LinkedInProfile data={data} onChanged={reload} canEdit={user?.role !== 'finance'} compact />}
+        </div>
+      </aside>
+    </>
+  );
+}

@@ -19,13 +19,13 @@ export function OrgLogo({ name, size = 44 }: { name?: string | null; size?: numb
 const yrs = (v?: number | null) => (v == null ? null : `${v} yrs`);
 
 /** LinkedIn-like card for result grids. */
-export function ProfileCard({ p, extra }: { p: any; extra?: React.ReactNode }) {
+export function ProfileCard({ p, extra, onOpen }: { p: any; extra?: React.ReactNode; onOpen?: () => void }) {
   return (
-    <div className="pcard">
+    <div className="pcard" onClick={onOpen ? (e) => { if (!(e.target as HTMLElement).closest('a,button')) onOpen(); } : undefined} style={onOpen ? { cursor: 'pointer' } : undefined}>
       <div className="pc-banner" />
       <div className="pc-body">
         <Avatar name={p.name} size={64} />
-        <Link href={`/talent/${p.id}`} className="pc-name">{p.name}</Link>
+        {onOpen ? <button className="pc-name linkbtn" onClick={onOpen}>{p.name}</button> : <Link href={`/talent/${p.id}`} className="pc-name">{p.name}</Link>}
         <div className="pc-head clamp2">{p.profile_headline ?? [p.current_designation, p.current_organisation].filter(Boolean).join(' at ')}</div>
         <div className="pc-meta">{[p.location, yrs(p.total_exp_years), p.work_mode].filter(Boolean).join(' · ')}</div>
         {p.top_skills?.length > 0 && <div className="pc-skills">{p.top_skills.slice(0, 5).map((s: string) => <span key={s}>{s}</span>)}</div>}
