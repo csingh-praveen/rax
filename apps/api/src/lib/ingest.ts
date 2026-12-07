@@ -1,7 +1,7 @@
 import { q, one, insert, update, pool } from '../db/index.js';
 import { extractTextFrom } from './extract.js';
 import { classifyDocument, parseResume, SENSITIVE_CLASSES, type ParsedResume } from './parser.js';
-import { saveFile, sha256, mimeFromName } from './storage.js';
+import { saveFile, sha256, mimeFromName, encryptStoredFile } from './storage.js';
 import { enqueue } from './jobs.js';
 
 export interface IngestOptions {
@@ -63,6 +63,7 @@ export async function ingestFile(buf: Buffer, filename: string, opts: IngestOpti
     // 3. Classify
     const { docClass, confidence: classConf } = classifyDocument(ex.text, filename, opts.sourcePath);
     const sensitive = SENSITIVE_CLASSES.includes(docClass);
+    if (sensitive) await encryptStoredFile(storagePath); // ID and bank documents are encrypted at rest
     await update('documents', doc.id, { doc_class: docClass, class_confidence: classConf, sensitive });
 
     if (docClass !== 'resume') {

@@ -38,9 +38,10 @@ export async function tx<T>(fn: (client: pg.PoolClient) => Promise<T>): Promise<
 /** Build an INSERT for the given columns, ignoring undefined values. */
 export async function insert(table: string, data: Row, returning = '*'): Promise<Row> {
   const keys = Object.keys(data).filter((k) => data[k] !== undefined);
+  const json = await jsonColumns(table);
   const cols = keys.map((k) => `"${k}"`).join(', ');
   const vals = keys.map((_, i) => `$${i + 1}`).join(', ');
-  const rows = await q(`INSERT INTO ${table} (${cols}) VALUES (${vals}) RETURNING ${returning}`, keys.map((k) => prep(data[k])));
+  const rows = await q(`INSERT INTO ${table} (${cols}) VALUES (${vals}) RETURNING ${returning}`, keys.map((k) => prep(data[k], json.has(k))));
   return rows[0];
 }
 
@@ -48,15 +49,26 @@ export async function insert(table: string, data: Row, returning = '*'): Promise
 export async function update(table: string, id: number, data: Row, allowed?: string[]): Promise<Row | undefined> {
   const keys = Object.keys(data).filter((k) => data[k] !== undefined && (!allowed || allowed.includes(k)));
   if (!keys.length) return one(`SELECT * FROM ${table} WHERE id = $1`, [id]);
+  const json = await jsonColumns(table);
   const sets = keys.map((k, i) => `"${k}" = $${i + 2}`).join(', ');
-  return one(`UPDATE ${table} SET ${sets} WHERE id = $1 RETURNING *`, [id, ...keys.map((k) => prep(data[k]))]);
+  return one(`UPDATE ${table} SET ${sets} WHERE id = $1 RETURNING *`, [id, ...keys.map((k) => prep(data[k], json.has(k)))]);
 }
 
-function prep(v: unknown) {
-  // pg sends JS arrays as Postgres arrays; plain objects (and arrays of objects) must be JSON
-  if (v && typeof v === 'object' && !(v instanceof Date)) {
-    if (Array.isArray(v) && v.every((x) => typeof x !== 'object' || x === null)) return v;
-    return JSON.stringify(v);
+// JSONB columns per table, read once from the catalog so values are encoded correctly
+const jsonCache = new Map<string, Set<string>>();
+async function jsonColumns(table: string): Promise<Set<string>> {
+  let s = jsonCache.get(table);
+  if (!s) {
+    const rows = await q<{ column_name: string }>(`SELECT column_name FROM information_schema.columns WHERE table_name = $1 AND data_type IN ('jsonb','json')`, [table]);
+    s = new Set(rows.map((r) => r.column_name));
+    jsonCache.set(table, s);
   }
+  return s;
+}
+
+function prep(v: unknown, isJson: boolean) {
+  // JSONB columns get JSON text (so [] stays an array); other arrays go as Postgres arrays
+  if (isJson) return v === null || typeof v === 'string' ? v : JSON.stringify(v);
+  if (v && typeof v === 'object' && !(v instanceof Date) && !Array.isArray(v)) return JSON.stringify(v);
   return v;
 }

@@ -1,0 +1,69 @@
+'use client';
+import { use, useState } from 'react';
+import Link from 'next/link';
+import { api } from '@/lib/api';
+import { Alert, Badge, Button, Card, Loading, Page, Tabs, inr, rate, years, useApi } from '@/lib/ui';
+import { RequirementForm } from '@/components/RequirementForm';
+import { SubmissionModal, STAGES } from '@/components/SubmissionModal';
+import { SearchPanel, criteriaFromRequirement } from '@/components/SearchPanel';
+import { UploadResumes } from '@/components/UploadResumes';
+
+export default function RequirementDetail({ params }: { params: Promise<{ id: string }> }) {
+  const { id } = use(params);
+  const { data, error, reload } = useApi(`/requirements/${id}`);
+  const [tab, setTab] = useState('pipeline');
+  const [edit, setEdit] = useState(false);
+  const [upload, setUpload] = useState(false);
+  const [subId, setSubId] = useState<number | null>(null);
+  if (error) return <Page title="Requirement"><Alert>{error}</Alert></Page>;
+  if (!data) return <Page title="Requirement"><Loading /></Page>;
+  const r = data.requirement;
+  const sub = data.pipeline.find((s: any) => s.id === subId);
+  const move = async (s: any, stage: string) => { try { await api(`/submissions/${s.id}`, { method: 'PATCH', body: { stage } }); } catch (e: any) { alert(e.message); } reload(); };
+  return (
+    <Page title={r.title} subtitle={<><Link href={`/clients/${r.client_id}`}>{r.client}</Link> · SPOC {r.spoc ?? '—'} · {r.positions} position(s) · {rate(r.bill_rate, r.rate_unit)}</>}
+      actions={<><Badge>{r.priority}</Badge><Badge>{r.status}</Badge><Button onClick={() => setUpload(true)}>Upload resumes</Button><Button onClick={() => setEdit(true)}>Edit</Button></>}>
+      <Tabs value={tab} onChange={setTab} tabs={[{ id: 'pipeline', label: `Pipeline (${data.pipeline.length})` }, { id: 'search', label: 'Find candidates' }, { id: 'jd', label: 'Job description' }]} />
+      {tab === 'pipeline' && (
+        <div className="kanban">
+          {STAGES.map((stage) => {
+            const items = data.pipeline.filter((s: any) => s.stage === stage);
+            return (
+              <div key={stage} className="lane" onDragOver={(e) => e.preventDefault()} onDrop={(e) => { const s = data.pipeline.find((x: any) => x.id === Number(e.dataTransfer.getData('id'))); if (s && s.stage !== stage) move(s, stage); }}>
+                <div className="lane-head"><span>{stage.replace('_', ' ')}</span><span>{items.length}</span></div>
+                {items.map((s: any) => (
+                  <div key={s.id} className="kcard" draggable onDragStart={(e) => e.dataTransfer.setData('id', String(s.id))} onClick={() => setSubId(s.id)}>
+                    <div className="spread"><b>{s.full_name}</b><span className={`score ${s.match_score >= 75 ? 'hi' : s.match_score >= 50 ? 'mid' : 'lo'}`}>{s.match_score ?? '—'}</span></div>
+                    <div className="small muted">{s.headline ?? s.current_org}</div>
+                    <div className="small muted">{years(s.total_exp_months)} · {s.city ?? '—'} · {s.work_mode ?? 'mode ?'}</div>
+                    {s.offered_pay && <div className="small">Offer {inr(s.offered_pay)}/{s.pay_unit === 'hour' ? 'hr' : 'mo'} · <b style={{ color: s.margin_pct < 15 ? 'var(--bad)' : 'var(--good)' }}>{s.margin_pct}%</b></div>}
+                    {s.interviews?.length > 0 && <div className="small"><Badge tone="violet">{s.interviews.length} interview(s)</Badge></div>}
+                  </div>
+                ))}
+              </div>
+            );
+          })}
+        </div>
+      )}
+      {tab === 'search' && <SearchPanel requirement={r} initial={criteriaFromRequirement(r)} onAdded={reload} />}
+      {tab === 'jd' && (
+        <div className="grid g2">
+          <Card title="Job description"><pre style={{ whiteSpace: 'pre-wrap', fontFamily: 'inherit', margin: 0 }}>{r.jd_text || '—'}</pre></Card>
+          <Card title="Parsed criteria">
+            <dl className="kv">
+              <dt>Must-have</dt><dd className="chips">{r.must_skills.map((s: string) => <span key={s} className="chip">{s}</span>)}</dd>
+              <dt>Nice-to-have</dt><dd className="chips">{r.nice_skills.map((s: string) => <span key={s} className="chip plain">{s}</span>)}</dd>
+              <dt>Experience</dt><dd>{r.exp_min ?? '?'} – {r.exp_max ?? '?'} years</dd>
+              <dt>Work mode</dt><dd>{r.work_mode}</dd>
+              <dt>Locations</dt><dd>{(r.locations ?? []).map((l: any) => l.city).join(', ') || 'Any'}</dd>
+              <dt>Start / duration</dt><dd>{r.start_date ?? '—'} · {r.duration_months ? `${r.duration_months} months` : '—'}</dd>
+            </dl>
+          </Card>
+        </div>
+      )}
+      {edit && <RequirementForm initial={r} onClose={() => setEdit(false)} onSaved={() => { setEdit(false); reload(); }} />}
+      {upload && <UploadResumes requirementId={r.id} onClose={() => { setUpload(false); reload(); }} onDone={reload} />}
+      {sub && <SubmissionModal sub={sub} requirement={r} onClose={() => setSubId(null)} onChanged={reload} />}
+    </Page>
+  );
+}

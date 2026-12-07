@@ -1,0 +1,87 @@
+# RAX: Resource Augmentation Platform
+
+RAX runs an IT staff-augmentation business from client requirement to cash: client CRM, requirements with JDs and SPOCs, a contractor database built from resumes and Google Drive, Boolean candidate search, shortlisting with margin control, JD-aligned resume generation, client interviews with WhatsApp/SMS/email reminders, contractor HRMS with timesheets, GST invoicing, receivables and contractor payouts.
+
+Stack (all open source): **Next.js 15 + React 19** web app, **Fastify 5 + TypeScript** API, **PostgreSQL 16**, background worker built into the API (Postgres-backed job queue, no Redis needed).
+
+## Modules
+
+| # | Requirement | Where in RAX |
+|---|---|---|
+| 1 | CRM for resource augmentation clients | **Clients & contracts**: accounts, GSTIN, payment terms, SPOCs by role, contracts, rate cards |
+| 2 | Monthly or hourly billing | Contracts and placements carry a billing model; invoices prorate monthly rates by days worked, or bill hours + overtime |
+| 3 | Requirements per client with JD and SPOC | **Requirements**: paste a JD, then extract skills, experience, work mode and locations automatically |
+| 4 | Search profiles (ALL/ANY skills, country/state/city, work mode, experience range) | **Sourcing & search**: runs on your contractor database (LinkedIn search was dropped: LinkedIn offers no API for it) |
+| 5 | Results: name, title, organisation, designation, tenure, employment type, work mode, keyword hits | Search results show all of these, plus *where* each keyword was found (headline, summary, current role, past roles, skills, certifications) with a highlighted snippet and a match score |
+| 6 | Shortlist with salary offered | Pipeline board per requirement; offered pay (monthly/hourly) with live margin and a minimum-margin approval rule |
+| 7 | JD-aligned resume in a set format from a submitted resume or LinkedIn PDF | **JD-aligned resume** tab: company-branded, anonymised or minimal client templates; DOCX output; a list of changes to approve; facts are never invented |
+| 8 | Schedule client interviews | Interviews tab on each candidate in the pipeline, plus the **Interviews** page (day-by-day schedule); `.ics` invite by email |
+| 9 | Interview reminders via SMS/WhatsApp | Confirmation, then T-24h, T-2h and T-15m reminders; candidates reply CONFIRM / RESCHEDULE on WhatsApp |
+| 10 | HRMS: contractors across clients, timesheet upload, WhatsApp/email chasers | **Contractors (HRMS)** + **Timesheets**: onboarding checklist, magic-link timesheet submission, client approval by link, daily chasers and escalation, contract-end alerts |
+| 11 | Invoicing, payment tracking, contractor payments from timesheets | **Invoices & receivables** (GST split, ageing, payment + TDS received) and **Contractor payouts** (TDS deducted, pay-when-paid holds, bank CSV, remittance advice) |
+| + | Contractor database with Google Drive import | **Contractor database** + **Imports & review**: Drive or server-folder import, manual upload (single, bulk, ZIP), classification, field extraction, tagging, duplicate merge, review queue, consent requests |
+
+## Quick start (Docker)
+
+```bash
+cp .env.example .env          # set JWT_SECRET and DATA_KEY at minimum
+docker compose up -d --build
+docker compose exec api node dist/db/seed.js --demo   # optional demo data
+```
+
+Open http://localhost:3000. Sign in with `admin@rax.local` / `admin123` (change it in Settings → Users). With demo data you also get `am@`, `recruiter@`, `hr@` and `finance@rax.local`, all with the password `demo123`.
+
+## Local development
+
+Requires Node 22+ and PostgreSQL 16.
+
+```bash
+npm install
+createdb rax                                   # or set DATABASE_URL
+npm run seed -- --demo                         # runs migrations and loads demo data
+npm run dev:api                                # API on :4000
+npm run dev:web                                # web on :3000 (proxies /api to :4000)
+npm test                                       # end-to-end API tests (needs a Postgres you can create databases on)
+```
+
+## Connecting the outside world
+
+Until a channel is configured, RAX still logs every message as **simulated** in the message log, so you can test the flows before connecting anything.
+
+- **WhatsApp:** create a Meta WhatsApp Business Cloud API app and set `WHATSAPP_TOKEN` and `WHATSAPP_PHONE_NUMBER_ID`. Register the templates listed in Settings as **Utility** templates, using the same names (`rax_interview_reminder` and so on). Point the webhook to `https://<api>/webhooks/whatsapp` with your `WHATSAPP_VERIFY_TOKEN`; it updates delivery status and handles CONFIRM / RESCHEDULE / STOP replies.
+- **SMS (India):** register your sender ID and templates on the DLT portal, create matching MSG91 flows, then set `MSG91_AUTH_KEY` and the `SMS_FLOWS` map.
+- **Email:** any SMTP server (Google Workspace, Microsoft 365, SES). Set up SPF, DKIM and DMARC for your domain.
+- **Google Drive import:** create a Google Cloud service account, download its JSON key, mount it into the API container and set `GOOGLE_SERVICE_ACCOUNT_FILE`. Share your contractor folders (Viewer) with the service account's email, then paste a folder link in **Imports & review**. **Sync changes** later picks up new and edited files.
+- **AI (optional):** set `ANTHROPIC_API_KEY` to have resumes parsed by an LLM, cross-checked against the rule-based parser, and to rephrase JD-aligned resumes. A guardrail rejects any rewrite that introduces a skill not in the source resume. Without a key, the rule-based parser handles typical resumes well.
+
+## How the resume pipeline works
+
+Each uploaded or imported file is processed in this order:
+
+1. **Duplicate check:** exact duplicate files (by SHA-256) are skipped.
+2. **Text extraction:** PDF, DOCX, DOC, TXT and Google Docs. Scans and images go to review, because OCR is not bundled.
+3. **Classification:** resume, contract, offer letter, timesheet, invoice, ID proof, bank document, certificate or other.
+4. **Field extraction:** contact details, location, employment timeline (title, employer, dates, work mode, employment type), total experience with overlapping jobs counted once, years and last-used date per skill, certifications, education and notice period.
+5. **Matching:** the file is linked to an existing person by email, phone, PAN or LinkedIn URL. A name-only match goes to review as a possible duplicate, with a one-click merge.
+6. **Tagging:** practice, seniority, work mode, availability, quality flags, and the client taken from folder names.
+7. **Sensitive files:** ID and bank documents are encrypted on disk (AES-256-GCM), never sent to the AI, and hidden from recruiters.
+8. **Consent:** every new person gets a consent and confirmation link (DPDP), with "Delete my data" available.
+
+## Project layout
+
+```
+apps/api      Fastify API, worker, migrations, tests
+  src/lib     parser, skills taxonomy, search, matching, resume generator, importer,
+              messaging, interviews, HR (timesheets/chasers), accounting
+  src/routes  core, crm, recruiting, delivery, public (magic links + webhooks)
+apps/web      Next.js app (app router); components/ holds shared forms and panels
+```
+
+## Known limits of this version
+
+- **Calendars:** interview invites go out as `.ics` email attachments. There is no direct Google or Microsoft calendar sync, and no free/busy lookup.
+- **OCR:** scanned PDFs and images go to the review queue. Add Tesseract in `src/lib/extract.ts` to read them automatically.
+- **E-invoicing:** invoices are GST tax invoices (printable, and saveable as PDF from the print view). IRN/QR e-invoicing through the GST portal and GSTR exports are not built in.
+- **Rules to confirm:** SAC code, TDS sections and rates, and the 168-hour month used for hourly↔monthly margin are settings or defaults. Confirm them with your CA.
+- **File storage:** files are kept on local disk (a Docker volume). Swap `src/lib/storage.ts` for S3 or MinIO for multi-server setups.
+- **Client and contractor access:** both use signed links for timesheets, approvals and consent. There are no full login portals for clients or contractors yet.

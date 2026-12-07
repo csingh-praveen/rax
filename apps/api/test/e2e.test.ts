@@ -294,6 +294,11 @@ test('folder import: resume + sensitive ID document classified and attached', as
   const pan = docs.find((d: any) => d.filename === 'pan_kiran.txt');
   assert.equal(pan.doc_class, 'id_proof');
   assert.equal(pan.sensitive, true);
+  const stored = await db.one('SELECT storage_path FROM documents WHERE id = $1', [pan.id]);
+  const raw = fs.readFileSync(path.join(process.env.STORAGE_DIR!, stored!.storage_path));
+  assert.ok(!raw.toString('latin1').includes('ABCDE1234F'), 'PAN document is encrypted on disk');
+  const served = await app.inject({ method: 'GET', url: `/documents/${pan.id}/file`, headers: H() });
+  assert.match(served.body, /ABCDE1234F/, 'admins get the decrypted file');
   const kiran = docs.find((d: any) => d.filename === 'kiran_cv.txt');
   assert.ok(pan.person_id && pan.person_id === kiran.person_id, 'ID proof attached to the same person');
   const p = (await call('GET', `/persons/${kiran.person_id}`)).body.person;
@@ -307,4 +312,14 @@ test('dashboard aggregates', async () => {
   assert.equal(Number(d.counts.active_contractors), 1);
   assert.ok(Number(d.counts.talent_pool) >= 6);
   assert.equal(d.margins[0].avg_margin_pct, 22.2);
+});
+
+test('regression: empty lists stay lists in JSON columns; resume works without education', async () => {
+  const r = (await call('POST', '/requirements', { client_id: ctx.client.id, title: 'Anywhere role', jd_text: 'Python developer, 3-5 years', locations: [] })).body;
+  assert.ok(Array.isArray(r.locations) && r.locations.length === 0);
+  const rahul = (await call('POST', '/search', { text: 'Rahul' })).body.results[0];
+  const p = (await call('GET', `/persons/${rahul.id}`)).body.person;
+  assert.ok(Array.isArray(p.education));
+  const g = await call('POST', '/resumes/generate', { person_id: rahul.id, requirement_id: r.id, template: 'client_minimal' });
+  assert.equal(g.status, 200, JSON.stringify(g.body));
 });

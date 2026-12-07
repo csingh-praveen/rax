@@ -234,6 +234,13 @@ export default async function recruitingRoutes(app: FastifyInstance) {
     if ((out as any)?.error) return reply.code(400).send(out);
     return out;
   });
+  app.get('/submissions/:id', async (req, reply) => {
+    const s = await one(`SELECT s.*, p.full_name FROM submissions s JOIN persons p ON p.id = s.person_id WHERE s.id = $1`, [Number((req.params as any).id)]);
+    if (!s) return reply.code(404).send({ error: 'Submission not found' });
+    const requirement = await one('SELECT * FROM requirements WHERE id = $1', [s.requirement_id]);
+    const contacts = await q('SELECT * FROM contacts WHERE client_id = $1 ORDER BY name', [requirement!.client_id]);
+    return { submission: s, requirement, contacts };
+  });
   app.post('/submissions/:id/approve-margin', { preHandler: roles('account_manager') }, async (req) => update('submissions', Number((req.params as any).id), { margin_approved_by: req.user!.id }));
   app.post('/submissions/:id/rescore', async (req) => {
     const s = await one('SELECT * FROM submissions WHERE id = $1', [Number((req.params as any).id)]);

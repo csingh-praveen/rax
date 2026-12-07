@@ -1,0 +1,44 @@
+'use client';
+
+export interface User { id: number; email: string; name: string; role: string }
+
+const TOKEN_KEY = 'rax_token';
+const USER_KEY = 'rax_user';
+
+export function getToken(): string | null {
+  try { return localStorage.getItem(TOKEN_KEY); } catch { return null; }
+}
+export function getUser(): User | null {
+  try { const u = localStorage.getItem(USER_KEY); return u ? JSON.parse(u) : null; } catch { return null; }
+}
+export function setSession(token: string, user: User) {
+  try { localStorage.setItem(TOKEN_KEY, token); localStorage.setItem(USER_KEY, JSON.stringify(user)); } catch { /* storage unavailable */ }
+}
+export function clearSession() {
+  try { localStorage.removeItem(TOKEN_KEY); localStorage.removeItem(USER_KEY); } catch { /* ignore */ }
+}
+
+export class ApiError extends Error { constructor(message: string, public status: number) { super(message); } }
+
+/** JSON API call through the Next.js /api proxy. */
+export async function api<T = any>(path: string, opts: { method?: string; body?: any; form?: FormData } = {}): Promise<T> {
+  const headers: Record<string, string> = {};
+  const token = getToken();
+  if (token) headers.authorization = `Bearer ${token}`;
+  let body: BodyInit | undefined;
+  if (opts.form) body = opts.form;
+  else if (opts.body !== undefined) { headers['content-type'] = 'application/json'; body = JSON.stringify(opts.body); }
+  const res = await fetch(`/api${path}`, { method: opts.method ?? (body ? 'POST' : 'GET'), headers, body });
+  if (res.status === 401 && !path.startsWith('/public') && typeof window !== 'undefined' && !location.pathname.startsWith('/login')) {
+    clearSession(); location.href = '/login'; throw new ApiError('Signed out', 401);
+  }
+  const text = await res.text();
+  let data: any; try { data = text ? JSON.parse(text) : null; } catch { data = text; }
+  if (!res.ok || (data && typeof data === 'object' && !Array.isArray(data) && data.error && !data.id)) {
+    throw new ApiError(data?.error ?? `Request failed (${res.status})`, res.status);
+  }
+  return data as T;
+}
+
+/** URL for a file endpoint that needs the token (opened in a new tab / downloaded). */
+export const fileUrl = (path: string) => `/api${path}${path.includes('?') ? '&' : '?'}token=${encodeURIComponent(getToken() ?? '')}`;

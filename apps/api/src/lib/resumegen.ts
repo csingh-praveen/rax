@@ -63,7 +63,8 @@ export async function buildTailoredResume(personId: number, requirementId: numbe
   const role = person.current_designation ?? person.headline ?? 'IT professional';
   const top = (relevant.length ? relevant.map((r) => r.skill) : person.primary_stack ?? []).slice(0, 5);
   let summary = `${role}${years ? ` with ${years} years of experience` : ''}${top.length ? `, with hands-on work in ${top.join(', ')}` : ''}.`;
-  if (person.summary) summary += ` ${String(person.summary).split(/(?<=\.)\s/)[0]}`;
+  const firstSentence = person.summary ? String(person.summary).split(/(?<=\.)\s/)[0] : '';
+  if (firstSentence && !/years? of (experience|exp)/i.test(firstSentence)) summary += ` ${firstSentence}`;
   changes.push({ section: 'summary', change: 'Summary rewritten from profile facts to lead with JD-relevant skills' });
 
   // Optional LLM polish with a guardrail: no new skills, employers or dates may appear
@@ -104,7 +105,7 @@ SOURCE EXPERIENCE: ${JSON.stringify(experience.map((e, index) => ({ index, title
     skills: { relevant, other },
     experience: anonymised ? experience.map((e, i) => (i === 0 && e.end === null ? { ...e, employer: 'Current employer (confidential)' } : e)) : experience,
     certifications: person.certifications ?? [],
-    education: (person.education ?? []).map((e: any) => e.text ?? String(e)),
+    education: (Array.isArray(person.education) ? person.education : []).map((e: any) => e.text ?? String(e)),
     jd_coverage: jdSkills.map((s) => ({ skill: s, present: has(s) })),
   };
   if (anonymised) changes.push({ section: 'header', change: 'Name reduced to initials; contact details and current employer hidden' });

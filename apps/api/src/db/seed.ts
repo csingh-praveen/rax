@@ -52,10 +52,47 @@ export async function seed(demo = false) {
   await insert('requirements', { client_id: globex.id, contact_id: globexHm.id, contract_id: globexContract.id, title: 'AEP / AJO Architect', jd_text: jd2, positions: 1, ...p2, work_mode: 'remote', bill_rate: 2600, rate_unit: 'hour', priority: 'critical', status: 'open', recruiter_id: users.recruiter });
 
   const dir = path.resolve(here, '../../test/fixtures');
+  const people: Record<string, number> = {};
   for (const f of fs.readdirSync(dir).filter((x) => x.startsWith('resume_'))) {
     const r = await ingestFile(fs.readFileSync(path.join(dir, f)), f, { source: 'upload', sourceLabel: 'demo', ownerId: users.recruiter, sendConsent: false });
+    people[f.replace(/^resume_|\.txt$/g, '')] = r.personId!;
     console.log(`ingested ${f}: ${r.status}`);
   }
+
+  // A realistic slice of activity: pipelines, an interview, and one contractor billed for two months
+  const { addToRequirement } = await import('../lib/ingest.js');
+  const { createInterview } = await import('../lib/interviews.js');
+  const { createPlacement, ensureTimesheet, submitTimesheet, decideTimesheet } = await import('../lib/hr.js');
+  const { runInvoices, recordPayment, runPayouts } = await import('../lib/accounting.js');
+  const { q } = await import('./index.js');
+  const reqs = await q('SELECT id, title FROM requirements ORDER BY id');
+  for (const p of Object.values(people)) await addToRequirement(reqs[0].id, p, users.recruiter);
+  await addToRequirement(reqs[1].id, people.rahul, users.recruiter);
+  await q(`UPDATE submissions SET stage = 'shortlisted', offered_pay = 240000, pay_unit = 'month', margin_pct = 20 WHERE requirement_id = $1 AND person_id = $2`, [reqs[0].id, people.ananya]);
+  const rahulSub = (await q(`UPDATE submissions SET stage = 'submitted', submitted_at = now(), offered_pay = 2100, pay_unit = 'hour', margin_pct = 19.2 WHERE requirement_id = $1 AND person_id = $2 RETURNING id`, [reqs[1].id, people.rahul]))[0];
+  await q(`UPDATE persons SET whatsapp_opt_in = true, consent_status = 'given', consent_at = now()`);
+  const tomorrow = new Date(Date.now() + 864e5); tomorrow.setUTCHours(5, 30, 0, 0);
+  await createInterview({ submission_id: rahulSub.id, round: 'L1 – Globex architecture panel', start_at: tomorrow, end_at: new Date(tomorrow.getTime() + 3600e3), mode: 'video', link: 'https://meet.example.com/globex-aep', panel: 'Neha Shah, CTO office' });
+
+  const secJd = 'Cloud Security Engineer\nMust have: Cloud Security, IAM, SIEM, Splunk. 5-10 years. Work from office, Bengaluru.';
+  const secReq = await insert('requirements', { client_id: acme.id, contact_id: acmeHm.id, contract_id: acmeContract.id, title: 'Cloud Security Engineer', jd_text: secJd, positions: 1, ...parseJD(secJd), work_mode: 'onsite', bill_rate: 210000, rate_unit: 'month', priority: 'medium', status: 'open', recruiter_id: users.recruiter });
+  await addToRequirement(secReq.id, people.arjun, users.recruiter);
+  const sub = (await q(`UPDATE submissions SET stage = 'selected', offered_pay = 165000, pay_unit = 'month', margin_pct = 21.4 WHERE requirement_id = $1 AND person_id = $2 RETURNING id`, [secReq.id, people.arjun]))[0];
+  const approver = await insert('contacts', { client_id: acme.id, name: 'Suresh Rao (approver)', email: 'suresh.r@acme.example', role: 'approver' });
+  const pl = await createPlacement({ submission_id: sub.id, start_date: '2026-10-01', end_date: '2027-03-31', approver_contact_id: approver.id, pay_rate: 165000, bill_rate: 210000, rate_unit: 'month', tds_pct: 10 });
+  for (const [month, days] of [['2026-10-15', 21], ['2026-11-15', 19]] as const) {
+    const ts = await ensureTimesheet(pl.id, new Date(month + 'T00:00:00Z'));
+    await submitTimesheet(ts.id, { days_worked: days });
+    await decideTimesheet(ts.id, true, 'Suresh Rao (approver)');
+  }
+  const [oct] = await runInvoices('2026-10-01', '2026-10-31', acme.id, new Date('2026-11-03T00:00:00Z'));
+  await q(`UPDATE invoices SET status = 'issued' WHERE id = $1`, [oct.id]);
+  await recordPayment(oct.id, Number(oct.total) - Math.round(Number(oct.subtotal) * 0.02), Math.round(Number(oct.subtotal) * 0.02), '2026-11-28', 'UTR 2611281234');
+  const [nov] = await runInvoices('2026-11-01', '2026-11-30', acme.id, new Date('2026-12-02T00:00:00Z'));
+  await q(`UPDATE invoices SET status = 'issued' WHERE id = $1`, [nov.id]);
+  await runPayouts('2026-10-01', '2026-11-30');
+  await q(`UPDATE payouts SET status = 'paid', paid_on = '2026-11-07', reference = 'UTR 2611070001' WHERE id = (SELECT min(id) FROM payouts)`);
+  await q(`UPDATE jobs SET status = 'done' WHERE type = 'consent_request'`);
   console.log('demo data loaded. Logins: admin@rax.local / admin123; am@, recruiter@, hr@, finance@rax.local / demo123');
 }
 
