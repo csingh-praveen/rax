@@ -1,7 +1,8 @@
 import { q, one, insert, update, pool } from '../db/index.js';
 import { extractTextFrom } from './extract.js';
 import { classifyDocument, parseResume, SENSITIVE_CLASSES, type ParsedResume } from './parser.js';
-import { saveFile, sha256, mimeFromName, encryptStoredFile } from './storage.js';
+import { saveFile, readFile, sha256, mimeFromName, encryptStoredFile } from './storage.js';
+import { roleFamilyOf } from './skills.js';
 import { enqueue } from './jobs.js';
 
 export interface IngestOptions {
@@ -13,7 +14,7 @@ export interface IngestOptions {
   sourceLabel?: string;      // referral, job board, walk-in, vendor partner...
   requirementId?: number;    // add straight to this requirement's pipeline
   personId?: number;         // attach to a known person
-  sendConsent?: boolean;     // default true for new people
+  sendConsent?: boolean;     // true: ask new people for consent by SMS/email. Default false: consent already held (existing contractors / contacts)
   autoApproveAt?: number;    // confidence threshold for auto-create without review (default 0.8)
   today?: Date;
 }
@@ -31,94 +32,131 @@ export interface IngestResult {
   error?: string;
 }
 
-export async function ingestFile(buf: Buffer, filename: string, opts: IngestOptions, mimeIn?: string): Promise<IngestResult> {
+export interface StageResult { documentId: number; status: 'pending' | 'duplicate'; personId?: number }
+
+/**
+ * Phase 1 (fast): hash, skip exact duplicate files, store the file and queue it.
+ * Used directly by bulk folder uploads; parsing happens later in processDocument().
+ */
+export async function stageFile(buf: Buffer, filename: string, opts: IngestOptions, mimeIn?: string, fileModifiedAt?: Date): Promise<StageResult> {
   const mime = mimeIn && mimeIn !== 'application/octet-stream' ? mimeIn : mimeFromName(filename);
   const hash = sha256(buf);
-
-  // 1. Exact duplicate file -> link and skip
   const dup = await one('SELECT id, person_id FROM documents WHERE sha256 = $1 AND status <> $2 ORDER BY id LIMIT 1', [hash, 'duplicate']);
   if (dup) {
     const d = await insert('documents', {
-      filename, mime, storage_path: '', sha256: hash, source: opts.source, source_ref: opts.sourceRef,
-      source_path: opts.sourcePath, import_job_id: opts.importJobId, person_id: dup.person_id, status: 'duplicate',
+      filename, mime, storage_path: '', sha256: hash, source: opts.source, source_ref: opts.sourceRef, source_path: opts.sourcePath,
+      import_job_id: opts.importJobId, person_id: dup.person_id, status: 'duplicate', outcome: 'duplicate_file', file_modified_at: fileModifiedAt,
+      error: `Same file as document #${dup.id}`,
     });
     if (opts.requirementId && dup.person_id) await addToRequirement(opts.requirementId, dup.person_id, opts.ownerId);
     return { documentId: d.id, status: 'duplicate', personId: dup.person_id ?? undefined };
   }
-
   const storagePath = await saveFile('documents', filename, buf);
   const doc = await insert('documents', {
     filename, mime, storage_path: storagePath, sha256: hash, source: opts.source, source_ref: opts.sourceRef,
-    source_path: opts.sourcePath, import_job_id: opts.importJobId, status: 'pending',
+    source_path: opts.sourcePath, import_job_id: opts.importJobId, status: 'pending', file_modified_at: fileModifiedAt,
   });
+  return { documentId: doc.id, status: 'pending' };
+}
 
+/** Stage + process in one go (single uploads, Drive and folder imports). */
+export async function ingestFile(buf: Buffer, filename: string, opts: IngestOptions, mimeIn?: string, fileModifiedAt?: Date): Promise<IngestResult> {
+  const st = await stageFile(buf, filename, opts, mimeIn, fileModifiedAt);
+  if (st.status === 'duplicate') return { documentId: st.documentId, status: 'duplicate', personId: st.personId };
+  return processDocument(st.documentId, opts, buf);
+}
+
+/** Same resume saved as PDF and DOCX, or re-saved with a new name: identical words -> same text hash. */
+export const textHash = (t: string) => sha256(Buffer.from(t.toLowerCase().replace(/[^a-z0-9@+]+/g, ' ').trim()));
+
+/** Phase 2: extract, classify, dedupe by text, parse, match/merge the person, tag. */
+export async function processDocument(docId: number, opts: IngestOptions, bufIn?: Buffer): Promise<IngestResult> {
+  const doc = await one('SELECT * FROM documents WHERE id = $1', [docId]);
+  if (!doc) throw new Error(`document ${docId} not found`);
+  const filename: string = doc.filename;
+  const sourcePath: string | undefined = doc.source_path ?? opts.sourcePath;
   try {
-    // 2. Text extraction
-    const ex = await extractTextFrom(buf, mime, filename);
+    const buf = bufIn ?? (await readFile(doc.storage_path));
+    // 1. Text extraction (OCR for scans when available)
+    const ex = await extractTextFrom(buf, doc.mime ?? mimeFromName(filename), filename);
     if (ex.needsOcr || !ex.text) {
-      await update('documents', doc.id, { status: 'review', error: ex.needsOcr ? 'No text layer - needs OCR or manual entry' : `Unsupported file type (${mime})` });
-      return { documentId: doc.id, status: 'review', error: 'needs_ocr' };
+      await update('documents', docId, { status: 'review', error: ex.needsOcr ? 'Scanned file with no readable text: enter details manually' : `Unsupported file type (${doc.mime})` });
+      return { documentId: docId, status: 'review', error: 'needs_ocr' };
+    }
+
+    // 2. Same text already imported (e.g. PDF and DOCX of one resume)
+    const th = textHash(ex.text);
+    const twin = await one(`SELECT id, person_id FROM documents WHERE text_hash = $1 AND id <> $2 AND status IN ('processed','review') ORDER BY id LIMIT 1`, [th, docId]);
+    if (twin) {
+      await update('documents', docId, { text_hash: th, status: 'duplicate', person_id: twin.person_id, outcome: 'duplicate_text', error: `Same content as document #${twin.id}` });
+      if (opts.requirementId && twin.person_id) await addToRequirement(opts.requirementId, twin.person_id, opts.ownerId);
+      return { documentId: docId, status: 'duplicate', personId: twin.person_id ?? undefined };
     }
 
     // 3. Classify
-    const { docClass, confidence: classConf } = classifyDocument(ex.text, filename, opts.sourcePath);
+    const { docClass, confidence: classConf } = classifyDocument(ex.text, filename, sourcePath);
     const sensitive = SENSITIVE_CLASSES.includes(docClass);
-    if (sensitive) await encryptStoredFile(storagePath); // ID and bank documents are encrypted at rest
-    await update('documents', doc.id, { doc_class: docClass, class_confidence: classConf, sensitive });
+    if (sensitive && doc.storage_path) await encryptStoredFile(doc.storage_path); // ID and bank documents are encrypted at rest
+    await update('documents', docId, { doc_class: docClass, class_confidence: classConf, sensitive, text_hash: th });
 
     if (docClass !== 'resume') {
       // Non-resume documents: attach to a person when one is identifiable; never keep text of sensitive docs
       const personId = opts.personId ?? (await findPersonForDocument(ex.text, sensitive));
-      await update('documents', doc.id, {
-        person_id: personId ?? null,
-        status: personId ? 'processed' : 'review',
+      await update('documents', docId, {
+        person_id: personId ?? null, status: personId ? 'processed' : 'review', outcome: personId ? 'attached' : null,
         extracted: sensitive ? { identifiers: extractIdentifiers(ex.text) } : { text_preview: ex.text.slice(0, 2000) },
         error: personId ? null : 'Could not match to a person',
       });
-      return { documentId: doc.id, status: personId ? 'processed' : 'review', docClass, personId: personId ?? undefined };
+      return { documentId: docId, status: personId ? 'processed' : 'review', docClass, personId: personId ?? undefined };
     }
 
     // 4. Parse resume
     const parsed = await parseResume(ex.text, opts.today);
     const threshold = opts.autoApproveAt ?? 0.8;
     const confident = parsed.confidence >= threshold && !!parsed.full_name && !!(parsed.email || parsed.phone);
+    const docDate: Date = doc.file_modified_at ? new Date(doc.file_modified_at) : new Date();
 
-    // 5. Match person
+    // 5. Match the person (email, phone, PAN, LinkedIn; name+employer) and merge, newest resume wins
     const match = opts.personId ? { id: opts.personId, by: 'explicit' } : await matchPerson(parsed);
     let personId: number; let created = false; let possibleDuplicateOf: number | undefined;
     const fields = personFields(parsed, ex.text, opts);
     if (match && match.by !== 'name') {
       personId = match.id;
-      await mergeIntoPerson(personId, parsed, fields);
+      await mergeIntoPerson(personId, parsed, fields, docDate);
     } else {
       if (match?.by === 'name') possibleDuplicateOf = match.id;
       const p = await insert('persons', {
         ...fields,
-        full_name: parsed.full_name ?? filename.replace(/\.[^.]+$/, '').replace(/[_\-]+/g, ' '),
-        status: 'candidate', owner_id: opts.ownerId, source: opts.sourceLabel ?? opts.source,
+        full_name: parsed.full_name ?? filename.replace(/^.*\//, '').replace(/\.[^.]+$/, '').replace(/[_\-]+/g, ' '),
+        status: 'candidate', owner_id: opts.ownerId, source: opts.sourceLabel ?? opts.source, resume_date: docDate,
         needs_review: !confident || !!possibleDuplicateOf,
       });
       personId = p.id; created = true;
       await replaceSkillsAndEmployment(personId, parsed);
     }
-    await refreshTags(personId, opts.sourcePath);
+    await refreshTags(personId, sourcePath);
 
     const status = confident && !possibleDuplicateOf ? 'processed' : 'review';
-    await update('documents', doc.id, {
-      person_id: personId, status,
+    await update('documents', docId, {
+      person_id: personId, status, outcome: created ? 'created' : 'merged',
       extracted: { ...parsed, possible_duplicate_of: possibleDuplicateOf },
       error: status === 'review' ? reviewReason(parsed, possibleDuplicateOf) : null,
     });
 
-    if (created && opts.sendConsent !== false && (parsed.phone || parsed.email)) {
+    if (created && opts.sendConsent && (parsed.phone || parsed.email)) {
       await enqueue('consent_request', { personId }, new Date(), `consent:${personId}`);
+    } else if (!opts.sendConsent) {
+      // The uploader confirmed an existing relationship: record consent as held (never overrides a withdrawal)
+      const rec = await q(`UPDATE persons SET consent_status = 'given', consent_at = coalesce(consent_at, now()) WHERE id = $1 AND consent_status = 'pending' RETURNING id`, [personId]);
+      if (rec.length) await q(`INSERT INTO audit_log (user_id, entity, entity_id, action, diff) VALUES ($1, 'person', $2, 'consent_recorded', $3)`,
+        [opts.ownerId ?? null, personId, JSON.stringify({ basis: 'existing relationship', via: opts.source })]);
     }
     if (opts.requirementId) await addToRequirement(opts.requirementId, personId, opts.ownerId);
 
-    return { documentId: doc.id, status, docClass, personId, created, matchedBy: match?.by, possibleDuplicateOf, confidence: parsed.confidence, missing: parsed.missing };
+    return { documentId: docId, status, docClass, personId, created, matchedBy: match?.by, possibleDuplicateOf, confidence: parsed.confidence, missing: parsed.missing };
   } catch (e: any) {
-    await update('documents', doc.id, { status: 'failed', error: String(e?.message ?? e).slice(0, 500) });
-    return { documentId: doc.id, status: 'failed', error: String(e?.message ?? e) };
+    await update('documents', docId, { status: 'failed', error: String(e?.message ?? e).slice(0, 500) });
+    return { documentId: docId, status: 'failed', error: String(e?.message ?? e) };
   }
 }
 
@@ -140,29 +178,35 @@ function personFields(p: ParsedResume, text: string, opts: IngestOptions) {
     practice: p.practice, seniority: p.seniority, notice_days: p.notice_days,
     certifications: p.certifications, education: p.education,
     resume_text: text, extraction_confidence: p.confidence,
+    role_family: roleFamilyOf(p.current_designation, p.headline),
   };
 }
 
-/** Fill empty fields on an existing person; refresh resume-derived fields with the newer resume. */
-async function mergeIntoPerson(personId: number, parsed: ParsedResume, fields: Record<string, any>) {
+/**
+ * Merge a resume into an existing person. A newer resume (by file date) refreshes the profile and work history;
+ * an older one only fills gaps. Skills are always merged (max months).
+ */
+async function mergeIntoPerson(personId: number, parsed: ParsedResume, fields: Record<string, any>, docDate: Date) {
   const cur = await one('SELECT * FROM persons WHERE id = $1', [personId]);
   if (!cur) return;
+  const newer = !cur.resume_date || docDate >= new Date(cur.resume_date);
+  const resumeDerived = ['resume_text', 'total_exp_months', 'current_org', 'current_designation', 'current_start', 'primary_stack', 'seniority', 'headline', 'certifications', 'education', 'extraction_confidence', 'role_family', 'summary', 'employment_type'];
   const patch: Record<string, any> = {};
   for (const [k, v] of Object.entries(fields)) {
     if (v === undefined || v === null) continue;
     const empty = cur[k] === null || cur[k] === '' || (Array.isArray(cur[k]) && cur[k].length === 0);
-    const resumeDerived = ['resume_text', 'total_exp_months', 'current_org', 'current_designation', 'current_start', 'primary_stack', 'seniority', 'headline', 'certifications', 'education', 'extraction_confidence'];
-    // a verified work mode is never overwritten by a resume guess
-    if (k === 'work_mode' && cur.work_mode_verified_at) continue;
-    if (empty || resumeDerived.includes(k)) patch[k] = v;
+    if (k === 'work_mode' && cur.work_mode_verified_at) continue; // a verified work mode is never overwritten by a resume guess
+    if (empty || (newer && resumeDerived.includes(k))) patch[k] = v;
   }
+  if (newer) patch.resume_date = docDate;
   patch.updated_at = new Date();
   await update('persons', personId, patch);
-  await replaceSkillsAndEmployment(personId, parsed, true);
+  await replaceSkillsAndEmployment(personId, parsed, !newer);
 }
 
-async function replaceSkillsAndEmployment(personId: number, p: ParsedResume, merge = false) {
-  if (p.employment.length) {
+async function replaceSkillsAndEmployment(personId: number, p: ParsedResume, olderResume = false) {
+  const existing = await one('SELECT count(*)::int AS n FROM employment_entries WHERE person_id = $1', [personId]);
+  if (p.employment.length && (!olderResume || !existing?.n)) {
     await q('DELETE FROM employment_entries WHERE person_id = $1', [personId]);
     for (const e of p.employment) {
       await insert('employment_entries', {
@@ -179,7 +223,6 @@ async function replaceSkillsAndEmployment(personId: number, p: ParsedResume, mer
       [personId, s.skill, s.months, s.last_used ?? null, s.months > 0 ? 0.85 : 0.6],
     );
   }
-  void merge;
 }
 
 export async function matchPerson(p: Partial<ParsedResume> & { pan?: string }): Promise<{ id: number; by: string } | null> {
@@ -220,7 +263,7 @@ async function findPersonForDocument(text: string, sensitive: boolean): Promise<
 export async function refreshTags(personId: number, sourcePath?: string) {
   const p = await one('SELECT * FROM persons WHERE id = $1', [personId]);
   if (!p) return;
-  const keep = (p.tags as string[]).filter((t) => t.startsWith('client:') || t.startsWith('custom:'));
+  const keep = (p.tags as string[]).filter((t) => t.startsWith('client:') || t.startsWith('custom:') || t.startsWith('folder:'));
   const tags = new Set<string>(keep);
   if (p.practice) tags.add(`practice:${p.practice}`);
   if (p.seniority) tags.add(`seniority:${p.seniority}`);
@@ -233,6 +276,11 @@ export async function refreshTags(personId: number, sourcePath?: string) {
   if (lastJob?.last && new Date(lastJob.last) < new Date(Date.now() - 2 * 365 * 864e5)) tags.add('quality:resume-older-than-2y');
   const m = sourcePath?.match(/clients?\/([^/]+)/i);
   if (m) tags.add(`client:${m[1]}`);
+  // every folder the file sat in becomes a tag, so your existing folder structure is searchable
+  for (const seg of (sourcePath ?? '').split('/').map((x) => x.trim()).filter(Boolean).slice(-5)) tags.add(`folder:${seg.slice(0, 60)}`);
+  const family = p.role_family ?? roleFamilyOf(p.current_designation, p.headline);
+  if (family) tags.add(`role:${family}`);
+  if (family && !p.role_family) await pool.query('UPDATE persons SET role_family = $2 WHERE id = $1', [personId, family]);
   await pool.query('UPDATE persons SET tags = $2 WHERE id = $1', [personId, [...tags]]);
 }
 

@@ -3,7 +3,8 @@ import { q, one, insert, update } from '../db/index.js';
 import { roles, RECRUITING } from '../lib/auth.js';
 import { parseJD } from '../lib/parser.js';
 import { searchPersons } from '../lib/search.js';
-import { ingestFile, refreshTags, addToRequirement } from '../lib/ingest.js';
+import { ingestFile, stageFile, refreshTags, addToRequirement } from '../lib/ingest.js';
+import { processImportJob, jobCounts } from '../lib/bulk.js';
 import { runImportJob, syncDriveJob } from '../lib/importer.js';
 import { buildTailoredResume, TEMPLATES as RESUME_TEMPLATES } from '../lib/resumegen.js';
 import { readFile } from '../lib/storage.js';
@@ -132,12 +133,24 @@ export default async function recruitingRoutes(app: FastifyInstance) {
     await q(`UPDATE documents SET status = 'processed', error = NULL WHERE person_id = $1 AND status = 'review'`, [id]);
     await refreshTags(id); return { ok: true };
   });
-  app.post('/persons/:id/merge-into/:target', { preHandler: canRecruit }, async (req) => {
-    const { id, target } = req.params as any;
-    for (const t of ['documents', 'submissions', 'resume_versions', 'employment_entries', 'message_logs']) await q(`UPDATE ${t} SET person_id = $2 WHERE person_id = $1`, [Number(id), Number(target)]).catch(() => undefined);
-    await q(`INSERT INTO person_skills (person_id, skill, months, last_used, source, confidence) SELECT $2, skill, months, last_used, source, confidence FROM person_skills WHERE person_id = $1 ON CONFLICT DO NOTHING`, [Number(id), Number(target)]);
-    await q('DELETE FROM persons WHERE id = $1', [Number(id)]);
-    await refreshTags(Number(target)); return { ok: true, id: Number(target) };
+  app.post('/persons/:id/merge-into/:target', { preHandler: canRecruit }, async (req) => mergePersons(Number((req.params as any).id), Number((req.params as any).target)));
+  // Likely duplicate people: same phone or email, or same name with the same city or employer
+  app.get('/persons/duplicates', async () => {
+    const groups = await q(`
+      WITH pairs AS (
+        SELECT a.id AS a, b.id AS b, 'same phone' AS reason FROM persons a JOIN persons b ON b.id > a.id AND a.phone IS NOT NULL AND right(a.phone, 10) = right(b.phone, 10)
+        UNION SELECT a.id, b.id, 'same email' FROM persons a JOIN persons b ON b.id > a.id AND a.email IS NOT NULL AND lower(a.email) = lower(b.email)
+        UNION SELECT a.id, b.id, 'same name and city' FROM persons a JOIN persons b ON b.id > a.id AND lower(a.full_name) = lower(b.full_name) AND lower(coalesce(a.city,'')) = lower(coalesce(b.city,''))
+        UNION SELECT a.id, b.id, 'same name and employer' FROM persons a JOIN persons b ON b.id > a.id AND lower(a.full_name) = lower(b.full_name) AND a.current_org IS NOT NULL AND lower(a.current_org) = lower(b.current_org)
+        UNION SELECT a.id, b.id, 'similar name, same city and employer' FROM persons a JOIN persons b ON b.id > a.id AND a.full_name % b.full_name AND similarity(a.full_name, b.full_name) > 0.6
+          AND lower(coalesce(a.city,'-')) = lower(coalesce(b.city,'--')) AND lower(coalesce(a.current_org,'-')) = lower(coalesce(b.current_org,'--'))
+      )
+      SELECT pr.a, pr.b, string_agg(DISTINCT pr.reason, ', ') AS reasons FROM pairs pr GROUP BY pr.a, pr.b ORDER BY pr.a LIMIT 500`);
+    const ids = [...new Set(groups.flatMap((g) => [g.a, g.b]))];
+    const people = ids.length ? await q(`SELECT p.id, p.full_name, p.email, p.phone, p.city, p.current_org, p.current_designation, p.total_exp_months, p.resume_date, p.status, p.updated_at,
+      (SELECT count(*)::int FROM documents d WHERE d.person_id = p.id) AS documents FROM persons p WHERE p.id = ANY($1)`, [ids]) : [];
+    const byId = new Map(people.map((p) => [p.id, p]));
+    return groups.map((g) => ({ reasons: g.reasons, a: byId.get(g.a), b: byId.get(g.b) }));
   });
   // DPDP erasure: removes the person, their documents and derived data
   app.delete('/persons/:id', { preHandler: roles() }, async (req) => {
@@ -166,7 +179,6 @@ export default async function recruitingRoutes(app: FastifyInstance) {
       if (part.type === 'file') files.push({ buf: await part.toBuffer(), name: part.filename, mime: part.mimetype });
       else fields[part.fieldname] = String(part.value);
     }
-    if (fields.consent_confirmed !== 'true') return { error: 'Confirm that the candidate shared the resume (consent) before uploading' };
     // ZIP archives are expanded server-side
     const expanded: typeof files = [];
     for (const f of files) {
@@ -183,12 +195,74 @@ export default async function recruitingRoutes(app: FastifyInstance) {
         source: 'upload', importJobId: job.id, ownerId: Number(fields.owner_id || req.user!.id), sourceLabel: fields.source || 'upload',
         requirementId: fields.requirement_id ? Number(fields.requirement_id) : undefined,
         personId: fields.person_id ? Number(fields.person_id) : undefined,
+        sendConsent: fields.send_consent === 'true',
       }, f.mime)) });
     }
     const counts = { found: results.length, processed: results.filter((r) => r.status === 'processed').length, review: results.filter((r) => r.status === 'review').length,
       duplicate: results.filter((r) => r.status === 'duplicate').length, failed: results.filter((r) => r.status === 'failed').length, created: results.filter((r) => r.created).length };
     await update('import_jobs', job.id, { status: 'done', counts, finished_at: new Date() });
     return { importJobId: job.id, counts, results };
+  });
+
+  // ---------------- Bulk folder upload: create a session, send files in chunks, parse in the background
+  app.post('/imports/upload-session', { preHandler: canRecruit }, async (req) => {
+    const b = req.body as any;
+    return insert('import_jobs', { kind: 'upload', status: 'uploading', folder_ref: b.folder_name ?? null, created_by: req.user!.id,
+      options: { sourceLabel: b.source || 'bulk_upload', sendConsent: b.send_consent === true, ownerId: b.owner_id ? Number(b.owner_id) : req.user!.id,
+        requirementId: b.requirement_id ? Number(b.requirement_id) : null, totalFiles: Number(b.total_files ?? 0), uploadComplete: false } });
+  });
+  // multipart: a 'meta' field (JSON array of {path, lastModified} in file order) followed by the files
+  app.post('/imports/:id/files', { preHandler: canRecruit }, async (req, reply) => {
+    const id = Number((req.params as any).id);
+    const job = await one('SELECT * FROM import_jobs WHERE id = $1', [id]);
+    if (!job || !['uploading', 'running'].includes(job.status)) return reply.code(400).send({ error: 'This import is not accepting files' });
+    let meta: { path?: string; lastModified?: number }[] = [];
+    const results: any[] = [];
+    let i = 0;
+    for await (const part of req.parts()) {
+      if (part.type === 'field') { if (part.fieldname === 'meta') meta = JSON.parse(String(part.value)); continue; }
+      const m = meta[i++] ?? {};
+      const rel = String(m.path ?? part.filename).replace(/^\/+/, '');
+      const folder = rel.includes('/') ? rel.slice(0, rel.lastIndexOf('/')) : '';
+      const name = rel.split('/').pop() || part.filename;
+      const buf = await part.toBuffer();
+      const st = await stageFile(buf, name, { source: 'upload', importJobId: id, sourcePath: folder, sourceRef: rel }, part.mimetype, m.lastModified ? new Date(m.lastModified) : undefined);
+      results.push({ path: rel, ...st });
+    }
+    setImmediate(() => processImportJob(id));
+    return { staged: results.filter((r) => r.status === 'pending').length, duplicates: results.filter((r) => r.status === 'duplicate').length };
+  });
+  app.post('/imports/:id/complete', { preHandler: canRecruit }, async (req) => {
+    const id = Number((req.params as any).id);
+    const job = await one('SELECT * FROM import_jobs WHERE id = $1', [id]);
+    await update('import_jobs', id, { status: job?.status === 'uploading' ? 'running' : job?.status, options: { ...(job?.options ?? {}), uploadComplete: true } });
+    setImmediate(() => processImportJob(id));
+    return { ok: true };
+  });
+  app.get('/imports/:id', async (req) => {
+    const id = Number((req.params as any).id);
+    const job = await one('SELECT * FROM import_jobs WHERE id = $1', [id]);
+    return { ...job, counts: await jobCounts(id) };
+  });
+  app.post('/imports/:id/cancel', { preHandler: canRecruit }, async (req) => {
+    const id = Number((req.params as any).id);
+    await q(`UPDATE documents SET status = 'failed', error = 'Import cancelled' WHERE import_job_id = $1 AND status = 'pending'`, [id]);
+    return update('import_jobs', id, { status: 'cancelled', finished_at: new Date(), counts: await jobCounts(id) });
+  });
+  app.post('/imports/:id/retry-failed', { preHandler: canRecruit }, async (req) => {
+    const id = Number((req.params as any).id);
+    const r = await q(`UPDATE documents SET status = 'pending', error = NULL WHERE import_job_id = $1 AND status = 'failed' AND storage_path <> '' RETURNING id`, [id]);
+    await update('import_jobs', id, { status: 'running' });
+    setImmediate(() => processImportJob(id));
+    return { retried: r.length };
+  });
+  // Re-run extraction on every resume in an import (after parser or taxonomy improvements). Merges into the same people.
+  app.post('/imports/:id/reprocess', { preHandler: roles() }, async (req) => {
+    const id = Number((req.params as any).id);
+    const r = await q(`UPDATE documents SET status = 'pending', text_hash = NULL WHERE import_job_id = $1 AND status IN ('processed','review') AND doc_class = 'resume' RETURNING id`, [id]);
+    await update('import_jobs', id, { status: 'running' });
+    setImmediate(() => processImportJob(id));
+    return { reprocessing: r.length };
   });
 
   app.get('/documents', async (req) => {
@@ -213,7 +287,7 @@ export default async function recruitingRoutes(app: FastifyInstance) {
   app.post('/imports', { preHandler: canRecruit }, async (req) => {
     const b = req.body as any;
     if (!['drive', 'local'].includes(b.kind)) return { error: 'kind must be drive or local' };
-    const job = await insert('import_jobs', { kind: b.kind, folder_ref: b.folder_ref, created_by: req.user!.id, options: { sendConsent: b.send_consent !== false, sourceLabel: b.source ?? (b.kind === 'drive' ? 'google_drive' : 'folder_import') } });
+    const job = await insert('import_jobs', { kind: b.kind, folder_ref: b.folder_ref, created_by: req.user!.id, options: { sendConsent: b.send_consent === true, sourceLabel: b.source ?? (b.kind === 'drive' ? 'google_drive' : 'folder_import') } });
     // run in the background; progress is visible via GET /imports
     setImmediate(() => runImportJob(job.id).catch((e) => console.error(e)));
     return job;
@@ -303,4 +377,34 @@ async function patchSubmission(id: number, b: any, user: { id: number; role: str
   if (patch.stage && ['sourced', 'screened', 'shortlisted'].includes(patch.stage)) await q(`UPDATE requirements SET status = 'sourcing' WHERE id = $1 AND status = 'open'`, [s.requirement_id]);
   const out = await update('submissions', id, patch);
   return { ...out, margin_warning: margin !== null && margin < settings.min_margin_pct ? `Margin ${margin}% is below the ${settings.min_margin_pct}% target` : null };
+}
+
+/** Merge person `fromId` into `toId`: documents, pipeline, skills and tags move; the newer resume's profile wins. */
+export async function mergePersons(fromId: number, toId: number) {
+  if (fromId === toId) return { ok: false, error: 'Same person' };
+  const [from, to] = [await one('SELECT * FROM persons WHERE id = $1', [fromId]), await one('SELECT * FROM persons WHERE id = $1', [toId])];
+  if (!from || !to) return { ok: false, error: 'Person not found' };
+  const fromNewer = from.resume_date && (!to.resume_date || new Date(from.resume_date) > new Date(to.resume_date));
+  const patch: Record<string, any> = {};
+  for (const [k, v] of Object.entries(from)) {
+    if (['id', 'created_at', 'updated_at', 'tags', 'status', 'owner_id'].includes(k) || v === null || v === '' || (Array.isArray(v) && !v.length)) continue;
+    const empty = to[k] === null || to[k] === '' || (Array.isArray(to[k]) && !to[k].length);
+    if (empty || fromNewer) patch[k] = v;
+  }
+  patch.tags = [...new Set([...(to.tags ?? []), ...(from.tags ?? [])])];
+  patch.needs_review = false;
+  patch.updated_at = new Date();
+  // the profile's email/phone must be unique-ish: clear on the source first
+  await q(`UPDATE persons SET email = NULL, phone = NULL WHERE id = $1`, [fromId]);
+  await update('persons', toId, patch);
+  for (const t of ['documents', 'resume_versions', 'message_logs', 'placements', 'payouts']) await q(`UPDATE ${t} SET person_id = $2 WHERE person_id = $1`, [fromId, toId]);
+  // pipeline: keep the target's row when both are in the same requirement
+  await q(`UPDATE submissions s SET person_id = $2 WHERE person_id = $1 AND NOT EXISTS (SELECT 1 FROM submissions x WHERE x.person_id = $2 AND x.requirement_id = s.requirement_id)`, [fromId, toId]);
+  if (fromNewer) { await q('DELETE FROM employment_entries WHERE person_id = $1', [toId]); await q('UPDATE employment_entries SET person_id = $2 WHERE person_id = $1', [fromId, toId]); }
+  await q(`INSERT INTO person_skills (person_id, skill, months, last_used, source, confidence) SELECT $2, skill, months, last_used, source, confidence FROM person_skills WHERE person_id = $1
+    ON CONFLICT (person_id, skill) DO UPDATE SET months = GREATEST(person_skills.months, EXCLUDED.months), last_used = GREATEST(person_skills.last_used, EXCLUDED.last_used)`, [fromId, toId]);
+  await q('DELETE FROM persons WHERE id = $1', [fromId]);
+  await q(`UPDATE documents SET status = 'processed', error = NULL WHERE person_id = $1 AND status = 'review' AND error LIKE 'Possible duplicate%'`, [toId]);
+  await refreshTags(toId);
+  return { ok: true, id: toId };
 }

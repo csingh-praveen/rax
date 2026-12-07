@@ -204,3 +204,25 @@ export function seniorityFromMonths(m?: number | null): string | undefined {
   if (y < 12) return 'Senior';
   return 'Principal';
 }
+
+/** Role family from a title/headline (first match wins, most specific first). */
+const ROLE_FAMILIES: [string, RegExp][] = [
+  ['Architect', /\barchitect\b/i],
+  ['Engineering Manager', /\b(engineering|delivery|program|project|technical|it) manager\b|\bhead of\b|\bdirector\b|\bvp\b/i],
+  ['Lead', /\b(lead|principal|staff)\b/i],
+  ['Security', /\b(security|soc|cyber|iam|penetration|vapt)\b/i],
+  ['Data & AI', /\b(data|ml|machine learning|ai|analytics|bi|etl|scientist)\b/i],
+  ['DevOps & Cloud', /\b(devops|sre|site reliability|cloud|platform|infrastructure|kubernetes)\b/i],
+  ['QA & Testing', /\b(qa|quality|test|tester|testing|automation engineer|sdet)\b/i],
+  ['Functional Consultant', /\bfunctional\b|\b(oracle|sap|fusion|ebs|hcm|scm|financials|salesforce|workday|servicenow)\b.*\bconsultant\b|\bconsultant\b.*\b(oracle|sap|fusion|hcm|scm)\b/i],
+  ['Business Analyst', /\bbusiness analyst\b|\bba\b|\bproduct owner\b/i],
+  ['Consultant', /\bconsultant\b/i],
+  ['Developer', /\b(developer|engineer|programmer|sde|swe|member of technical staff|mts)\b/i],
+  ['Support & Admin', /\b(support|administrator|admin|operations)\b/i],
+  ['Designer', /\b(designer|ux|ui)\b/i],
+];
+export function roleFamilyOf(...titles: (string | null | undefined)[]): string | undefined {
+  const t = titles.filter(Boolean).join(' | ');
+  if (!t) return undefined;
+  return ROLE_FAMILIES.find(([, re]) => re.test(t))?.[0];
+}

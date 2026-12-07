@@ -15,7 +15,13 @@ export interface SearchQuery {
   statuses?: string[];          // candidate | active | bench | alumni
   availability?: string[];
   practice?: string;
+  practices?: string[];
+  seniorities?: string[];
+  roleFamilies?: string[];
+  tags?: string[];              // e.g. folder:Oracle, client:Acme (all must match)
   text?: string;                // free text over name/headline/resume
+  sort?: 'relevance' | 'experience' | 'recent' | 'name';
+  facets?: boolean;             // include counts per practice, role, seniority, city, work mode, availability
   requirementId?: number;       // adds match score + sorts by it
   includeDoNotEngage?: boolean;
   limit?: number;
@@ -57,16 +63,25 @@ export async function searchPersons(input: SearchQuery) {
   inList('p.status', input.statuses);
   inList('p.availability', input.availability);
   if (input.practice) where.push(`p.practice = ${p(input.practice)}`);
+  if (input.practices?.length) where.push(`p.practice = ANY(${p(input.practices)})`);
+  if (input.seniorities?.length) where.push(`p.seniority = ANY(${p(input.seniorities)})`);
+  if (input.roleFamilies?.length) where.push(`p.role_family = ANY(${p(input.roleFamilies)})`);
+  if (input.tags?.length) where.push(`p.tags @> ${p(input.tags)}::text[]`);
   if (input.expMin != null) where.push(`p.total_exp_months >= ${p(Math.round(input.expMin * 12))}`);
   if (input.expMax != null) where.push(`p.total_exp_months <= ${p(Math.round(input.expMax * 12))}`);
   if (input.text) where.push(`(p.full_name ILIKE ${p(`%${input.text}%`)} OR p.headline ILIKE $${params.length} OR p.resume_text ILIKE $${params.length} OR p.email ILIKE $${params.length})`);
   if (!input.includeDoNotEngage) where.push(`p.status <> 'do_not_engage'`);
 
-  const sql = `SELECT p.*, count(*) OVER() AS total FROM persons p ${where.length ? 'WHERE ' + where.join(' AND ') : ''}
-               ORDER BY p.updated_at DESC LIMIT ${input.requirementId ? 500 : Math.min(input.limit ?? 50, 200)} OFFSET ${input.requirementId ? 0 : input.offset ?? 0}`;
+  const whereSql = where.length ? 'WHERE ' + where.join(' AND ') : '';
+  const order = input.sort === 'experience' ? 'p.total_exp_months DESC NULLS LAST, p.id'
+    : input.sort === 'name' ? 'lower(p.full_name), p.id'
+    : 'coalesce(p.resume_date, p.updated_at) DESC, p.id DESC';
+  const sql = `SELECT p.*, count(*) OVER() AS total FROM persons p ${whereSql}
+               ORDER BY ${order} LIMIT ${input.requirementId ? 500 : Math.min(input.limit ?? 50, 200)} OFFSET ${input.requirementId ? 0 : input.offset ?? 0}`;
   const rows = await q(sql, params);
   const total = rows[0]?.total ?? 0;
-  if (!rows.length) return { total: 0, results: [] };
+  const facets = input.facets ? await facetCounts(whereSql, params) : undefined;
+  if (!rows.length) return { total: 0, results: [], facets };
 
   const ids = rows.map((r) => r.id);
   const skills = await q('SELECT person_id, skill, months FROM person_skills WHERE person_id = ANY($1)', [ids]);
@@ -94,6 +109,7 @@ export async function searchPersons(input: SearchQuery) {
       location: [r.city, r.state, r.country].filter(Boolean).join(', '),
       total_exp_years: r.total_exp_months != null ? Number((r.total_exp_months / 12).toFixed(1)) : null,
       status: r.status, availability: r.availability, practice: r.practice, primary_stack: r.primary_stack,
+      role_family: r.role_family, seniority: r.seniority,
       tags: r.tags, needs_review: r.needs_review,
       keyword_hits: hits,
       matched_terms: hits.filter((h) => h.found).length,
@@ -101,9 +117,11 @@ export async function searchPersons(input: SearchQuery) {
     };
   });
 
-  results.sort((a, b) => (b.match_score ?? 0) - (a.match_score ?? 0) || b.matched_terms - a.matched_terms);
+  if (input.requirementId || (!input.sort || input.sort === 'relevance')) {
+    results.sort((a, b) => (b.match_score ?? 0) - (a.match_score ?? 0) || b.matched_terms - a.matched_terms);
+  }
   if (input.requirementId) results = results.slice(input.offset ?? 0, (input.offset ?? 0) + Math.min(input.limit ?? 50, 200));
-  return { total, results };
+  return { total, results, facets };
 }
 
 function keywordHits(term: string, person: any, skillNames: string[], jobs: any[], current: any): KeywordHit {
@@ -125,4 +143,21 @@ function keywordHits(term: string, person: any, skillNames: string[], jobs: any[
     if (!sections.length) sections.push('resume');
   }
   return { term, found: sections.length > 0, sections, snippet };
+}
+
+const FACET_COLS: Record<string, string> = {
+  practice: 'p.practice', role_family: 'p.role_family', seniority: 'p.seniority', city: 'p.city',
+  work_mode: 'p.work_mode', availability: 'p.availability', status: 'p.status',
+};
+/** Counts of matching people per value of each facet (top 12), for the filter sidebar. */
+async function facetCounts(whereSql: string, params: unknown[]) {
+  // one pass over the matching rows, then cheap aggregations
+  const cols = Object.entries(FACET_COLS);
+  const parts = cols.map(([k, col]) => `(SELECT '${k}' AS facet, ${col.replace('p.', '')}::text AS value, count(*)::int AS n FROM f GROUP BY 2 ORDER BY 3 DESC LIMIT 12)`);
+  const folderPart = `(SELECT 'folder' AS facet, t AS value, count(*)::int AS n FROM f, unnest(f.tags) t WHERE t LIKE 'folder:%' GROUP BY t ORDER BY n DESC LIMIT 15)`;
+  const rows = await q(`WITH f AS MATERIALIZED (SELECT ${cols.map(([, c]) => c).join(', ')}, p.tags FROM persons p ${whereSql})
+    ${parts.join(' UNION ALL ')} UNION ALL ${folderPart}`, params);
+  const out: Record<string, { value: string; n: number }[]> = {};
+  for (const r of rows) if (r.value !== null) (out[r.facet] ??= []).push({ value: r.value, n: r.n });
+  return out;
 }

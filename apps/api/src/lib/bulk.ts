@@ -1,0 +1,71 @@
+import { q, one, update } from '../db/index.js';
+import { processDocument, type IngestOptions } from './ingest.js';
+
+/**
+ * Bulk import processor. Files are staged quickly while the browser uploads them; this loop parses them in
+ * the background, in batches, so a folder of thousands of resumes never blocks a request.
+ */
+const running = new Set<number>();
+
+export async function jobCounts(jobId: number) {
+  const rows = await q(`SELECT status, outcome, count(*)::int AS n FROM documents WHERE import_job_id = $1 GROUP BY status, outcome`, [jobId]);
+  const c = { found: 0, pending: 0, processed: 0, review: 0, duplicate: 0, failed: 0, created: 0, merged: 0, attached: 0 };
+  for (const r of rows) {
+    c.found += r.n;
+    if (r.status === 'pending' || r.status === 'processing') c.pending += r.n;
+    else (c as any)[r.status] += r.n;
+    if (r.outcome && r.outcome in c) (c as any)[r.outcome] += r.n;
+  }
+  return c;
+}
+
+function optsFor(job: any): IngestOptions {
+  return {
+    source: job.kind === 'drive' ? 'drive' : job.kind === 'local' ? 'local' : 'upload', importJobId: job.id,
+    ownerId: job.options?.ownerId ?? job.created_by ?? undefined, sourceLabel: job.options?.sourceLabel,
+    sendConsent: job.options?.sendConsent === true, requirementId: job.options?.requirementId ?? undefined,
+  };
+}
+
+/** Process every pending document of a job. Safe to call repeatedly: one loop per job per process. */
+export async function processImportJob(jobId: number) {
+  if (running.has(jobId)) return;
+  running.add(jobId);
+  try {
+    for (;;) {
+      const job = await one('SELECT * FROM import_jobs WHERE id = $1', [jobId]);
+      if (!job || job.status === 'cancelled') return;
+      // claim a batch (SKIP LOCKED lets several API instances share the work)
+      const batch = await q(`UPDATE documents SET status = 'processing', processing_started_at = now() WHERE id IN (
+          SELECT id FROM documents WHERE import_job_id = $1 AND status = 'pending' ORDER BY id LIMIT 10 FOR UPDATE SKIP LOCKED) RETURNING id`, [jobId]);
+      if (!batch.length) {
+        const stillUploading = job.status === 'uploading' && !job.options?.uploadComplete;
+        const inFlight = await one(`SELECT 1 FROM documents WHERE import_job_id = $1 AND status = 'processing' LIMIT 1`, [jobId]);
+        if (!stillUploading && !inFlight) {
+          await update('import_jobs', jobId, { status: 'done', counts: await jobCounts(jobId), finished_at: new Date() });
+          // refresh planner statistics after a large load so searches stay fast straight away
+          await q('ANALYZE persons'); await q('ANALYZE person_skills'); await q('ANALYZE documents');
+        }
+        else await update('import_jobs', jobId, { counts: await jobCounts(jobId) });
+        return;
+      }
+      if (job.status !== 'uploading') await update('import_jobs', jobId, { status: 'running' });
+      const opts = optsFor(job);
+      for (const d of batch) await processDocument(d.id, opts);
+      await update('import_jobs', jobId, { counts: await jobCounts(jobId) });
+    }
+  } catch (e: any) {
+    console.error(`import ${jobId} failed`, e);
+    await update('import_jobs', jobId, { error: String(e?.message ?? e).slice(0, 500) });
+  } finally {
+    running.delete(jobId);
+  }
+}
+
+/** Worker tick: recover work after a restart and finish anything left pending. */
+export async function resumeImports() {
+  await q(`UPDATE documents SET status = 'pending' WHERE status = 'processing' AND processing_started_at < now() - interval '10 minutes'`);
+  const jobs = await q(`SELECT DISTINCT d.import_job_id AS id FROM documents d JOIN import_jobs j ON j.id = d.import_job_id
+    WHERE d.status = 'pending' AND j.status NOT IN ('cancelled','failed')`);
+  for (const j of jobs) void processImportJob(j.id);
+}

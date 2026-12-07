@@ -87,12 +87,8 @@ test('requirement: skills, experience, mode and location parsed from the JD', as
   ctx.req = r.body;
 });
 
-test('manual upload: consent required, single DOCX, ZIP batch, duplicates detected', async () => {
-  const noConsent = multipart({}, [{ name: 'a.txt', data: Buffer.from(fx('resume_ananya.txt')) }]);
-  const nc = await app.inject({ method: 'POST', url: '/uploads/resumes', headers: { ...H(), ...noConsent.headers }, payload: noConsent.payload });
-  assert.match(nc.json().error, /consent/i);
-
-  const single = multipart({ consent_confirmed: 'true', source: 'referral', requirement_id: String(ctx.req.id) },
+test('manual upload: consent recorded by default, single DOCX, ZIP batch, duplicates detected', async () => {
+  const single = multipart({ source: 'referral', requirement_id: String(ctx.req.id) },
     [{ name: 'Ananya_Rao_Resume.docx', data: await docxOf(fx('resume_ananya.txt')), type: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document' }]);
   const s = (await app.inject({ method: 'POST', url: '/uploads/resumes', headers: { ...H(), ...single.headers }, payload: single.payload })).json();
   assert.equal(s.results[0].docClass, 'resume');
@@ -102,12 +98,12 @@ test('manual upload: consent required, single DOCX, ZIP batch, duplicates detect
 
   const zip = new JSZip();
   for (const f of ['resume_rahul.txt', 'resume_priya.txt', 'resume_arjun.txt', 'resume_meera.txt']) zip.file(`batch/${f}`, fx(f));
-  const bulk = multipart({ consent_confirmed: 'true', source: 'job_board' }, [{ name: 'batch.zip', data: await zip.generateAsync({ type: 'nodebuffer' }) }]);
+  const bulk = multipart({ source: 'job_board', send_consent: 'true' }, [{ name: 'batch.zip', data: await zip.generateAsync({ type: 'nodebuffer' }) }]);
   const b = (await app.inject({ method: 'POST', url: '/uploads/resumes', headers: { ...H(), ...bulk.headers }, payload: bulk.payload })).json();
   assert.equal(b.counts.found, 4);
   assert.equal(b.counts.processed, 4, JSON.stringify(b.results));
 
-  const again = multipart({ consent_confirmed: 'true' }, [{ name: 'copy.txt', data: Buffer.from(fx('resume_rahul.txt')) }]);
+  const again = multipart({}, [{ name: 'copy.txt', data: Buffer.from(fx('resume_rahul.txt')) }]);
   const d = (await app.inject({ method: 'POST', url: '/uploads/resumes', headers: { ...H(), ...again.headers }, payload: again.payload })).json();
   assert.equal(d.results[0].status, 'duplicate');
 
@@ -115,9 +111,11 @@ test('manual upload: consent required, single DOCX, ZIP batch, duplicates detect
   const pipe = (await call('GET', `/requirements/${ctx.req.id}`)).body.pipeline;
   assert.equal(pipe[0].person_id, ctx.ananya);
   assert.ok(pipe[0].match_score >= 80, `score ${pipe[0].match_score}`);
-  // consent requests queued for new people
+  // default: consent recorded as held, no message; opted-in batch: consent requests queued
   const jobs = (await call('GET', '/jobs')).body;
-  assert.ok(jobs.some((j: any) => j.type === 'consent_request'));
+  assert.ok(!jobs.some((j: any) => j.type === 'consent_request' && j.payload.personId === ctx.ananya));
+  assert.equal((await call('GET', `/persons/${ctx.ananya}`)).body.person.consent_status, 'given');
+  assert.equal(jobs.filter((j: any) => j.type === 'consent_request').length, 4);
 });
 
 test('contractor DB: parsed fields, tags, review approval', async () => {

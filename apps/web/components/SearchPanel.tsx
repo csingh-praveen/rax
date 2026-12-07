@@ -7,9 +7,13 @@ import { Alert, Badge, Button, Card, ChipInput, Empty, Field, Snippet, label, us
 const MODES = [{ id: 'remote', label: 'Remote' }, { id: 'hybrid', label: 'Hybrid' }, { id: 'onsite', label: 'Work from office' }];
 const SECTION_LABEL: Record<string, string> = { headline: 'Headline', summary: 'Summary', 'current role': 'Current role', 'past roles': 'Past roles', skills: 'Skills list', certifications: 'Certifications', resume: 'Resume text' };
 
-export interface SearchCriteria { skills: string[]; skillMode: 'all' | 'any'; excludeSkills: string[]; countries: string[]; states: string[]; cities: string[]; workModes: string[]; expMin: string; expMax: string; statuses: string[] }
+export interface SearchCriteria { skills: string[]; skillMode: 'all' | 'any'; excludeSkills: string[]; countries: string[]; states: string[]; cities: string[]; workModes: string[]; expMin: string; expMax: string; statuses: string[];
+  text: string; practices: string[]; roleFamilies: string[]; seniorities: string[]; tags: string[]; availability: string[]; sort: string }
 
-export const emptyCriteria = (): SearchCriteria => ({ skills: [], skillMode: 'all', excludeSkills: [], countries: [], states: [], cities: [], workModes: [], expMin: '', expMax: '', statuses: [] });
+export const emptyCriteria = (): SearchCriteria => ({ skills: [], skillMode: 'all', excludeSkills: [], countries: [], states: [], cities: [], workModes: [], expMin: '', expMax: '', statuses: [],
+  text: '', practices: [], roleFamilies: [], seniorities: [], tags: [], availability: [], sort: 'relevance' });
+const FACET_LABEL: Record<string, string> = { practice: 'Practice', role_family: 'Role family', seniority: 'Seniority', city: 'City', work_mode: 'Work mode', availability: 'Availability', status: 'Status', folder: 'Folder' };
+const FACET_KEY: Record<string, keyof SearchCriteria> = { practice: 'practices', role_family: 'roleFamilies', seniority: 'seniorities', city: 'cities', work_mode: 'workModes', availability: 'availability', status: 'statuses', folder: 'tags' };
 
 export function criteriaFromRequirement(r: any): SearchCriteria {
   return { ...emptyCriteria(), skills: r.must_skills ?? [], cities: (r.locations ?? []).map((l: any) => l.city).filter(Boolean),
@@ -24,11 +28,20 @@ export function SearchPanel({ requirement, initial, onAdded }: { requirement?: a
   const set = (p: Partial<SearchCriteria>) => setC((s) => ({ ...s, ...p }));
   const toggle = (k: 'workModes' | 'statuses', v: string) => set({ [k]: c[k].includes(v) ? c[k].filter((x) => x !== v) : [...c[k], v] } as any);
 
-  const run = () => a.run(async () => setRes(await api('/search', { body: {
-    skills: c.skills, skillMode: c.skillMode, excludeSkills: c.excludeSkills, countries: c.countries, states: c.states, cities: c.cities,
-    workModes: c.workModes, statuses: c.statuses, expMin: c.expMin === '' ? undefined : Number(c.expMin), expMax: c.expMax === '' ? undefined : Number(c.expMax),
-    requirementId: requirement?.id, limit: 100,
-  } })));
+  const body = (crit: SearchCriteria, offset = 0) => ({
+    skills: crit.skills, skillMode: crit.skillMode, excludeSkills: crit.excludeSkills, countries: crit.countries, states: crit.states, cities: crit.cities,
+    workModes: crit.workModes, statuses: crit.statuses, expMin: crit.expMin === '' ? undefined : Number(crit.expMin), expMax: crit.expMax === '' ? undefined : Number(crit.expMax),
+    text: crit.text || undefined, practices: crit.practices, roleFamilies: crit.roleFamilies, seniorities: crit.seniorities, tags: crit.tags, availability: crit.availability,
+    sort: crit.sort, requirementId: requirement?.id, limit: 50, offset, facets: offset === 0,
+  });
+  const run = (crit: SearchCriteria = c) => a.run(async () => setRes(await api('/search', { body: body(crit) })));
+  const more = () => a.run(async () => { const r = await api('/search', { body: body(c, res.results.length) }); setRes({ ...res, results: [...res.results, ...r.results] }); });
+  // clicking a facet toggles it as a filter and searches again
+  const toggleFacet = (facet: string, value: string) => {
+    const key = FACET_KEY[facet]; const cur = c[key] as string[];
+    const next = { ...c, [key]: cur.includes(value) ? cur.filter((x) => x !== value) : [...cur, value] } as SearchCriteria;
+    setC(next); run(next);
+  };
   useEffect(() => { if (initial) run(); }, []); // eslint-disable-line
 
   const add = (personId: number) => a.run(async () => { await api('/submissions', { body: { requirement_id: requirement.id, person_id: personId } }); setAdded((s) => ({ ...s, [personId]: true })); onAdded?.(); });
@@ -37,6 +50,7 @@ export function SearchPanel({ requirement, initial, onAdded }: { requirement?: a
     <div className="search-layout">
       <Card title="Search criteria">
         <div className="stack">
+          <Field label="Keywords" hint="Name, email, or any word in the resume"><input value={c.text} onChange={(e) => set({ text: e.target.value })} onKeyDown={(e) => e.key === 'Enter' && run()} /></Field>
           <Field label="Technical skills"><ChipInput value={c.skills} onChange={(v) => set({ skills: v })} placeholder="e.g. Oracle Fusion SCM, OIC" /></Field>
           <div className="row"><span className="small">Match</span>
             <div className="seg"><button className={c.skillMode === 'all' ? 'on' : ''} onClick={() => set({ skillMode: 'all' })}>ALL skills</button><button className={c.skillMode === 'any' ? 'on' : ''} onClick={() => set({ skillMode: 'any' })}>ANY skill</button></div></div>
@@ -47,12 +61,25 @@ export function SearchPanel({ requirement, initial, onAdded }: { requirement?: a
           <Field label="Current work mode"><div className="checks">{MODES.map((m) => <label key={m.id}><input type="checkbox" checked={c.workModes.includes(m.id)} onChange={() => toggle('workModes', m.id)} />{m.label}</label>)}</div></Field>
           <Field label="Years of experience"><div className="row" style={{ flexWrap: 'nowrap' }}><input type="number" placeholder="min" value={c.expMin} onChange={(e) => set({ expMin: e.target.value })} /><span>to</span><input type="number" placeholder="max" value={c.expMax} onChange={(e) => set({ expMax: e.target.value })} /></div></Field>
           <Field label="Status"><div className="checks">{['candidate', 'bench', 'active', 'alumni'].map((s) => <label key={s}><input type="checkbox" checked={c.statuses.includes(s)} onChange={() => toggle('statuses', s)} />{label(s)}</label>)}</div></Field>
-          <div className="row"><Button kind="primary" onClick={run} busy={a.busy}>Search</Button><Button kind="ghost" onClick={() => { setC(emptyCriteria()); setRes(null); }}>Clear</Button></div>
+          <Field label="Sort by"><select value={c.sort} onChange={(e) => set({ sort: e.target.value })}><option value="relevance">Best match</option><option value="recent">Newest resume</option><option value="experience">Most experience</option><option value="name">Name</option></select></Field>
+          <div className="row"><Button kind="primary" onClick={() => run()} busy={a.busy}>Search</Button><Button kind="ghost" onClick={() => { setC(emptyCriteria()); setRes(null); }}>Clear</Button></div>
           <p className="small muted">Searches your contractor database: Drive imports, uploaded resumes, applications and past candidates.</p>
         </div>
       </Card>
       <Card title={res ? `${res.total} profile${res.total === 1 ? '' : 's'}` : 'Results'} pad={false}>
         <Alert>{a.error}</Alert>
+        {res?.facets && (
+          <div style={{ padding: '10px 16px', borderBottom: '1px solid var(--line-2)' }} className="stack">
+            {Object.entries(res.facets).filter(([k, v]: any) => FACET_KEY[k] && (v.length > 1 || ((c[FACET_KEY[k]] as string[]) ?? []).length > 0)).map(([k, vals]: any) => (
+              <div key={k} className="row" style={{ gap: 6 }}>
+                <span className="small muted" style={{ width: 90 }}>{FACET_LABEL[k] ?? k}</span>
+                {vals.map((f: any) => {
+                  const on = ((c[FACET_KEY[k]] as string[]) ?? []).map((x) => x.toLowerCase()).includes(String(f.value).toLowerCase());
+                  return <button key={f.value} className={`chip ${on ? '' : 'plain'}`} style={{ cursor: 'pointer', border: 0 }} onClick={() => toggleFacet(k, f.value)}>{String(f.value).replace(/^folder:/, '')} <b>{f.n}</b></button>;
+                })}
+              </div>))}
+          </div>
+        )}
         {!res ? <Empty>Set criteria and search</Empty> : !res.results.length ? <Empty>No profiles match. Try ANY instead of ALL, or widen the experience range.</Empty> : res.results.map((r: any) => (
           <div key={r.id} className="result">
             <div className="spread">
@@ -74,6 +101,8 @@ export function SearchPanel({ requirement, initial, onAdded }: { requirement?: a
               <div><span>Location</span>{r.location || '—'}</div>
               <div><span>Total experience</span>{r.total_exp_years != null ? `${r.total_exp_years} yrs` : '—'}</div>
               <div><span>Primary stack</span>{(r.primary_stack ?? []).slice(0, 3).join(', ') || '—'}</div>
+              <div><span>Practice · role</span>{r.practice ?? '—'}{r.role_family ? ` · ${r.role_family}` : ''}</div>
+              <div><span>Seniority</span>{r.seniority ?? '—'}</div>
             </div>
             {r.keyword_hits?.length > 0 && (
               <div className="hits">{r.keyword_hits.map((h: any) => (
@@ -85,6 +114,7 @@ export function SearchPanel({ requirement, initial, onAdded }: { requirement?: a
             )}
           </div>
         ))}
+        {res && res.results.length < res.total && <div style={{ padding: 16, textAlign: 'center' }}><Button onClick={more} busy={a.busy}>Load more ({res.total - res.results.length} more)</Button></div>}
       </Card>
     </div>
   );

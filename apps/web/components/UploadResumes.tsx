@@ -1,61 +1,144 @@
 'use client';
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import Link from 'next/link';
 import { api } from '@/lib/api';
 import { Alert, Badge, Button, Field, Modal, useAction, useApi } from '@/lib/ui';
 import { PersonReview } from './PersonReview';
+import { SUPPORTED, bulkUpload, fromDrop, fromInput, type BulkProgress, type PickedFile } from '@/lib/bulkUpload';
 
-const SOURCES = ['referral', 'job_board', 'email', 'walk_in', 'vendor_partner', 'linkedin_pdf', 'other'];
+const SOURCES = ['existing_contractor', 'referral', 'job_board', 'email', 'walk_in', 'vendor_partner', 'linkedin_pdf', 'other'];
+const DIRECT_LIMIT = 5; // up to this many loose files are parsed immediately; anything bigger runs as a background import
 
 export function UploadResumes({ requirementId, onClose, onDone }: { requirementId?: number; onClose: () => void; onDone?: () => void }) {
   const users = useApi<any[]>('/users');
   const reqs = useApi<any[]>(requirementId ? null : '/requirements');
-  const [files, setFiles] = useState<File[]>([]);
+  const [files, setFiles] = useState<PickedFile[]>([]);
   const [over, setOver] = useState(false);
-  const [source, setSource] = useState('referral');
+  const [source, setSource] = useState('existing_contractor');
   const [owner, setOwner] = useState('');
   const [req, setReq] = useState(requirementId ? String(requirementId) : '');
-  const [consent, setConsent] = useState(false);
+  const [sendConsent, setSendConsent] = useState(false);
   const [out, setOut] = useState<any>(null);
   const [review, setReview] = useState<number | null>(null);
-  const input = useRef<HTMLInputElement>(null);
+  const [bulk, setBulk] = useState<BulkProgress | null>(null);
+  const [job, setJob] = useState<any>(null);
+  const cancel = useRef({ cancelled: false });
+  const fileInput = useRef<HTMLInputElement>(null);
+  const folderInput = useRef<HTMLInputElement>(null);
   const a = useAction();
 
-  const addFiles = (list: FileList | null) => list && setFiles((f) => [...f, ...Array.from(list)]);
-  const upload = () => a.run(async () => {
+  const supported = files.filter((f) => SUPPORTED.test(f.file.name) || /\.zip$/i.test(f.file.name));
+  const skipped = files.length - supported.length;
+  const hasFolder = files.some((f) => f.path.includes('/'));
+  const hasZip = supported.some((f) => /\.zip$/i.test(f.file.name));
+  const isBulk = !hasZip && (hasFolder || supported.length > DIRECT_LIMIT);
+  const folderName = hasFolder ? files[0].path.split('/')[0] : `${supported.length} files`;
+  const add = (more: PickedFile[]) => setFiles((cur) => { const seen = new Set(cur.map((c) => c.path)); return [...cur, ...more.filter((m) => !seen.has(m.path))]; });
+
+  // poll the background import while it runs
+  useEffect(() => {
+    if (!bulk?.jobId) return;
+    let stop = false;
+    const tick = async () => {
+      if (stop) return;
+      try {
+        const j = await api(`/imports/${bulk.jobId}`);
+        if (stop) return;
+        setJob(j);
+        if (!['done', 'cancelled', 'failed'].includes(j.status)) setTimeout(tick, 2000); else onDone?.();
+      } catch { setTimeout(tick, 4000); }
+    };
+    tick();
+    return () => { stop = true; };
+  }, [bulk?.jobId]); // eslint-disable-line
+
+  const startDirect = () => a.run(async () => {
     const fd = new FormData();
-    fd.append('consent_confirmed', String(consent)); fd.append('source', source);
+    fd.append('send_consent', String(sendConsent)); fd.append('source', source);
     if (owner) fd.append('owner_id', owner);
     if (req) fd.append('requirement_id', req);
-    files.forEach((f) => fd.append('files', f, f.name));
+    supported.forEach((f) => fd.append('files', f.file, f.file.name));
     const r = await api('/uploads/resumes', { form: fd });
     setOut(r); onDone?.();
-    // a single resume opens the side-by-side review form straight away
     if (r.results.length === 1 && r.results[0].personId && r.results[0].status !== 'duplicate') setReview(r.results[0].personId);
+  });
+  const startBulk = () => a.run(async () => {
+    cancel.current = { cancelled: false };
+    await bulkUpload(supported, { source, ownerId: owner, requirementId: req, sendConsent, folderName }, setBulk, cancel.current);
   });
 
   if (review) return <PersonReview personId={review} onClose={() => { setReview(null); onClose(); }} />;
+
+  // ---- background import progress
+  if (bulk) {
+    const c = job?.counts ?? {};
+    const done = (c.processed ?? 0) + (c.review ?? 0) + (c.duplicate ?? 0) + (c.failed ?? 0);
+    const finished = job && ['done', 'cancelled', 'failed'].includes(job.status);
+    const uploading = bulk.sent < bulk.total && !finished;
+    return (
+      <Modal title={`Importing ${folderName}`} onClose={onClose} wide>
+        <Alert>{a.error}</Alert>
+        <div className="stack">
+          <div>
+            <div className="spread small"><span>Uploading files</span><b>{bulk.sent} / {bulk.total}</b></div>
+            <div className="bar"><div style={{ width: `${(bulk.sent / Math.max(1, bulk.total)) * 100}%` }} /></div>
+          </div>
+          <div>
+            <div className="spread small"><span>Reading, de-duplicating and categorising</span><b>{done} / {c.found ?? 0}</b></div>
+            <div className="bar"><div style={{ width: `${(done / Math.max(1, c.found ?? 1)) * 100}%`, background: 'var(--good)' }} /></div>
+          </div>
+          <div className="row">
+            <Badge tone="green">{`new people: ${c.created ?? 0}`}</Badge><Badge tone="blue">{`merged into existing: ${c.merged ?? 0}`}</Badge>
+            <Badge tone="gray">{`duplicates skipped: ${c.duplicate ?? 0}`}</Badge><Badge tone="amber">{`to review: ${c.review ?? 0}`}</Badge>
+            <Badge tone={c.failed ? 'red' : 'gray'}>{`failed: ${c.failed ?? 0}`}</Badge>
+            {bulk.failedChunks > 0 && <Badge tone="red">{`${bulk.failedChunks} upload batch(es) failed: re-import the folder to pick them up`}</Badge>}
+          </div>
+          {uploading && <p className="small muted">Keep this tab open until every file is uploaded. Reading continues on the server after that, even if you close this window.</p>}
+          {finished && <Alert tone="good">Import {job.status}. {c.review ? <>{c.review} file(s) need a quick check in <Link href="/imports">Imports &amp; review</Link>.</> : 'Nothing needs review.'}</Alert>}
+          <div className="modal-foot">
+            {uploading && <Button kind="danger" onClick={() => { cancel.current.cancelled = true; }}>Stop upload</Button>}
+            <Link className="btn" href="/imports">Open Imports &amp; review</Link>
+            <Button kind="primary" onClick={onClose} disabled={uploading}>{finished ? 'Done' : 'Continue in background'}</Button>
+          </div>
+        </div>
+      </Modal>
+    );
+  }
 
   return (
     <Modal title="Upload contractor resumes" onClose={onClose} wide>
       <Alert>{a.error}</Alert>
       {!out ? (
         <div className="stack">
-          <div className={`dropzone${over ? ' over' : ''}`} onClick={() => input.current?.click()}
+          <div className={`dropzone${over ? ' over' : ''}`}
             onDragOver={(e) => { e.preventDefault(); setOver(true); }} onDragLeave={() => setOver(false)}
-            onDrop={(e) => { e.preventDefault(); setOver(false); addFiles(e.dataTransfer.files); }}>
-            <b>Drop resumes here or click to choose</b>
-            <div className="small muted">PDF, DOCX, DOC, TXT, images, or a ZIP of many. LinkedIn &quot;Save to PDF&quot; exports work too.</div>
-            <input ref={input} type="file" multiple hidden accept=".pdf,.doc,.docx,.txt,.rtf,.png,.jpg,.jpeg,.zip" onChange={(e) => addFiles(e.target.files)} />
+            onDrop={async (e) => { e.preventDefault(); setOver(false); add(await fromDrop(e.dataTransfer)); }}>
+            <b>Drop resumes or whole folders here</b>
+            <div className="small muted" style={{ margin: '4px 0 12px' }}>PDF (including scans), DOCX, DOC, RTF, TXT and images. Sub-folders are included, and folder names become searchable tags.</div>
+            <div className="row" style={{ justifyContent: 'center' }}>
+              <Button onClick={() => folderInput.current?.click()}>Choose folder…</Button>
+              <Button kind="ghost" onClick={() => fileInput.current?.click()}>Choose files…</Button>
+            </div>
+            <input ref={fileInput} type="file" multiple hidden accept=".pdf,.doc,.docx,.txt,.rtf,.png,.jpg,.jpeg,.tif,.tiff,.zip" onChange={(e) => { add(fromInput(e.target.files)); e.target.value = ''; }} />
+            <input ref={folderInput} type="file" hidden {...({ webkitdirectory: '', directory: '' } as any)} onChange={(e) => { add(fromInput(e.target.files)); e.target.value = ''; }} />
           </div>
-          {files.length > 0 && <div className="chips">{files.map((f, i) => <span key={i} className="chip plain">{f.name}<button onClick={() => setFiles(files.filter((_, j) => j !== i))}>×</button></span>)}</div>}
+          {files.length > 0 && (
+            <div className="spread small">
+              <span><b>{supported.length}</b> file{supported.length === 1 ? '' : 's'} ready{hasFolder && <> from <b>{folderName}</b></>}{skipped > 0 && <span className="muted"> · {skipped} unsupported file(s) will be skipped</span>}</span>
+              <Button small kind="ghost" onClick={() => setFiles([])}>Clear</Button>
+            </div>
+          )}
+          {files.length > 0 && files.length <= 12 && <div className="chips">{supported.map((f) => <span key={f.path} className="chip plain">{f.path}<button onClick={() => setFiles(files.filter((x) => x.path !== f.path))}>×</button></span>)}</div>}
+          {isBulk && <Alert tone="info">This runs as a background import: files upload in batches while RAX reads, de-duplicates and categorises them. Duplicate files, the same resume saved in different formats, and several versions of one person are merged automatically, and the newest resume wins.</Alert>}
           <div className="form three">
-            <Field label="Source"><select value={source} onChange={(e) => setSource(e.target.value)}>{SOURCES.map((s) => <option key={s} value={s}>{s.replace('_', ' ')}</option>)}</select></Field>
+            <Field label="Source"><select value={source} onChange={(e) => setSource(e.target.value)}>{SOURCES.map((s) => <option key={s} value={s}>{s.replace(/_/g, ' ')}</option>)}</select></Field>
             <Field label="Owning recruiter"><select value={owner} onChange={(e) => setOwner(e.target.value)}><option value="">Me</option>{(users.data ?? []).map((u) => <option key={u.id} value={u.id}>{u.name}</option>)}</select></Field>
             {!requirementId && <Field label="Add to requirement (optional)"><select value={req} onChange={(e) => setReq(e.target.value)}><option value="">—</option>{(reqs.data ?? []).map((r) => <option key={r.id} value={r.id}>{r.client}: {r.title}</option>)}</select></Field>}
           </div>
-          <label className="row small"><input type="checkbox" checked={consent} onChange={(e) => setConsent(e.target.checked)} /> The candidate(s) shared these resumes with us. RAX sends each new person a consent and confirmation message.</label>
-          <div className="modal-foot"><Button onClick={onClose}>Cancel</Button><Button kind="primary" busy={a.busy} disabled={!files.length || !consent} onClick={upload}>Upload {files.length || ''} file{files.length === 1 ? '' : 's'}</Button></div>
+          <label className="check-line"><input type="checkbox" checked={sendConsent} onChange={(e) => setSendConsent(e.target.checked)} /> Send new people a consent and confirmation message (only for people you have not worked with or contacted before)</label>
+          <div className="modal-foot"><Button onClick={onClose}>Cancel</Button>
+            <Button kind="primary" busy={a.busy} disabled={!supported.length} onClick={isBulk ? startBulk : startDirect}>
+              {isBulk ? `Import ${supported.length} files` : `Upload ${supported.length || ''} file${supported.length === 1 ? '' : 's'}`}</Button></div>
         </div>
       ) : (
         <div className="stack">

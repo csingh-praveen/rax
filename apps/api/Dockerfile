@@ -9,6 +9,9 @@ COPY apps/api apps/api
 RUN npm run build -w apps/api
 
 FROM node:22-slim
+# OCR for scanned resumes: tesseract (English) + pdftoppm
+RUN apt-get update && apt-get install -y --no-install-recommends tesseract-ocr tesseract-ocr-eng poppler-utils \
+    && rm -rf /var/lib/apt/lists/*
 WORKDIR /app
 ENV NODE_ENV=production
 COPY package.json package-lock.json ./

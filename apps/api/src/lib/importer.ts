@@ -74,7 +74,7 @@ export async function runImportJob(jobId: number) {
   if (!job) throw new Error('import job not found');
   await update('import_jobs', jobId, { status: 'running', error: null });
   const counts = emptyCounts();
-  const opts = { importJobId: jobId, ownerId: job.created_by ?? undefined, sendConsent: job.options?.sendConsent !== false, sourceLabel: job.options?.sourceLabel };
+  const opts = { importJobId: jobId, ownerId: job.created_by ?? undefined, sendConsent: job.options?.sendConsent === true, sourceLabel: job.options?.sourceLabel };
   const flush = () => update('import_jobs', jobId, { counts });
   try {
     if (job.kind === 'drive') {
