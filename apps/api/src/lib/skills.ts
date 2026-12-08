@@ -276,3 +276,6 @@ export function roleFamilyOf(...titles: (string | null | undefined)[]): string |
   if (!t) return undefined;
   return ROLE_FAMILIES.find(([, re]) => re.test(t))?.[0];
 }
+
+/** Aliases per canonical skill (for building search strings). */
+export const SKILL_ALIASES: Record<string, string[]> = Object.fromEntries(T.map(([n, a]) => [n, a]));

@@ -5,6 +5,7 @@ import { api } from '@/lib/api';
 import { Alert, Badge, Button, Card, Loading, Page, Tabs, inr, rate, years, useApi } from '@/lib/ui';
 import { RequirementForm } from '@/components/RequirementForm';
 import { SubmissionModal, STAGES } from '@/components/SubmissionModal';
+import { SearchStrings } from '@/components/SearchStrings';
 import { SearchPanel, criteriaFromRequirement } from '@/components/SearchPanel';
 import { UploadResumes } from '@/components/UploadResumes';
 
@@ -46,7 +47,7 @@ export default function RequirementDetail({ params }: { params: Promise<{ id: st
         </div>
       )}
       {tab === 'search' && <SearchPanel requirement={r} initial={criteriaFromRequirement(r)} onAdded={reload} />}
-      {tab === 'jd' && (
+      {tab === 'jd' && (<>
         <div className="grid g2">
           <Card title="Job description"><pre style={{ whiteSpace: 'pre-wrap', fontFamily: 'inherit', margin: 0 }}>{r.jd_text || '—'}</pre></Card>
           <Card title="Parsed criteria">
@@ -60,7 +61,8 @@ export default function RequirementDetail({ params }: { params: Promise<{ id: st
             </dl>
           </Card>
         </div>
-      )}
+        <div style={{ marginTop: 12 }}><SearchStrings requirementId={r.id} /></div>
+      </>)}
       {edit && <RequirementForm initial={r} onClose={() => setEdit(false)} onSaved={() => { setEdit(false); reload(); }} />}
       {upload && <UploadResumes requirementId={r.id} onClose={() => { setUpload(false); reload(); }} onDone={reload} />}
       {sub && <SubmissionModal sub={sub} requirement={r} onClose={() => setSubId(null)} onChanged={reload} />}

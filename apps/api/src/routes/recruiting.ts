@@ -56,6 +56,21 @@ export default async function recruitingRoutes(app: FastifyInstance) {
     return { requirement: r, pipeline };
   });
 
+  // LinkedIn / Google search strings for sourcing by hand. POST with edited inputs (or ai: true) to rebuild them.
+  const searchStrings = async (req: any, reply: any) => {
+    const id = Number(req.params.id);
+    const r = await one('SELECT * FROM requirements WHERE id = $1', [id]);
+    if (!r) return reply.code(404).send({ error: 'Requirement not found' });
+    const { defaultInputs, buildStrings, aiInputs } = await import('../lib/searchStrings.js');
+    const { llmEnabled } = await import('../lib/llm.js');
+    const b = (req.body ?? {}) as any;
+    let inputs = { ...defaultInputs(r), ...(b.inputs ?? {}) };
+    if (b.ai) { try { inputs = await aiInputs(r, inputs); } catch (e: any) { return reply.code(400).send({ error: e.message }); } }
+    return { inputs, strings: buildStrings(inputs), ai_enabled: llmEnabled() };
+  };
+  app.get('/requirements/:id/search-strings', searchStrings);
+  app.post('/requirements/:id/search-strings', searchStrings);
+
   app.post('/requirements', { preHandler: roles('recruiter', 'account_manager') }, async (req) => {
     const b = req.body as any;
     const parsed = b.jd_text ? parseJD(b.jd_text) : null;

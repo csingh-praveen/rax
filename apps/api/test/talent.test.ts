@@ -365,3 +365,22 @@ test('LinkedIn links hidden in existing resume files are found for free; lookups
     assert.equal(r.result.total, 0);
   } finally { globalThis.fetch = realFetch; config.llm.anthropicKey = ''; }
 });
+
+test('requirement: LinkedIn / Recruiter / Google X-ray search strings from the JD, editable and AI-improvable', async () => {
+  const c = (await call('POST', '/clients', { name: 'Strings Co' })).body;
+  const r = (await call('POST', '/requirements', { client_id: c.id, title: 'Senior Azure Data Engineer - Contract', jd_text: 'Azure Data Engineer, 6-10 years. Must: Azure Data Factory, Databricks, PySpark, SQL. Location: Bengaluru. Nice to have: Azure Synapse.' })).body;
+  const s = (await call('GET', `/requirements/${r.id}/search-strings`)).body;
+  assert.deepEqual(s.inputs.titles.slice(0, 2), ['Azure Data Engineer', 'Data Engineer']);
+  const best = s.strings.find((x: any) => x.id === 'precise');
+  assert.match(best.text, /^\("Azure Data Engineer" OR "Data Engineer"\) AND \("Azure Data Factory" OR ADF\) AND \(Databricks/);
+  assert.match(best.text, /NOT \(recruiter OR "talent acquisition"/);
+  assert.match(best.url, /^https:\/\/www\.linkedin\.com\/search\/results\/people\/\?keywords=/);
+  const g = s.strings.find((x: any) => x.where === 'google');
+  assert.match(g.text, /^site:linkedin\.com\/in /);
+  assert.doesNotMatch(g.text, / AND /);
+  assert.ok(s.strings.some((x: any) => x.where === 'recruiter' && x.field === 'Job titles'));
+  // edited inputs
+  const e = (await call('POST', `/requirements/${r.id}/search-strings`, { inputs: { titles: ['Big Data Engineer'], skills: [['Databricks']], exclude: [] } })).body;
+  assert.equal(e.strings.find((x: any) => x.id === 'precise').text, '"Big Data Engineer" AND Databricks');
+  assert.equal((await call('POST', `/requirements/${r.id}/search-strings`, { ai: true })).status, 400, 'AI needs the key');
+});
