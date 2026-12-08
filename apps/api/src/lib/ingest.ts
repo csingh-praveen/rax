@@ -118,6 +118,8 @@ export async function processDocument(docId: number, opts: IngestOptions, bufIn?
 
     // 4. Parse resume
     const parsed = await parseResume(ex.text, opts.today);
+    // the candidate's name from every source (resume, file name, email), so headings and file names never become names
+    { const { bestName } = await import('./names.js'); parsed.full_name = bestName({ text: ex.text, filename, email: parsed.email, parsed: parsed.full_name })?.name; }
     // the link is often only behind a clickable "LinkedIn" word in the file
     if (!parsed.linkedin_url) parsed.linkedin_url = (await findLinkedInInFile(buf, doc.mime ?? mimeFromName(filename), filename)) ?? undefined;
     const threshold = opts.autoApproveAt ?? 0.8;
@@ -164,9 +166,9 @@ export async function processDocument(docId: number, opts: IngestOptions, bufIn?
       }
       const p = await insert('persons', {
         ...fields,
-        full_name: parsed.full_name ?? filename.replace(/^.*\//, '').replace(/\.[^.]+$/, '').replace(/[_\-]+/g, ' '),
+        full_name: parsed.full_name ?? 'Name not found',
         status: 'candidate', owner_id: opts.ownerId, source: opts.sourceLabel ?? opts.source, resume_date: docDate,
-        needs_review: (!confident && fi.variant !== 'repurposed') || !!possibleDuplicateOf, profile_basis: fi.variant ?? null,
+        needs_review: (!confident && fi.variant !== 'repurposed') || !!possibleDuplicateOf || !parsed.full_name, profile_basis: fi.variant ?? null,
       });
       personId = p.id; created = true;
       await replaceSkillsAndEmployment(personId, parsed);

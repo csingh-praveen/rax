@@ -62,6 +62,14 @@ defineTask('linkedin_find', async (args, progress) => {
   return linkedinPass({ ids, retryNotFound: !!args?.retryNotFound || !!args?.ids, limit: args?.limit ? Number(args.limit) : undefined, onProgress: progress });
 });
 defineTask('linkedin_scan_files', async (args, progress) => scanFilesForLinkedIn(args?.ids, progress));
+// candidate names: replace headings / file names / sentences with the real name, then re-check junk and duplicates
+defineTask('names_fix', async (_args, progress) => {
+  const { fixNames } = await import('../lib/names.js');
+  const r = await fixNames(progress);
+  await checkQuality(undefined, false);
+  await startTask('dedupe_scan', { ai: false });
+  return r;
+});
 // once, for archives imported before role folders were understood
 defineTask('folders_relink', async () => {
   const b = await backfillFolderInfo();
@@ -72,7 +80,7 @@ defineTask('folders_relink', async () => {
 });
 defineTask('quality_ai', async (args) => aiQuality({ all: !!args?.all, limit: Number(args?.limit ?? 2000) }));
 defineTask('quality_archive_junk', async (args) => archiveAllJunk(args?.userId));
-const TASKS = ['folders_relink', 'linkedin_find', 'linkedin_scan_files', 'quality_scan', 'quality_ai', 'quality_archive_junk', 'dedupe_scan', 'dedupe_ai', 'dedupe_merge_safe', 'roles_reclassify', 'roles_ai', 'profiles_refresh', 'profiles_ai'];
+const TASKS = ['names_fix', 'folders_relink', 'linkedin_find', 'linkedin_scan_files', 'quality_scan', 'quality_ai', 'quality_archive_junk', 'dedupe_scan', 'dedupe_ai', 'dedupe_merge_safe', 'roles_reclassify', 'roles_ai', 'profiles_refresh', 'profiles_ai'];
 
 export default async function talentRoutes(app: FastifyInstance) {
   app.get('/tasks/:name', async (req) => taskStatus((req.params as any).name));

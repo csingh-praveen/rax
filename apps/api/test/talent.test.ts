@@ -384,3 +384,33 @@ test('requirement: LinkedIn / Recruiter / Google X-ray search strings from the J
   assert.equal(e.strings.find((x: any) => x.id === 'precise').text, '"Big Data Engineer" AND Databricks');
   assert.equal((await call('POST', `/requirements/${r.id}/search-strings`, { ai: true })).status, 400, 'AI needs the key');
 });
+
+test('names: headings, sentences and archive file names never become candidate names; existing ones are repaired', async () => {
+  const { bestName, nameFromFilename, isPlausibleName } = await import('../src/lib/names.js');
+  const files: Record<string, string> = {
+    '00 JAVA J2EE SolutionsArchitect Kiran Pailkar Mumbai 16yrs.docx': 'Kiran Pailkar', 'Resume2022 Ash V.pdf': 'Ash V',
+    '025 Sr Java Developer Dhamodharan J.docx': 'Dhamodharan J', '019 Java Developer Bhumi Gangani.pdf': 'Bhumi Gangani',
+    '014 Java Developer Rahul Jain.doc': 'Rahul Jain', 'Naukri_RahulSharma[5y_0m].pdf': 'Rahul Sharma', 'Kiran_Pailkar_CV_updated.docx': 'Kiran Pailkar',
+  };
+  for (const [f, n] of Object.entries(files)) assert.equal(nameFromFilename(f), n, f);
+  for (const junk of ['Career Objective', 'Objectives', 'Years Of Experience', 'Professional Synopsis', 'To The It Industry', 'Model And Agile Methodology.', 'Development.', 'Java Developer', 'Sap Fico Consultant'])
+    assert.equal(isPlausibleName(junk), false, junk);
+  for (const ok of ['Kiran Pailkar', 'Dhamodharan J', 'R. K. Sharma', 'Mohammed Irfan Khan']) assert.equal(isPlausibleName(ok), true, ok);
+  assert.equal(bestName({ text: 'CAREER OBJECTIVE\nTo work in a challenging environment.\nKIRAN PAILKAR\nkiran.pailkar@gmail.com | 9820012345' })!.name, 'Kiran Pailkar');
+  assert.equal(bestName({ text: 'PROFESSIONAL SYNOPSIS\n12 years of experience in Java', filename: '025 Sr Java Developer Dhamodharan J.docx' })!.name, 'Dhamodharan J');
+  assert.equal(bestName({ text: 'Objectives\nSeeking a role', email: 'bhumi.gangani@gmail.com' })!.name, 'Bhumi Gangani');
+
+  // already-imported people with bad names get repaired from their resume text, file name or email
+  const bad = [
+    { full_name: 'Career Objective', email: 'kiran.pailkar@gmail.com', resume_text: 'Career Objective\nKiran Pailkar\nkiran.pailkar@gmail.com' },
+    { full_name: '025 Sr Java Developer Dhamodharan J', resume_text: 'Professional Synopsis\n12 years of Java' },
+    { full_name: 'Years Of Experience', resume_text: 'Years Of Experience: 8\nSkills: Java' },
+  ];
+  const ids: number[] = [];
+  for (const b of bad) ids.push((await db.insert('persons', { ...b, status: 'candidate' })).id);
+  await db.insert('documents', { person_id: ids[2], filename: '019 Java Developer Bhumi Gangani.pdf', storage_path: '', sha256: 'bg', source: 'upload', status: 'processed', doc_class: 'resume' });
+  const r = (await call('POST', '/tasks/names_fix?wait=1', {})).body.result;
+  assert.ok(r.renamed >= 3, JSON.stringify(r));
+  const names = (await db.q('SELECT full_name FROM persons WHERE id = ANY($1) ORDER BY id', [ids])).map((x) => x.full_name);
+  assert.deepEqual(names, ['Kiran Pailkar', 'Dhamodharan J', 'Bhumi Gangani']);
+});

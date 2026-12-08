@@ -107,17 +107,9 @@ export function unionMonths(ranges: { start?: string; end?: string | null }[], t
   return total;
 }
 
-const CITIES: Record<string, [string, string]> = {
-  bengaluru: ['Karnataka', 'India'], bangalore: ['Karnataka', 'India'], mysuru: ['Karnataka', 'India'], mangaluru: ['Karnataka', 'India'],
-  hyderabad: ['Telangana', 'India'], secunderabad: ['Telangana', 'India'], chennai: ['Tamil Nadu', 'India'], coimbatore: ['Tamil Nadu', 'India'],
-  mumbai: ['Maharashtra', 'India'], pune: ['Maharashtra', 'India'], nagpur: ['Maharashtra', 'India'], 'navi mumbai': ['Maharashtra', 'India'], thane: ['Maharashtra', 'India'],
-  delhi: ['Delhi', 'India'], 'new delhi': ['Delhi', 'India'], gurugram: ['Haryana', 'India'], gurgaon: ['Haryana', 'India'], noida: ['Uttar Pradesh', 'India'],
-  kolkata: ['West Bengal', 'India'], ahmedabad: ['Gujarat', 'India'], vadodara: ['Gujarat', 'India'], jaipur: ['Rajasthan', 'India'],
-  kochi: ['Kerala', 'India'], trivandrum: ['Kerala', 'India'], thiruvananthapuram: ['Kerala', 'India'], bhubaneswar: ['Odisha', 'India'],
-  indore: ['Madhya Pradesh', 'India'], chandigarh: ['Chandigarh', 'India'], lucknow: ['Uttar Pradesh', 'India'], visakhapatnam: ['Andhra Pradesh', 'India'],
-  london: ['England', 'United Kingdom'], dubai: ['Dubai', 'United Arab Emirates'], singapore: ['Singapore', 'Singapore'],
-  'new york': ['New York', 'United States'], dallas: ['Texas', 'United States'], toronto: ['Ontario', 'Canada'], sydney: ['New South Wales', 'Australia'],
-};
+import { CITIES } from './cities.js';
+import { bestName, isPlausibleName, tidyName } from './names.js';
+export { CITIES };
 const CITY_DISPLAY: Record<string, string> = { bangalore: 'Bengaluru', gurgaon: 'Gurugram', trivandrum: 'Thiruvananthapuram' };
 
 function titleCase(s: string) { return s.replace(/\b\w/g, (c) => c.toUpperCase()); }
@@ -167,11 +159,8 @@ export function parseResumeHeuristic(raw: string, today = new Date()): ParsedRes
   const liText = text.replace(/(linkedin\.com\/in\/[\w\-%]*-)\s*\n\s*([\w\-%]+)/gi, '$1$2');
   out.linkedin_url = liText.match(/(?:https?:\/\/)?(?:[a-z]{2,3}\.)?linkedin\.com\/in\/[\w\-%]+/i)?.[0];
 
-  // Name: explicit label, else first short alphabetic line near the top
-  const labelled = text.match(/^\s*name\s*[:\-]\s*([A-Za-z .']{3,40})$/im)?.[1];
-  const candidate = labelled ?? nonEmpty.slice(0, 6).find((l) =>
-    /^[A-Za-z][A-Za-z .']{2,40}$/.test(l) && l.split(/\s+/).length <= 4 && !/(resume|curriculum|vitae|profile|summary|contact)/i.test(l) && !ROLE_WORDS.test(l));
-  if (candidate) out.full_name = titleCase(candidate.toLowerCase()).replace(/\s+/g, ' ').trim();
+  // Name: scored across "Name:" labels, the top lines and the line above the contact details (never a heading or a sentence)
+  out.full_name = bestName({ text, email: out.email })?.name;
 
   // Location
   const top = nonEmpty.slice(0, 15).join(' \n ').toLowerCase();
@@ -338,7 +327,7 @@ export async function parseResume(text: string, today = new Date()): Promise<Par
     const merged: ParsedResume = {
       ...base,
       method: 'llm',
-      full_name: j.full_name ?? base.full_name, email: j.email?.toLowerCase() ?? base.email,
+      full_name: j.full_name && isPlausibleName(tidyName(j.full_name)) ? tidyName(j.full_name) : base.full_name, email: j.email?.toLowerCase() ?? base.email,
       phone: j.phone ? normalisePhone(j.phone) : base.phone, linkedin_url: j.linkedin_url ?? base.linkedin_url,
       city: j.city ?? base.city, state: j.state ?? base.state, country: j.country ?? base.country,
       headline: j.headline ?? base.headline, summary: j.summary ?? base.summary,

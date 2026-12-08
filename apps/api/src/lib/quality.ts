@@ -6,6 +6,7 @@
  */
 import { q, one } from '../db/index.js';
 import { llmEnabled, llmJson } from './llm.js';
+import { isPlausibleName, tidyName } from './names.js';
 
 const BAD_NAME = /\b(resume|résumé|curriculum|vitae|\bcv\b|biodata|bio-data|profile|template|sample|format|untitled|document|unknown|candidate|applicant|job|description|jd|requirement|vacancy|opening|position|invoice|offer|letter|agreement|contract|policy|company|pvt|ltd|limited|llp|inc|technologies|solutions|services|consulting|page|copy|final|draft|updated|new|scan|img|image|doc|docx|pdf)\b/i;
 const JD_TEXT = /(we are (looking|hiring|seeking)|job description|roles? (and|&) responsibilities|key responsibilities|requirements?:|qualifications?:|what you('| wi)ll do|who you are|about the (role|company|job)|apply (now|at|by)|interested candidates|equal opportunity employer|ctc offered|no\. of positions|notice period:? immediate joiners|job location|job type|we offer)/gi;
@@ -25,7 +26,8 @@ export function ruleCheck(p: any, extra: { jobs: number; skills: number; docClas
 
   if (!name || name.length < 3) { s += 35; reasons.push('no name'); }
   else {
-    if (BAD_NAME.test(name)) { s += 40; reasons.push(`name looks like a document title ("${name.slice(0, 40)}")`); }
+    if (BAD_NAME.test(name) || name === 'Name not found') { s += 40; reasons.push(`name looks like a document title ("${name.slice(0, 40)}")`); }
+    else if (tokens.length > 1 && !isPlausibleName(tidyName(name))) { s += 30; reasons.push(`"${name.slice(0, 40)}" is not a person's name (a heading or sentence)`); }
     if (/\d/.test(name)) { s += 25; reasons.push('digits in the name'); }
     if (tokens.length === 1) { s += 12; reasons.push('single-word name'); }
     if (tokens.length > 5 || name.length > 45) { s += 25; reasons.push('name is a sentence'); }
@@ -104,7 +106,8 @@ export async function aiQuality(opts: { all?: boolean; limit?: number; ids?: num
 resume, CV or LinkedIn profile export, even if short or badly formatted); others are junk that the importer mistook for a person:
 job descriptions, requirement notes, resume templates or samples, cover letters with no work history, company profiles or decks, invoices,
 offer letters, policies, timesheets, or unreadable scans. Judge each record from its name, file name and text.
-Return {"results":[{"id":number,"verdict":"real"|"junk","type":"resume"|"job_description"|"template"|"cover_letter"|"company_document"|"unreadable"|"other","confidence":0..1,"reason":"one short sentence"}]}
+The "name" we stored may be wrong (a heading like "Career Objective" or a file name): if it is a real resume, give the person's actual name as written in the text.
+Return {"results":[{"id":number,"verdict":"real"|"junk","name":string|null,"type":"resume"|"job_description"|"template"|"cover_letter"|"company_document"|"unreadable"|"other","confidence":0..1,"reason":"one short sentence"}]}
 
 ${JSON.stringify(batch.map((p) => ({ id: p.id, name: p.full_name, files: p.files, has_email: p.has_email, has_phone: p.has_phone, has_linkedin: p.has_linkedin,
       title: p.current_designation, company: p.current_org, years: p.total_exp_months ? Math.round(p.total_exp_months / 12) : null, jobs_found: p.jobs, text: p.text })))}`, 1600);
@@ -114,6 +117,15 @@ ${JSON.stringify(batch.map((p) => ({ id: p.id, name: p.full_name, files: p.files
       const verdict = r.verdict === 'junk' ? (conf >= 0.7 ? 'junk' : 'suspect') : conf >= 0.6 ? 'real' : 'suspect';
       await q(`UPDATE persons SET quality = $2, quality_score = $3, quality_reasons = $4, quality_type = $5, quality_source = 'ai', quality_checked_at = now() WHERE id = $1`,
         [r.id, verdict, Math.round(r.verdict === 'junk' ? conf * 100 : (1 - conf) * 100), JSON.stringify([`AI: ${String(r.reason ?? '').slice(0, 200)}`]), r.verdict === 'junk' ? String(r.type ?? 'other') : 'resume']);
+      // AI read the real name off the resume: fix headings / file names that became names
+      if (r.verdict === 'real' && r.name && isPlausibleName(tidyName(String(r.name)))) {
+        const cur = batch.find((p) => p.id === r.id)!;
+        const name = tidyName(String(r.name));
+        if (name !== cur.full_name && !isPlausibleName(tidyName(cur.full_name ?? '')) && String(cur.text ?? '').toLowerCase().includes(name.toLowerCase().split(' ')[0])) {
+          await q('UPDATE persons SET full_name = $2, updated_at = now() WHERE id = $1', [r.id, name]);
+          await q(`INSERT INTO audit_log (entity, entity_id, action, diff) VALUES ('person', $1, 'rename', $2)`, [r.id, JSON.stringify({ from: cur.full_name, to: name, source: 'ai' })]).catch(() => undefined);
+        }
+      }
       checked++; if (verdict === 'junk') junk++;
     }
   }
