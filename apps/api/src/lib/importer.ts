@@ -136,3 +136,10 @@ export async function syncDriveJob(jobId: number) {
     token = res.data.nextPageToken;
   }
 }
+
+/** Drive / server-folder imports run one after another, so several folders started together don't compete. */
+let queue: Promise<unknown> = Promise.resolve();
+export function queueImport(id: number) {
+  queue = queue.then(() => runImportJob(id)).catch((e) => console.error(`import ${id}`, e));
+  return queue;
+}

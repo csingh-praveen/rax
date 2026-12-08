@@ -5,7 +5,7 @@ import { parseJD } from '../lib/parser.js';
 import { searchPersons } from '../lib/search.js';
 import { ingestFile, stageFile, refreshTags, addToRequirement } from '../lib/ingest.js';
 import { processImportJob, jobCounts } from '../lib/bulk.js';
-import { runImportJob, syncDriveJob } from '../lib/importer.js';
+import { runImportJob, queueImport, syncDriveJob } from '../lib/importer.js';
 import { buildTailoredResume, TEMPLATES as RESUME_TEMPLATES } from '../lib/resumegen.js';
 import { readFile } from '../lib/storage.js';
 import { scoreMatch } from '../lib/match.js';
@@ -323,10 +323,10 @@ export default async function recruitingRoutes(app: FastifyInstance) {
     if (!['drive', 'local'].includes(b.kind)) return { error: 'kind must be drive or local' };
     const job = await insert('import_jobs', { kind: b.kind, folder_ref: b.folder_ref, created_by: req.user!.id, options: { sendConsent: b.send_consent === true, sourceLabel: b.source ?? (b.kind === 'drive' ? 'google_drive' : 'folder_import') } });
     // run in the background; progress is visible via GET /imports
-    setImmediate(() => runImportJob(job.id).catch((e) => console.error(e)));
+    void queueImport(job.id);
     return job;
   });
-  app.post('/imports/:id/rerun', { preHandler: canRecruit }, async (req) => { const id = Number((req.params as any).id); setImmediate(() => runImportJob(id).catch(console.error)); return { ok: true }; });
+  app.post('/imports/:id/rerun', { preHandler: canRecruit }, async (req) => { const id = Number((req.params as any).id); void queueImport(id); return { ok: true }; });
   app.post('/imports/:id/sync', { preHandler: canRecruit }, async (req) => { await syncDriveJob(Number((req.params as any).id)); return one('SELECT * FROM import_jobs WHERE id = $1', [Number((req.params as any).id)]); });
 
   // ---------------- Submissions (pipeline / shortlist)

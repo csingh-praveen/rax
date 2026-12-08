@@ -36,8 +36,28 @@ export function UploadResumes({ requirementId, onClose, onDone }: { requirementI
   const totalBytes = supported.reduce((n, f) => n + f.file.size, 0);
   // anything beyond a handful of small files goes through the chunked background import (zips included)
   const isBulk = hasFolder || supported.length > DIRECT_LIMIT || totalBytes > 20 * 1024 * 1024;
-  const folderName = hasFolder ? files[0].path.split('/')[0] : `${supported.length} files`;
-  const add = (more: PickedFile[]) => setFiles((cur) => { const seen = new Set(cur.map((c) => c.path)); return [...cur, ...more.filter((m) => !seen.has(m.path))]; });
+  // folders picked one after another (or dropped together): one entry per top-level folder
+  const top = (f: PickedFile) => (f.path.includes('/') ? f.path.split('/')[0] : '');
+  const folders = [...supported.reduce((m, f) => { const t = top(f); if (t) m.set(t, (m.get(t) ?? 0) + 1); return m; }, new Map<string, number>())];
+  const looseFiles = supported.filter((f) => !top(f)).length;
+  const folderName = folders.length === 1 && !looseFiles ? folders[0][0]
+    : folders.length ? `${folders.length} folders: ${folders.map(([n]) => n).join(', ')}`.slice(0, 180) : `${supported.length} files`;
+  const add = (more: PickedFile[]) => setFiles((cur) => {
+    // two different folders with the same name (e.g. two "Resumes" folders) are kept apart as "Resumes (2)"
+    const taken = new Set(cur.map(top).filter(Boolean));
+    const rename = new Map<string, string>();
+    for (const t of new Set(more.map(top).filter(Boolean))) {
+      if (!taken.has(t)) continue;
+      const sameFolderAgain = more.filter((m) => top(m) === t).every((m) => cur.some((c) => c.path === m.path && c.file.size === m.file.size));
+      if (sameFolderAgain) continue; // the same folder picked twice: duplicates are dropped below
+      let n = 2; while (taken.has(`${t} (${n})`)) n++;
+      rename.set(t, `${t} (${n})`); taken.add(`${t} (${n})`);
+    }
+    const renamed = more.map((m) => (rename.has(top(m)) ? { ...m, path: rename.get(top(m)) + m.path.slice(top(m).length) } : m));
+    const seen = new Set(cur.map((c) => c.path));
+    return [...cur, ...renamed.filter((m) => !seen.has(m.path))];
+  });
+  const removeFolder = (name: string) => setFiles((cur) => cur.filter((f) => top(f) !== name));
 
   // poll the background import while it runs
   useEffect(() => {
@@ -131,10 +151,11 @@ export function UploadResumes({ requirementId, onClose, onDone }: { requirementI
           <div className={`dropzone${over ? ' over' : ''}`}
             onDragOver={(e) => { e.preventDefault(); setOver(true); }} onDragLeave={() => setOver(false)}
             onDrop={async (e) => { e.preventDefault(); setOver(false); add(await fromDrop(e.dataTransfer)); }}>
-            <b>Drop resumes or whole folders here</b>
-            <div className="small muted" style={{ margin: '4px 0 12px' }}>PDF (including scans), DOCX, DOC, RTF, TXT and images. Sub-folders are included, and folder names become searchable tags.</div>
+            <b>Drop resumes or folders here: several folders at once is fine</b>
+            <div className="small muted" style={{ margin: '4px 0 12px' }}>PDF (including scans), DOCX, DOC, RTF, TXT and images. Sub-folders are included, and folder names become searchable tags.
+              To import several folders, select them together in Finder (Cmd-click) and drag them here, or use <b>Add folder</b> once per folder.</div>
             <div className="row" style={{ justifyContent: 'center' }}>
-              <Button onClick={() => folderInput.current?.click()}>Choose folder…</Button>
+              <Button onClick={() => folderInput.current?.click()}>{folders.length ? 'Add another folder…' : 'Add folder…'}</Button>
               <Button kind="ghost" onClick={() => fileInput.current?.click()}>Choose files…</Button>
             </div>
             <input ref={fileInput} type="file" multiple hidden accept=".pdf,.doc,.docx,.txt,.rtf,.png,.jpg,.jpeg,.tif,.tiff,.zip" onChange={(e) => { add(fromInput(e.target.files)); e.target.value = ''; }} />
@@ -142,12 +163,18 @@ export function UploadResumes({ requirementId, onClose, onDone }: { requirementI
           </div>
           {files.length > 0 && (
             <div className="spread small">
-              <span><b>{supported.length}</b> file{supported.length === 1 ? '' : 's'} ready{hasFolder && <> from <b>{folderName}</b></>}{skipped > 0 && <span className="muted"> · {skipped} unsupported file(s) will be skipped</span>}</span>
+              <span><b>{supported.length}</b> file{supported.length === 1 ? '' : 's'} ready{hasFolder && <> from <b>{folders.length > 1 ? `${folders.length} folders` : folderName}</b></>}{skipped > 0 && <span className="muted"> · {skipped} unsupported file(s) will be skipped</span>}</span>
               <Button small kind="ghost" onClick={() => setFiles([])}>Clear</Button>
             </div>
           )}
-          {files.length > 0 && files.length <= 12 && <div className="chips">{supported.map((f) => <span key={f.path} className="chip plain">{f.path}<button onClick={() => setFiles(files.filter((x) => x.path !== f.path))}>×</button></span>)}</div>}
-          {isBulk && <Alert tone="info">This runs as a background import: files upload in batches while RAX reads, de-duplicates and categorises them. Duplicate files, the same resume saved in different formats, and several versions of one person are merged automatically, and the newest resume wins.</Alert>}
+          {folders.length > 0 && <div className="card" style={{ padding: '6px 12px' }}>
+            {folders.map(([name, n]) => <div key={name} className="spread small" style={{ padding: '4px 0' }}>
+              <span>📁 <b>{name}</b> <span className="muted">· {n} file{n === 1 ? '' : 's'}</span></span>
+              <button className="linklike" onClick={() => removeFolder(name)}>Remove</button></div>)}
+            {looseFiles > 0 && <div className="small muted" style={{ padding: '4px 0' }}>+ {looseFiles} separate file{looseFiles === 1 ? '' : 's'}</div>}
+          </div>}
+          {files.length > 0 && files.length <= 12 && !folders.length && <div className="chips">{supported.map((f) => <span key={f.path} className="chip plain">{f.path}<button onClick={() => setFiles(files.filter((x) => x.path !== f.path))}>×</button></span>)}</div>}
+          {isBulk && <Alert tone="info">This runs as a background import: files upload in batches while RAX reads, de-duplicates and categorises them. Duplicate files, the same resume saved in different formats and several versions of one person are merged automatically; in role folders the original resume in Others builds the profile.</Alert>}
           <div className="form three">
             <Field label="Source"><select value={source} onChange={(e) => setSource(e.target.value)}>{SOURCES.map((s) => <option key={s} value={s}>{s.replace(/_/g, ' ')}</option>)}</select></Field>
             <Field label="Owning recruiter"><select value={owner} onChange={(e) => setOwner(e.target.value)}><option value="">Me</option>{(users.data ?? []).map((u) => <option key={u.id} value={u.id}>{u.name}</option>)}</select></Field>

@@ -26,7 +26,13 @@ export default function ImportsPage() {
   const recent = (errors.data ?? []).filter((e) => Date.now() - new Date(e.at).getTime() < 48 * 3600e3);
   const running = (jobs.data ?? []).some((j) => ACTIVE.includes(j.status));
   useEffect(() => { if (!running) return; const t = setInterval(() => { jobs.reload(); review.reload(); failed.reload(); }, 2500); return () => clearInterval(t); }, [running]); // eslint-disable-line
-  const start = () => a.run(async () => { await api('/imports', { body: { kind, folder_ref: folder, send_consent: consent } }); setFolder(''); jobs.reload(); setTab('jobs'); });
+  // one or more folders, one per line: each becomes its own import (they run one after another)
+  const folderList = folder.split(/\n+/).map((f) => f.trim()).filter(Boolean);
+  const start = () => a.run(async () => {
+    for (const f of folderList) await api('/imports', { body: { kind, folder_ref: f, send_consent: consent } });
+    setInfo(folderList.length > 1 ? `Started ${folderList.length} imports.` : null);
+    setFolder(''); jobs.reload(); setTab('jobs');
+  });
   const act = (path: string, msg: (r: any) => string) => a.run(async () => { const r = await api(path, { body: {} }); setInfo(msg(r)); jobs.reload(); });
   const merge = (from: number, into: number) => a.run(async () => { const r = await api(`/persons/${from}/merge-into/${into}`, { body: {} }); if (!r.ok) throw new Error(r.error); review.reload(); setInfo('Merged'); });
   const driveReady = settings.data?.integrations?.googleDrive;
@@ -39,11 +45,11 @@ export default function ImportsPage() {
           <div className="stack">
             <div className="seg"><button className={kind === 'drive' ? 'on' : ''} onClick={() => setKind('drive')}>Google Drive</button><button className={kind === 'local' ? 'on' : ''} onClick={() => setKind('local')}>Server folder</button></div>
             {kind === 'drive' && !driveReady && <Alert tone="warn">Google Drive is not connected yet. Set GOOGLE_SERVICE_ACCOUNT_FILE (or GOOGLE_DRIVE_KEY_JSON) on the API server, then share your resume folders read-only with the service account&apos;s email. To import a folder from your computer instead, use “Upload folder or files”.</Alert>}
-            <Field label={kind === 'drive' ? 'Drive folder link or ID' : 'Folder path inside IMPORT_ROOT'} hint={kind === 'drive' ? 'All sub-folders are included. Folder names become searchable tags.' : 'For very large archives copied onto the server.'}>
-              <input value={folder} onChange={(e) => setFolder(e.target.value)} placeholder={kind === 'drive' ? 'https://drive.google.com/drive/folders/…' : 'contractors/2024'} />
+            <Field label={kind === 'drive' ? 'Drive folder links or IDs (one per line)' : 'Folder paths inside IMPORT_ROOT (one per line)'} hint={kind === 'drive' ? 'Add as many folders as you like. All sub-folders are included; folder names become searchable tags.' : 'For very large archives copied onto the server.'}>
+              <textarea rows={3} value={folder} onChange={(e) => setFolder(e.target.value)} placeholder={kind === 'drive' ? 'https://drive.google.com/drive/folders/…\nhttps://drive.google.com/drive/folders/…' : 'contractors/java\ncontractors/sap'} />
             </Field>
             <label className="check-line"><input type="checkbox" checked={consent} onChange={(e) => setConsent(e.target.checked)} /> Send new people a consent and confirmation message (leave off for contractors you already work with)</label>
-            <div><Button kind="primary" busy={a.busy} disabled={!folder || (kind === 'drive' && !driveReady)} onClick={start}>Start import</Button></div>
+            <div><Button kind="primary" busy={a.busy} disabled={!folderList.length || (kind === 'drive' && !driveReady)} onClick={start}>{folderList.length > 1 ? `Start ${folderList.length} imports` : 'Start import'}</Button></div>
           </div>
         </Card>
         <Card title="What every import does">
