@@ -38,7 +38,7 @@ export async function processImportJob(jobId: number) {
       if (!job || job.status === 'cancelled') return;
       // claim a batch (SKIP LOCKED lets several API instances share the work)
       const batch = await q(`UPDATE documents SET status = 'processing', processing_started_at = now() WHERE id IN (
-          SELECT id FROM documents WHERE import_job_id = $1 AND status = 'pending' ORDER BY id LIMIT 10 FOR UPDATE SKIP LOCKED) RETURNING id`, [jobId]);
+          SELECT id FROM documents WHERE import_job_id = $1 AND status = 'pending' ORDER BY (variant = 'repurposed') NULLS FIRST, id LIMIT 10 FOR UPDATE SKIP LOCKED) RETURNING id`, [jobId]);
       if (!batch.length) {
         const stillUploading = job.status === 'uploading' && !job.options?.uploadComplete;
         const inFlight = await one(`SELECT 1 FROM documents WHERE import_job_id = $1 AND status = 'processing' LIMIT 1`, [jobId]);

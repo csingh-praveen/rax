@@ -136,3 +136,72 @@ test('retry failed and cancel', async () => {
   const rej = multipart([{ path: 'x.txt' }], [{ name: 'x.txt', data: Buffer.from('hello') }]);
   assert.equal((await app.inject({ method: 'POST', url: `/imports/${c.id}/files`, ...rej })).statusCode, 400);
 });
+
+test('role-folder archive: repurposed copies join the original in Others; the original builds the profile', async () => {
+  const priya = fx('resume_priya.txt').toString().replace('priya.sharma@example.com | 9876501234 | Pune', 'priya.sharma@example.com | 9876501234 | Pune | linkedin.com/in/priya-sharma-de');
+  // rewritten for the client JD: no contact details, retitled, an extra JD keyword, the agency's phone in the footer
+  const repurpose = (title: string, extra: string) => priya.replace(/^PRIYA SHARMA\nData Engineer\n.*\n/, `Priya Sharma\n${title}\nSUMMARY\nProfile prepared for the client. ${extra}\n`)
+    .replace('Senior Data Engineer – Fractal Analytics', `${title} – Fractal Analytics`) + '\nSubmitted by Vermis Technology Labs | hr@vermislabs.com | 080 4000 1234\n';
+  const rahulOrig = fx('resume_rahul.txt').toString();
+  const rahulRep = rahulOrig.replace(/rahul\.menon@example\.com.*\n/, 'Hyderabad\n').replace('Adobe Experience Platform Architect', 'AEP Solution Architect') + '\nSubmitted by Vermis Technology Labs | hr@vermislabs.com | 080 4000 1234\n';
+  const session = (await call('POST', '/imports/upload-session', { folder_name: 'Candidates', total_files: 6 })).body;
+  // the repurposed copies arrive first (worst case for ordering)
+  const c1 = multipart([
+    { path: 'Candidates/01 Azure Data Engineer - Acme/Priya Sharma - Azure DE.txt' }, { path: 'Candidates/02 Data Architect - Beta/Priya S - Data Architect.txt' },
+    { path: 'Candidates/01 Azure Data Engineer - Acme/Rahul Menon - AEP.txt' }],
+    [{ name: 'Priya Sharma - Azure DE.txt', data: Buffer.from(repurpose('Azure Data Engineer', 'Azure Synapse and Azure Data Factory delivery.')) },
+      { name: 'Priya S - Data Architect.txt', data: Buffer.from(repurpose('Data Architect', 'Designs lakehouse data models.')) },
+      { name: 'Rahul Menon - AEP.txt', data: Buffer.from(rahulRep) }]);
+  await app.inject({ method: 'POST', url: `/imports/${session.id}/files`, ...c1 });
+  const c2 = multipart([
+    { path: 'Candidates/01 Azure Data Engineer - Acme/Others/priya_cv_2024.txt' }, { path: 'Candidates/02 Data Architect - Beta/Others/priya_cv_2024.txt' },
+    { path: 'Candidates/01 Azure Data Engineer - Acme/Others/Rahul_Menon_resume.txt' }],
+    [{ name: 'priya_cv_2024.txt', data: Buffer.from(priya) }, { name: 'priya_cv_2024.txt', data: Buffer.from(priya) }, { name: 'Rahul_Menon_resume.txt', data: Buffer.from(rahulOrig) }]);
+  await app.inject({ method: 'POST', url: `/imports/${session.id}/files`, ...c2 });
+  await call('POST', `/imports/${session.id}/complete`, {});
+  await waitDone(session.id);
+  await call('POST', '/tasks/dedupe_scan?wait=1', { importJobId: session.id });
+
+  const docs = await db.q(`SELECT filename, variant, role_name, person_id FROM documents WHERE import_job_id = $1 ORDER BY id`, [session.id]);
+  assert.deepEqual(docs.map((d) => d.variant), ['repurposed', 'repurposed', 'repurposed', 'original', 'original', 'original']);
+  assert.equal(docs[0].role_name, 'Azure Data Engineer - Acme');
+  const priyaIds = new Set(docs.filter((d) => /priya/i.test(d.filename)).map((d) => d.person_id));
+  assert.equal(priyaIds.size, 1, `all four Priya files on one profile: ${JSON.stringify(docs)}`);
+  const rahulIds = new Set(docs.filter((d) => /rahul/i.test(d.filename)).map((d) => d.person_id));
+  assert.equal(rahulIds.size, 1);
+  assert.ok(![...rahulIds].some((id) => priyaIds.has(id)), 'the agency phone/email on repurposed copies does not glue different candidates together');
+
+  const p = (await call('GET', `/persons/${[...priyaIds][0]}`)).body;
+  assert.equal(p.person.email, 'priya.sharma@example.com', 'contact details come from the original in Others');
+  assert.match(p.person.linkedin_url, /priya-sharma-de/);
+  assert.equal(p.person.current_designation, 'Senior Data Engineer', 'job titles come from the original, not the retitled copy');
+  assert.equal(p.person.profile_basis, 'original');
+  assert.ok(!p.person.alt_emails.includes('hr@vermislabs.com'));
+  assert.ok(p.person.tags.includes('selected-for:Azure Data Engineer - Acme') && p.person.tags.includes('selected-for:Data Architect - Beta'));
+  const synapse = p.skills.find((s: any) => s.skill === 'Azure Synapse');
+  assert.ok(synapse && synapse.source === 'repurposed' && synapse.months === 0, 'JD keywords from a repurposed copy are kept but claim no experience');
+  assert.equal(p.employment.find((e: any) => /Fractal/.test(e.employer)).title, 'Senior Data Engineer');
+  const prof = (await call('GET', `/persons/${p.person.id}/profile`)).body;
+  assert.equal(prof.submitted_roles.length, 2);
+  assert.ok(prof.submitted_roles.every((r: any) => r.documents.every((d: any) => d.id)), 'every file links to a stored copy');
+  assert.ok(prof.tech_roles.includes('Azure Data Engineer') || prof.tech_roles.length > 0);
+  const r = (await call('GET', `/persons/${[...rahulIds][0]}`)).body.person;
+  assert.equal(r.email, 'rahul.menon@example.com');
+  assert.equal(r.headline, 'Adobe Experience Platform Architect', 'headline from the original, not the retitled copy');
+  assert.notEqual((await db.one('SELECT quality FROM persons WHERE id = $1', [r.id]))!.quality, 'junk');
+});
+
+test('role folders: profiles imported before this change are linked by the one-time relink', async () => {
+  const a = await db.insert('persons', { full_name: 'Kavitha Raman', email: 'kavitha.r@example.com', phone: '9845098450', status: 'candidate', current_designation: 'Java Developer' });
+  const b = await db.insert('persons', { full_name: 'Kavitha Raman', status: 'candidate', current_designation: 'Senior Java Engineer' });
+  for (const [pid, sp, fn] of [[a.id, 'Old/03 Java Developer - Gamma/Others/', 'Kavitha_CV.docx'], [b.id, 'Old/03 Java Developer - Gamma/', 'Kavitha Raman - Java.docx']] as const) {
+    await db.insert('documents', { person_id: pid, filename: fn, storage_path: '', sha256: `k${pid}`, source: 'upload', source_path: sp, status: 'processed', doc_class: 'resume' });
+  }
+  for (const id of [a.id, b.id]) await db.insert('employment_entries', { person_id: id, employer: 'Mphasis', title: id === a.id ? 'Java Developer' : 'Senior Java Engineer', start_date: '2019-04-01' });
+  const r = (await call('POST', '/tasks/folders_relink?wait=1', {})).body.result;
+  assert.ok(r.documents >= 2 && r.linked >= 1, JSON.stringify(r));
+  assert.equal((await db.q('SELECT id FROM persons WHERE id = ANY($1)', [[a.id, b.id]])).length, 1);
+  const kept = (await call('GET', `/persons/${a.id}`)).body.person;
+  assert.equal(kept.current_designation, 'Java Developer', 'the original wins');
+  assert.ok(kept.tags.includes('selected-for:Java Developer - Gamma'));
+});

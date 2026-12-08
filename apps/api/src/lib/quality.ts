@@ -14,7 +14,7 @@ const RESUME_SIGNS = /\b(experience|employment|work history|education|skills|pro
 
 export interface QualityResult { score: number; reasons: string[]; type: string; verdict: 'real' | 'suspect' | 'junk' }
 
-export function ruleCheck(p: any, extra: { jobs: number; skills: number; docClasses: string[]; filenames: string[] }): QualityResult {
+export function ruleCheck(p: any, extra: { jobs: number; skills: number; docClasses: string[]; filenames: string[]; roleFolder?: boolean }): QualityResult {
   const reasons: string[] = [];
   let s = 0;
   const name = String(p.full_name ?? '').trim();
@@ -32,7 +32,8 @@ export function ruleCheck(p: any, extra: { jobs: number; skills: number; docClas
     if (/[@:/\\|]/.test(name)) { s += 30; reasons.push('odd characters in the name'); }
   }
   const contact = !!(p.email || p.phone || p.linkedin_url);
-  if (!contact) { s += 15; reasons.push('no email, phone or LinkedIn'); }
+  if (!contact && !extra.roleFolder) { s += 15; reasons.push('no email, phone or LinkedIn'); } // repurposed resumes often have none
+  if (extra.roleFolder) s -= 15; // filed under a role it was selected for: a real candidate
   if (letters < 250) { s += 30; reasons.push(letters < 40 ? 'no readable text' : 'very little text'); if (letters < 40) type = 'unreadable'; }
   const resumeSigns = new Set((text.match(RESUME_SIGNS) ?? []).map((x) => x.toLowerCase())).size;
   const jd = (text.match(JD_TEXT) ?? []).length;
@@ -60,11 +61,12 @@ async function extras(ids: number[]) {
   const [jobs, skills, docs] = await Promise.all([
     q('SELECT person_id, count(*)::int AS n FROM employment_entries WHERE person_id = ANY($1) GROUP BY person_id', [ids]),
     q('SELECT person_id, count(*)::int AS n FROM person_skills WHERE person_id = ANY($1) GROUP BY person_id', [ids]),
-    q('SELECT person_id, doc_class, filename FROM documents WHERE person_id = ANY($1)', [ids]),
+    q('SELECT person_id, doc_class, filename, role_folder FROM documents WHERE person_id = ANY($1)', [ids]),
   ]);
   return (id: number) => ({
     jobs: jobs.find((j) => j.person_id === id)?.n ?? 0, skills: skills.find((j) => j.person_id === id)?.n ?? 0,
     docClasses: docs.filter((d) => d.person_id === id).map((d) => d.doc_class), filenames: docs.filter((d) => d.person_id === id).map((d) => d.filename),
+    roleFolder: docs.some((d) => d.person_id === id && d.role_folder),
   });
 }
 

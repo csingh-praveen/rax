@@ -28,6 +28,8 @@ if (config.workerEnabled) {
     const { q } = await import('./db/index.js');
     const { startTask, taskStatus } = await import('./lib/tasks.js');
     const [r] = await q(`SELECT count(*) FILTER (WHERE roles_source IS NULL)::int AS roles, count(*) FILTER (WHERE profile_source IS NULL)::int AS profiles, count(*)::int AS n FROM persons`);
+    // role-folder archives imported before: mark originals / repurposed copies and attach copies to their originals
+    if (r.n && (await taskStatus('folders_relink')).status === 'idle') await startTask('folders_relink', {});
     if (r.roles) await startTask('roles_reclassify', {});
     if (r.profiles) await startTask('profiles_refresh', {});
     if (r.n > 1 && (await taskStatus('dedupe_scan')).status === 'idle') await startTask('dedupe_scan', { ai: false });

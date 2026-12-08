@@ -8,6 +8,7 @@ import { refreshProfile, aiProfile, groupExperience } from '../lib/profile.js';
 import { searchPersons } from '../lib/search.js';
 import { defineTask, startTask, runTaskNow, taskStatus } from '../lib/tasks.js';
 import { refreshTags } from '../lib/ingest.js';
+import { linkRoleFolders, backfillFolderInfo, submittedRoles } from '../lib/folders.js';
 import { linkedinPass, linkedinSummary, linkedinList, decideLinkedIn, findLinkedIn, linkedinEnabled, scanFilesForLinkedIn } from '../lib/linkedin.js';
 import { checkQuality, aiQuality, archive, restore, markReal, archiveAllJunk, qualityList } from '../lib/quality.js';
 
@@ -15,9 +16,15 @@ const canRecruit = roles('recruiter', 'account_manager', 'hr_ops');
 
 // ---------------------------------------------------------------- background tasks
 defineTask('dedupe_scan', async (args) => {
+  // 1. a file copied into several role folders was staged before its twin was read: give it the twin's person
+  await q(`UPDATE documents d SET person_id = o.person_id FROM documents o WHERE d.status = 'duplicate' AND d.person_id IS NULL
+    AND o.sha256 = d.sha256 AND o.person_id IS NOT NULL AND o.id <> d.id`);
+  // 2. repurposed resumes join the original in their role folder
+  const folders = await linkRoleFolders(args?.importJobId ? { importJobId: args.importJobId } : {});
   let ids: number[] | undefined;
   if (args?.importJobId) ids = (await q('SELECT DISTINCT person_id FROM documents WHERE import_job_id = $1 AND person_id IS NOT NULL', [args.importJobId])).map((r) => r.person_id);
-  const r = await scanDuplicates(ids?.length ? ids : undefined, { reconsiderDismissed: !!args?.reconsiderDismissed, redoAi: !!args?.redoAi });
+  const r: any = await scanDuplicates(ids?.length ? ids : undefined, { reconsiderDismissed: !!args?.reconsiderDismissed, redoAi: !!args?.redoAi });
+  r.role_folders = folders;
   if (llmEnabled() && args?.ai !== false) Object.assign(r, await aiReviewPairs(Number(args?.aiLimit ?? 60)).catch((e) => ({ ai_error: e.message })));
   return r;
 });
@@ -55,9 +62,17 @@ defineTask('linkedin_find', async (args, progress) => {
   return linkedinPass({ ids, retryNotFound: !!args?.retryNotFound || !!args?.ids, limit: args?.limit ? Number(args.limit) : undefined, onProgress: progress });
 });
 defineTask('linkedin_scan_files', async (args, progress) => scanFilesForLinkedIn(args?.ids, progress));
+// once, for archives imported before role folders were understood
+defineTask('folders_relink', async () => {
+  const b = await backfillFolderInfo();
+  await q(`UPDATE documents d SET person_id = o.person_id FROM documents o WHERE d.status = 'duplicate' AND d.person_id IS NULL AND o.sha256 = d.sha256 AND o.person_id IS NOT NULL AND o.id <> d.id`);
+  const l = await linkRoleFolders();
+  for (const { id } of await q(`SELECT DISTINCT person_id AS id FROM documents WHERE role_folder IS NOT NULL AND person_id IS NOT NULL`)) await refreshTags(id);
+  return { ...b, ...l };
+});
 defineTask('quality_ai', async (args) => aiQuality({ all: !!args?.all, limit: Number(args?.limit ?? 2000) }));
 defineTask('quality_archive_junk', async (args) => archiveAllJunk(args?.userId));
-const TASKS = ['linkedin_find', 'linkedin_scan_files', 'quality_scan', 'quality_ai', 'quality_archive_junk', 'dedupe_scan', 'dedupe_ai', 'dedupe_merge_safe', 'roles_reclassify', 'roles_ai', 'profiles_refresh', 'profiles_ai'];
+const TASKS = ['folders_relink', 'linkedin_find', 'linkedin_scan_files', 'quality_scan', 'quality_ai', 'quality_archive_junk', 'dedupe_scan', 'dedupe_ai', 'dedupe_merge_safe', 'roles_reclassify', 'roles_ai', 'profiles_refresh', 'profiles_ai'];
 
 export default async function talentRoutes(app: FastifyInstance) {
   app.get('/tasks/:name', async (req) => taskStatus((req.params as any).name));
@@ -96,13 +111,13 @@ export default async function talentRoutes(app: FastifyInstance) {
   // ---------------- LinkedIn-style profile
   app.get('/persons/:id/profile', async (req, reply) => {
     const id = Number((req.params as any).id);
-    const p = await one('SELECT id, profile_headline, profile_about, profile_source, tech_roles, role_scores, roles_source, alt_emails, alt_phones, merged_from FROM persons WHERE id = $1', [id]);
+    const p = await one('SELECT id, profile_headline, profile_about, profile_source, tech_roles, role_scores, roles_source, alt_emails, alt_phones, merged_from, profile_basis FROM persons WHERE id = $1', [id]);
     if (!p) return reply.code(404).send({ error: 'Not found' });
     const jobs = await q('SELECT * FROM employment_entries WHERE person_id = $1 ORDER BY end_date DESC NULLS FIRST, start_date DESC NULLS LAST', [id]);
     const similar = p.tech_roles?.length ? await q(`SELECT id, full_name, profile_headline, current_designation, current_org, city, total_exp_months FROM persons
       WHERE id <> $1 AND tech_roles && $2 AND status <> 'do_not_engage' ORDER BY (tech_roles[1] = $3) DESC, coalesce(resume_date, updated_at) DESC LIMIT 5`, [id, p.tech_roles, p.tech_roles[0]]) : [];
     const dupes = await q(`SELECT CASE WHEN a = $1 THEN b ELSE a END AS other, score, ai_verdict FROM dedupe_pairs WHERE status = 'open' AND (a = $1 OR b = $1) AND score >= 60 ORDER BY score DESC LIMIT 5`, [id]);
-    return { ...p, experience: groupExperience(jobs), similar, possible_duplicates: dupes, ai_enabled: llmEnabled() };
+    return { ...p, experience: groupExperience(jobs), similar, possible_duplicates: dupes, submitted_roles: await submittedRoles(id), ai_enabled: llmEnabled() };
   });
   app.patch('/persons/:id/profile', { preHandler: canRecruit }, async (req) => {
     const id = Number((req.params as any).id); const b = req.body as any;

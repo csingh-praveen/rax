@@ -3,6 +3,7 @@ import { refreshProfile } from './profile.js';
 import { checkQuality } from './quality.js';
 import { q, one, insert, update, pool } from '../db/index.js';
 import { extractTextFrom, findLinkedInInFile } from './extract.js';
+import { interpretPath, matchRepurposed } from './folders.js';
 import { classifyDocument, parseResume, SENSITIVE_CLASSES, type ParsedResume } from './parser.js';
 import { saveFile, readFile, sha256, mimeFromName, encryptStoredFile } from './storage.js';
 import { roleFamilyOf } from './skills.js';
@@ -44,11 +45,13 @@ export interface StageResult { documentId: number; status: 'pending' | 'duplicat
 export async function stageFile(buf: Buffer, filename: string, opts: IngestOptions, mimeIn?: string, fileModifiedAt?: Date): Promise<StageResult> {
   const mime = mimeIn && mimeIn !== 'application/octet-stream' ? mimeIn : mimeFromName(filename);
   const hash = sha256(buf);
+  const fi = interpretPath(opts.sourcePath);
+  const folder = { variant: fi.variant, role_folder: fi.roleFolder, role_name: fi.roleName };
   const dup = await one('SELECT id, person_id FROM documents WHERE sha256 = $1 AND status <> $2 ORDER BY id LIMIT 1', [hash, 'duplicate']);
   if (dup) {
     const d = await insert('documents', {
       filename, mime, storage_path: '', sha256: hash, source: opts.source, source_ref: opts.sourceRef, source_path: opts.sourcePath,
-      import_job_id: opts.importJobId, person_id: dup.person_id, status: 'duplicate', outcome: 'duplicate_file', file_modified_at: fileModifiedAt,
+      import_job_id: opts.importJobId, person_id: dup.person_id, status: 'duplicate', outcome: 'duplicate_file', file_modified_at: fileModifiedAt, ...folder,
       error: `Same file as document #${dup.id}`,
     });
     if (opts.requirementId && dup.person_id) await addToRequirement(opts.requirementId, dup.person_id, opts.ownerId);
@@ -57,7 +60,7 @@ export async function stageFile(buf: Buffer, filename: string, opts: IngestOptio
   const storagePath = await saveFile('documents', filename, buf);
   const doc = await insert('documents', {
     filename, mime, storage_path: storagePath, sha256: hash, source: opts.source, source_ref: opts.sourceRef,
-    source_path: opts.sourcePath, import_job_id: opts.importJobId, status: 'pending', file_modified_at: fileModifiedAt,
+    source_path: opts.sourcePath, import_job_id: opts.importJobId, status: 'pending', file_modified_at: fileModifiedAt, ...folder,
   });
   return { documentId: doc.id, status: 'pending' };
 }
@@ -121,27 +124,57 @@ export async function processDocument(docId: number, opts: IngestOptions, bufIn?
     const confident = parsed.confidence >= threshold && !!parsed.full_name && !!(parsed.email || parsed.phone);
     const docDate: Date = doc.file_modified_at ? new Date(doc.file_modified_at) : new Date();
 
-    // 5. Match the person (email, phone, PAN, LinkedIn; name+employer) and merge, newest resume wins
-    const match = opts.personId ? { id: opts.personId, by: 'explicit' } : await matchPerson(parsed);
+    // 5. Match the person and merge.
+    //    Role-folder archives: an ORIGINAL resume (in "NN Role/Others/") is the source of truth; a REPURPOSED one
+    //    (directly in "NN Role/", rewritten for the client JD, often with no contact details) joins the candidate whose
+    //    original sits in the same role folder, and never overwrites their profile.
+    const fi = doc.variant ? { variant: doc.variant, roleFolder: doc.role_folder } : (() => { const f = interpretPath(sourcePath); return { variant: f.variant, roleFolder: f.roleFolder }; })();
+    if (fi.variant === 'repurposed') {
+      // repurposed copies often carry the agency's contact block ("Submitted by ... hr@agency.com"): keep an email only
+      // when it looks like the candidate's own (contains part of their name), and the phone only alongside it
+      const { nameTokens } = await import('./dedupe.js');
+      const local = String(parsed.email ?? '').split('@')[0].toLowerCase().replace(/[^a-z]/g, '');
+      const own = !!parsed.email && nameTokens(parsed.full_name).some((t) => t.length >= 3 && local.includes(t));
+      if (!own) { parsed.email = undefined; parsed.phone = undefined; }
+    }
+    let match = opts.personId ? { id: opts.personId, by: 'explicit' } : await matchPerson(parsed);
+    if (match && fi.variant === 'repurposed' && !opts.personId && ['email', 'phone'].includes(match.by)) {
+      // repurposed resumes sometimes carry the agency's own email/phone: only trust it when the names agree
+      const { nameSimilarity } = await import('./dedupe.js');
+      const other = await one('SELECT full_name FROM persons WHERE id = $1', [match.id]);
+      if (!parsed.full_name || nameSimilarity(parsed.full_name, other?.full_name ?? '') < 0.7) match = null;
+    }
+    if (fi.variant === 'repurposed' && !opts.personId && (!match || match.by === 'name' || match.by === 'name+employer') && fi.roleFolder) {
+      const monthIdx = (d?: string) => (d ? new Date(d).getUTCFullYear() * 12 + new Date(d).getUTCMonth() : null);
+      const best = await matchRepurposed(fi.roleFolder, { name: parsed.full_name, filename, employers: parsed.employment.map((e) => e.employer ?? ''),
+        starts: parsed.employment.map((e) => monthIdx(e.start)).filter((x): x is number => x != null) });
+      if (best) match = { id: best.id, by: 'role-folder original' };
+    }
     let personId: number; let created = false; let possibleDuplicateOf: number | undefined;
     const fields = personFields(parsed, ex.text, opts);
     if (match && match.by !== 'name') {
       personId = match.id;
-      await mergeIntoPerson(personId, parsed, fields, docDate);
+      await mergeIntoPerson(personId, parsed, fields, docDate, fi.variant);
     } else {
       if (match?.by === 'name') possibleDuplicateOf = match.id;
+      if (fi.variant === 'repurposed') {
+        // an email or phone that already belongs to someone else is the agency's, not the candidate's
+        if (fields.email && await one('SELECT 1 FROM persons WHERE lower(email) = lower($1)', [fields.email])) fields.email = undefined;
+        if (fields.phone && await one(`SELECT 1 FROM persons WHERE right(regexp_replace(phone, '\\D', '', 'g'), 10) = right(regexp_replace($1, '\\D', '', 'g'), 10)`, [fields.phone])) fields.phone = undefined;
+      }
       const p = await insert('persons', {
         ...fields,
         full_name: parsed.full_name ?? filename.replace(/^.*\//, '').replace(/\.[^.]+$/, '').replace(/[_\-]+/g, ' '),
         status: 'candidate', owner_id: opts.ownerId, source: opts.sourceLabel ?? opts.source, resume_date: docDate,
-        needs_review: !confident || !!possibleDuplicateOf,
+        needs_review: (!confident && fi.variant !== 'repurposed') || !!possibleDuplicateOf, profile_basis: fi.variant ?? null,
       });
       personId = p.id; created = true;
       await replaceSkillsAndEmployment(personId, parsed);
     }
     await refreshTags(personId, sourcePath);
 
-    const status = confident && !possibleDuplicateOf ? 'processed' : 'review';
+    // a repurposed resume without contact details is normal here: it is not "missing" anything
+    const status = (confident || (fi.variant === 'repurposed' && parsed.full_name)) && !possibleDuplicateOf ? 'processed' : 'review';
     await update('documents', docId, {
       person_id: personId, status, outcome: created ? 'created' : 'merged',
       extracted: { ...parsed, possible_duplicate_of: possibleDuplicateOf },
@@ -191,11 +224,28 @@ function personFields(p: ParsedResume, text: string, opts: IngestOptions) {
  * Merge a resume into an existing person. A newer resume (by file date) refreshes the profile and work history;
  * an older one only fills gaps. Skills are always merged (max months).
  */
-async function mergeIntoPerson(personId: number, parsed: ParsedResume, fields: Record<string, any>, docDate: Date) {
+async function mergeIntoPerson(personId: number, parsed: ParsedResume, fields: Record<string, any>, docDate: Date, variant?: string | null) {
   const cur = await one('SELECT * FROM persons WHERE id = $1', [personId]);
   if (!cur) return;
-  const newer = !cur.resume_date || docDate >= new Date(cur.resume_date);
-  const resumeDerived = ['resume_text', 'total_exp_months', 'current_org', 'current_designation', 'current_start', 'primary_stack', 'seniority', 'headline', 'certifications', 'education', 'extraction_confidence', 'role_family', 'summary', 'employment_type'];
+  if (variant === 'repurposed' && cur.profile_basis !== 'repurposed') {
+    // a resume rewritten for a client JD only fills gaps; tailored skills are kept, marked as such, without inflating experience
+    const patch: Record<string, any> = {};
+    for (const [k, v] of Object.entries(fields)) {
+      if (v === undefined || v === null || k === 'resume_text') continue;
+      const empty = cur[k] === null || cur[k] === '' || (Array.isArray(cur[k]) && cur[k].length === 0);
+      if (empty) patch[k] = v;
+    }
+    patch.updated_at = new Date();
+    await update('persons', personId, patch);
+    for (const s of parsed.skills) await q(`INSERT INTO person_skills (person_id, skill, months, source, confidence) VALUES ($1,$2,0,'repurposed',0.5) ON CONFLICT (person_id, skill) DO NOTHING`, [personId, s.skill]);
+    const has = await one('SELECT count(*)::int AS n FROM employment_entries WHERE person_id = $1', [personId]);
+    if (!has?.n) await replaceSkillsAndEmployment(personId, { ...parsed, skills: [] });
+    return;
+  }
+  // an original resume replaces a profile that was built from a repurposed one, whatever the file dates
+  const newer = !cur.resume_date || docDate >= new Date(cur.resume_date) || (variant === 'original' && cur.profile_basis === 'repurposed');
+  if (variant === 'original') fields.profile_basis = 'original';
+  const resumeDerived = ['profile_basis', 'resume_text', 'total_exp_months', 'current_org', 'current_designation', 'current_start', 'primary_stack', 'seniority', 'headline', 'certifications', 'education', 'extraction_confidence', 'role_family', 'summary', 'employment_type'];
   const patch: Record<string, any> = {};
   for (const [k, v] of Object.entries(fields)) {
     if (v === undefined || v === null) continue;
@@ -300,6 +350,8 @@ export async function refreshTags(personId: number, sourcePath?: string) {
   if (m) tags.add(`client:${m[1]}`);
   // every folder the file sat in becomes a tag, so your existing folder structure is searchable
   for (const seg of (sourcePath ?? '').split('/').map((x) => x.trim()).filter(Boolean).slice(-5)) tags.add(`folder:${seg.slice(0, 60)}`);
+  // role folders the candidate was selected for ("07 Azure Data Engineer - Acme" -> selected-for:Azure Data Engineer - Acme)
+  for (const r of await q(`SELECT DISTINCT role_name FROM documents WHERE person_id = $1 AND role_name IS NOT NULL`, [personId])) tags.add(`selected-for:${String(r.role_name).slice(0, 80)}`);
   const family = p.role_family ?? roleFamilyOf(p.current_designation, p.headline);
   if (family) tags.add(`role:${family}`);
   if (family && !p.role_family) await pool.query('UPDATE persons SET role_family = $2 WHERE id = $1', [personId, family]);

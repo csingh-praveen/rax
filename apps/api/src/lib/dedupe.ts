@@ -63,7 +63,7 @@ interface Profile {
   city: string | null; current_org: string | null; current_designation: string | null; total_exp_months: number | null;
   resume_date: string | null; updated_at: string; status: string; docs: number; placements: number;
   jobs: { employer: string; org: string; title: string | null; start: number | null; end: number | null }[];
-  skills: Set<string>; education: string[]; certifications: string[];
+  skills: Set<string>; education: string[]; certifications: string[]; folders: Set<string>; basis: string | null;
 }
 const monthIndex = (d: any) => (d ? new Date(d).getUTCFullYear() * 12 + new Date(d).getUTCMonth() : null);
 
@@ -71,10 +71,10 @@ export async function loadProfiles(ids: number[]): Promise<Map<number, Profile>>
   if (!ids.length) return new Map();
   const [persons, jobs, skills, docs, pls] = await Promise.all([
     q(`SELECT id, full_name, email, phone, alt_emails, alt_phones, linkedin_url, pan, city, current_org, current_designation, total_exp_months,
-         resume_date, updated_at, status, education, certifications FROM persons WHERE id = ANY($1)`, [ids]),
+         resume_date, updated_at, status, education, certifications, profile_basis FROM persons WHERE id = ANY($1)`, [ids]),
     q('SELECT person_id, employer, title, start_date, end_date FROM employment_entries WHERE person_id = ANY($1)', [ids]),
     q('SELECT person_id, lower(skill) AS skill FROM person_skills WHERE person_id = ANY($1)', [ids]),
-    q('SELECT person_id, count(*)::int AS n FROM documents WHERE person_id = ANY($1) GROUP BY person_id', [ids]),
+    q('SELECT person_id, count(*)::int AS n, array_remove(array_agg(DISTINCT role_folder), NULL) AS folders FROM documents WHERE person_id = ANY($1) GROUP BY person_id', [ids]),
     q(`SELECT person_id, count(*)::int AS n FROM placements WHERE person_id = ANY($1) AND status <> 'ended' GROUP BY person_id`, [ids]),
   ]);
   const out = new Map<number, Profile>();
@@ -87,12 +87,12 @@ export async function loadProfiles(ids: number[]): Promise<Map<number, Profile>>
       city: p.city, current_org: p.current_org, current_designation: p.current_designation, total_exp_months: p.total_exp_months,
       resume_date: p.resume_date, updated_at: p.updated_at, status: p.status, docs: 0, placements: 0, jobs: [], skills: new Set(),
       education: (p.education ?? []).map((e: any) => String(e.text ?? e.institution ?? '').toLowerCase()).filter(Boolean),
-      certifications: p.certifications ?? [],
+      certifications: p.certifications ?? [], folders: new Set(), basis: p.profile_basis ?? null,
     });
   }
   for (const j of jobs) out.get(j.person_id)?.jobs.push({ employer: j.employer ?? '', org: normOrg(j.employer), title: j.title, start: monthIndex(j.start_date), end: monthIndex(j.end_date) ?? monthIndex(new Date()) });
   for (const s of skills) out.get(s.person_id)?.skills.add(s.skill);
-  for (const d of docs) { const p = out.get(d.person_id); if (p) p.docs = d.n; }
+  for (const d of docs) { const p = out.get(d.person_id); if (p) { p.docs = d.n; p.folders = new Set(d.folders ?? []); } }
   for (const d of pls) { const p = out.get(d.person_id); if (p) p.placements = d.n; }
   return out;
 }
@@ -110,6 +110,10 @@ export function scorePair(a: Profile, b: Profile): PairScore {
   if (sameEmail) { s += 45; reasons.push('same email'); }
   if (samePhone) { s += 40; reasons.push('same phone'); }
   if (!sameEmail && !samePhone && a.emails.length && b.emails.length && a.phones.length && b.phones.length) { s -= 12; conflicts.push('different email and phone'); }
+  // the same role folder: a repurposed copy and its original, or one candidate filed twice for the same JD
+  if ([...a.folders].some((f) => b.folders.has(f))) { s += 10; reasons.push('same role folder'); }
+  // a repurposed copy has no contact details of its own: missing ones are not a conflict
+
 
   const ns = nameSimilarity(a.full_name, b.full_name);
   if (ns >= 0.98) { s += 25; reasons.push('same name'); }
@@ -263,7 +267,7 @@ export async function clusters(opts: { minConfidence?: number; filter?: 'all' | 
   }
   const ids = [...new Set(use.flatMap((p) => [p.a, p.b]))];
   const people = ids.length ? await q(`SELECT p.id, p.full_name, p.email, p.phone, p.city, p.current_org, p.current_designation, p.total_exp_months, p.resume_date,
-      p.status, p.updated_at, p.linkedin_url, p.tech_roles, (SELECT count(*)::int FROM documents d WHERE d.person_id = p.id) AS documents,
+      p.status, p.updated_at, p.linkedin_url, p.tech_roles, p.profile_basis, (SELECT count(*)::int FROM documents d WHERE d.person_id = p.id) AS documents,
       (SELECT count(*)::int FROM placements pl WHERE pl.person_id = p.id AND pl.status <> 'ended') AS live_placements
     FROM persons p WHERE p.id = ANY($1)`, [ids]) : [];
   const byId = new Map<number, any>(people.map((p: any) => [p.id, p]));
@@ -295,6 +299,7 @@ export async function clusters(opts: { minConfidence?: number; filter?: 'all' | 
 export function suggestPrimary(members: any[]) {
   return [...members].sort((a, b) =>
     (b.live_placements ?? 0) - (a.live_placements ?? 0)
+    || (a.profile_basis === 'repurposed' ? 1 : 0) - (b.profile_basis === 'repurposed' ? 1 : 0)
     || (b.status === 'active' ? 1 : 0) - (a.status === 'active' ? 1 : 0)
     || new Date(b.resume_date ?? 0).getTime() - new Date(a.resume_date ?? 0).getTime()
     || (b.documents ?? 0) - (a.documents ?? 0)
@@ -326,13 +331,14 @@ export async function mergePlan(primary: number, others: number[], useAi = false
   const people = await q('SELECT * FROM persons WHERE id = ANY($1)', [all]);
   if (people.length !== all.length) throw new Error('Some of these people no longer exist (already merged?)');
   const byId = new Map<number, any>(people.map((p: any) => [p.id, p]));
-  // newest resume first; the primary breaks ties
-  const order = [...all].sort((x, y) => new Date(byId.get(y).resume_date ?? 0).getTime() - new Date(byId.get(x).resume_date ?? 0).getTime() || (x === primary ? -1 : y === primary ? 1 : 0));
+  // profiles built from an original resume first (a copy rewritten for a client JD never wins), then newest resume; the primary breaks ties
+  const orig = (id: number) => (byId.get(id).profile_basis === 'repurposed' ? 1 : 0);
+  const order = [...all].sort((x, y) => orig(x) - orig(y) || new Date(byId.get(y).resume_date ?? 0).getTime() - new Date(byId.get(x).resume_date ?? 0).getTime() || (x === primary ? -1 : y === primary ? 1 : 0));
   const warnings: string[] = [];
   const fields = FIELDS.map((f) => {
     const options = all.map((id) => ({ id, value: byId.get(id)[f] })).filter((o) => !isEmpty(o.value));
     let from: number | null = null;
-    if (f === 'summary') from = [...options].sort((a, b) => String(b.value).length - String(a.value).length)[0]?.id ?? null; // fullest summary
+    if (f === 'summary') from = [...options].sort((a, b) => orig(a.id) - orig(b.id) || String(b.value).length - String(a.value).length)[0]?.id ?? null; // fullest summary from an original
     else if (f === 'email' || f === 'phone' || f === 'full_name' || f === 'owner_id' || f === 'pan') from = options.find((o) => o.id === primary)?.id ?? options[0]?.id ?? null;
     else from = order.find((id) => options.some((o) => o.id === id)) ?? null;
     return { field: f, chosen: from === null ? null : byId.get(from)[f], from, options: options.map((o) => ({ id: o.id, value: typeof o.value === 'string' && o.value.length > 200 ? o.value.slice(0, 200) + '…' : o.value })) };
@@ -348,7 +354,9 @@ export async function mergePlan(primary: number, others: number[], useAi = false
   const consent_status = people.some((p) => p.consent_status === 'withdrawn') ? 'withdrawn' : people.some((p) => p.consent_status === 'given') ? 'given' : 'pending';
 
   // employment: union, then collapse entries that are the same job
-  const jobs = await q('SELECT * FROM employment_entries WHERE person_id = ANY($1) ORDER BY start_date DESC NULLS LAST', [all]);
+  // work history comes from original resumes when there are any (repurposed copies retitle jobs for the client JD)
+  const fromOriginals = all.filter((id) => byId.get(id).profile_basis !== 'repurposed');
+  const jobs = await q('SELECT * FROM employment_entries WHERE person_id = ANY($1) ORDER BY start_date DESC NULLS LAST', [fromOriginals.length ? fromOriginals : all]);
   let employment = collapseJobs(jobs);
   let ai_used = false;
   if (useAi && llmEnabled() && jobs.length > 1) {
@@ -434,6 +442,7 @@ export async function mergeCluster(primary: number, others: number[], opts: { ch
     status: plan.status, consent_status: plan.consent_status, certifications: plan.certifications, education: JSON.stringify(plan.education), tags: plan.tags,
     whatsapp_opt_in: people.some((p) => p.whatsapp_opt_in), primary_stack: [...new Set(people.flatMap((p) => p.primary_stack ?? []))].slice(0, 8),
     merged_from: [...new Set([...people.flatMap((p) => p.merged_from ?? []), ...plan.others])], needs_review: false, updated_at: new Date(),
+    profile_basis: people.some((p) => p.profile_basis === 'original') ? 'original' : people.some((p) => p.profile_basis === 'repurposed') ? 'repurposed' : null,
     consent_at: people.map((p) => p.consent_at).filter(Boolean).sort()[0] ?? null,
   });
   const client = await pool.connect();
@@ -457,8 +466,12 @@ export async function mergeCluster(primary: number, others: number[], opts: { ch
       await client.query(`INSERT INTO employment_entries (person_id, employer, title, start_date, end_date, employment_type, work_mode, location, description) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)`,
         [primary, j.employer, j.title, j.start_date, j.end_date, j.employment_type, j.work_mode, j.location, j.description]);
     }
+    const repIds = ids.filter((id) => byId.get(id).profile_basis === 'repurposed' && byId.get(primary).profile_basis !== 'repurposed');
+    const origIds = ids.filter((id) => !repIds.includes(id));
+    // skills only listed on a repurposed copy are kept but marked, without claiming experience
+    await client.query(`INSERT INTO person_skills (person_id, skill, months, source, confidence) SELECT DISTINCT $2::int, skill, 0, 'repurposed', 0.5 FROM person_skills WHERE person_id = ANY($1) ON CONFLICT (person_id, skill) DO NOTHING`, [repIds, primary]);
     await client.query(`INSERT INTO person_skills (person_id, skill, months, last_used, source, confidence) SELECT $2, skill, max(months), max(last_used), min(source), max(confidence) FROM person_skills WHERE person_id = ANY($1) GROUP BY skill
-      ON CONFLICT (person_id, skill) DO UPDATE SET months = GREATEST(person_skills.months, EXCLUDED.months), last_used = GREATEST(person_skills.last_used, EXCLUDED.last_used), confidence = GREATEST(person_skills.confidence, EXCLUDED.confidence)`, [ids, primary]);
+      ON CONFLICT (person_id, skill) DO UPDATE SET months = GREATEST(person_skills.months, EXCLUDED.months), last_used = GREATEST(person_skills.last_used, EXCLUDED.last_used), confidence = GREATEST(person_skills.confidence, EXCLUDED.confidence)`, [origIds, primary]);
     await client.query(`UPDATE dedupe_pairs SET status = 'merged', decided_by = $2, updated_at = now() WHERE (a = ANY($1) OR b = ANY($1)) AND (a = ANY($3) OR b = ANY($3))`, [ids, opts.userId ?? null, [primary, ...ids]]);
     await client.query('DELETE FROM persons WHERE id = ANY($1)', [ids]);
     await client.query(`UPDATE documents SET status = 'processed', error = NULL WHERE person_id = $1 AND status = 'review' AND error LIKE 'Possible duplicate%'`, [primary]);

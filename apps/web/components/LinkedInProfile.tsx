@@ -1,7 +1,7 @@
 'use client';
 import { useState } from 'react';
 import Link from 'next/link';
-import { api } from '@/lib/api';
+import { api, fileUrl } from '@/lib/api';
 import { Alert, Badge, Button, Field, Modal, date, inr, useAction, useApi, useForm } from '@/lib/ui';
 import { Avatar, OrgLogo } from '@/components/Profile';
 
@@ -103,6 +103,18 @@ export function LinkedInProfile({ data, onChanged, canEdit, finance, compact }: 
               </div>
             </div>))}
         </div></div>
+
+        {x?.submitted_roles?.length > 0 && <div className="li-card"><div className="li-body">
+          <h2 className="li-h">Selected for</h2>
+          <p className="small muted" style={{ marginTop: -6 }}>From your role folders. {x.profile_basis === 'repurposed' ? 'Only a repurposed resume is on file, so this profile comes from it: add the original resume for accurate details.' : 'This profile is built from the original resume; repurposed versions are kept here.'}</p>
+          {x.submitted_roles.map((r: any) => (
+            <div key={r.role_folder} className="li-exp"><OrgLogo name={r.role_name} size={40} /><div style={{ minWidth: 0 }}>
+              <div className="li-t">{r.role_name}</div>
+              <div className="li-d">{r.role_folder}{r.at ? ` · ${date(r.at)}` : ''}</div>
+              <div className="small" style={{ marginTop: 4 }}>{r.documents.map((d: any) => <span key={d.id} style={{ marginRight: 10 }}>
+                <Badge tone={d.variant === 'original' ? 'green' : 'violet'}>{d.variant === 'original' ? 'original' : 'repurposed'}</Badge> <a href={fileUrl(`/documents/${d.id}/file`)} target="_blank" rel="noreferrer">{d.filename}</a></span>)}</div>
+            </div></div>))}
+        </div></div>}
 
         {(p.education ?? []).length > 0 && <div className="li-card"><div className="li-body">
           <h2 className="li-h">Education</h2>

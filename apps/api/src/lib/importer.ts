@@ -42,7 +42,9 @@ async function* walkDrive(drive: drive_v3.Drive, folderId: string, prefix = ''):
       q: `'${folderId}' in parents and trashed = false`, pageSize: 200, pageToken,
       fields: 'nextPageToken, files(id, name, mimeType, modifiedTime, size)', supportsAllDrives: true, includeItemsFromAllDrives: true,
     });
-    for (const f of res.data.files ?? []) {
+    const { ORIGINALS_DIR } = await import('./folders.js');
+    const files = [...(res.data.files ?? [])].sort((a, b) => Number(b.mimeType === FOLDER && ORIGINALS_DIR.test(b.name ?? '')) - Number(a.mimeType === FOLDER && ORIGINALS_DIR.test(a.name ?? '')));
+    for (const f of files) {
       if (f.mimeType === FOLDER) yield* walkDrive(drive, f.id!, `${prefix}${f.name}/`);
       else yield { file: f, path: prefix, folderIds: [folderId] };
     }
@@ -61,7 +63,10 @@ async function downloadDrive(drive: drive_v3.Drive, f: drive_v3.Schema$File): Pr
 }
 
 async function* walkLocal(root: string, rel = ''): AsyncGenerator<{ abs: string; name: string; path: string }> {
-  for (const e of await fs.readdir(path.join(root, rel), { withFileTypes: true })) {
+  const { ORIGINALS_DIR } = await import('./folders.js');
+  const entries = (await fs.readdir(path.join(root, rel), { withFileTypes: true }))
+    .sort((a, b) => Number(b.isDirectory() && ORIGINALS_DIR.test(b.name)) - Number(a.isDirectory() && ORIGINALS_DIR.test(a.name)));
+  for (const e of entries) {
     if (e.name.startsWith('.')) continue;
     if (e.isDirectory()) yield* walkLocal(root, path.join(rel, e.name));
     else yield { abs: path.join(root, rel, e.name), name: e.name, path: rel ? rel.split(path.sep).join('/') + '/' : '' };
@@ -100,6 +105,8 @@ export async function runImportJob(jobId: number) {
       }
     }
     await update('import_jobs', jobId, { status: 'done', counts, finished_at: new Date() });
+    const { startTask } = await import('./tasks.js');
+    await startTask('dedupe_scan', { importJobId: jobId }).catch(() => undefined); // links repurposed resumes to originals first
   } catch (e: any) {
     await update('import_jobs', jobId, { status: 'failed', counts, error: String(e?.message ?? e).slice(0, 500), finished_at: new Date() });
   }

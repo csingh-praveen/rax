@@ -40,7 +40,7 @@ export default function PersonDetail({ params }: { params: Promise<{ id: string 
         <div className="grid g2">
           <Card title="Source documents" pad={false}>
             {data.documents.length ? <table className="t"><tbody>{data.documents.map((d: any) => (
-              <tr key={d.id}><td><a href={fileUrl(`/documents/${d.id}/file`)} target="_blank" rel="noreferrer">{d.filename}</a><div className="small muted">{d.source}{d.source_path ? ` · ${d.source_path}` : ''} · {date(d.created_at)}</div></td>
+              <tr key={d.id}><td><a href={fileUrl(`/documents/${d.id}/file`)} target="_blank" rel="noreferrer">{d.filename}</a>{d.variant && <> <Badge tone={d.variant === 'original' ? 'green' : 'violet'}>{d.variant === 'original' ? 'original resume' : `repurposed for ${d.role_name}`}</Badge></>}<div className="small muted">{d.source}{d.source_path ? ` · ${d.source_path}` : ''} · {date(d.created_at)}</div></td>
                 <td><Badge tone={d.sensitive ? 'red' : 'blue'}>{d.doc_class ?? 'unclassified'}</Badge></td><td><Badge>{d.status}</Badge></td></tr>))}</tbody></table> : <Empty>No documents</Empty>}
           </Card>
           <Card title="Generated resumes" pad={false}>

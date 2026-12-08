@@ -191,7 +191,9 @@ async function roleInput(personId: number): Promise<RoleInput | null> {
   if (!p) return null;
   const emp = await q('SELECT title FROM employment_entries WHERE person_id = $1 ORDER BY end_date DESC NULLS FIRST, start_date DESC NULLS LAST LIMIT 4', [personId]);
   const skills = await q('SELECT skill, months FROM person_skills WHERE person_id = $1', [personId]);
-  return { titles: [p.current_designation, p.headline, ...emp.map((e) => e.title)].filter(Boolean), skills: skills.map((s) => ({ skill: s.skill, months: Number(s.months) })) };
+  // the role folders the person was selected for are as telling as a past job title
+  const folders = (await q(`SELECT DISTINCT role_name FROM documents WHERE person_id = $1 AND role_name IS NOT NULL`, [personId])).map((r) => r.role_name);
+  return { titles: [p.current_designation, p.headline, ...emp.map((e) => e.title), ...folders].filter(Boolean), skills: skills.map((s) => ({ skill: s.skill, months: Number(s.months) })) };
 }
 
 /** Rule-based classification; leaves AI- and manually-set roles alone unless forced. */
