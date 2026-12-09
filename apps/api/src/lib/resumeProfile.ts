@@ -102,7 +102,7 @@ const MON = '(?:jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)[a-z]*\\.?'
 const DATE = `(?:${MON}\\s*['’]?\\s*\\d{2,4}|\\d{1,2}[\\/\\-.]\\d{2,4}|(?:19|20)\\d{2})`;
 export const RANGE_RE = new RegExp(`(${DATE})\\s*(?:-|–|—|to|till|until)\\s*(${DATE}|present|current|now|till date|to date|date|ongoing)`, 'i');
 const MONTHS = ['jan', 'feb', 'mar', 'apr', 'may', 'jun', 'jul', 'aug', 'sep', 'oct', 'nov', 'dec'];
-function toDate(s: string): string | null {
+export function toDate(s: string): string | null {
   const t = s.trim().toLowerCase();
   if (/present|current|now|date|ongoing/.test(t)) return null;
   let m = t.match(new RegExp(`^(${MON})\\s*['’]?\\s*(\\d{2,4})$`, 'i'));

@@ -62,20 +62,24 @@ function StageTab({ sub, requirement, onChanged }: any) {
 function ResumeTab({ sub, requirement, onChanged }: any) {
   const templates = useApi<any[]>('/resume-templates');
   const [template, setTemplate] = useState('standard');
-  const [useAi, setUseAi] = useState(true);
+  const [useAi, setUseAi] = useState(false);
+  const [contact, setContact] = useState({ phone: false, email: false, linkedin: false });
   const [out, setOut] = useState<any>(null);
   const a = useAction();
-  const gen = () => a.run(async () => { setOut(await api('/resumes/generate', { body: { person_id: sub.person_id, requirement_id: requirement.id, submission_id: sub.id, template, use_ai: useAi } })); onChanged(); });
+  const gen = () => a.run(async () => { setOut(await api('/resumes/generate', { body: { person_id: sub.person_id, requirement_id: requirement.id, submission_id: sub.id, template, use_ai: useAi, contact } })); onChanged(); });
   return (
     <div className="stack">
       <Alert>{a.error}</Alert>
       <div className="row">
         <select style={{ width: 260 }} value={template} onChange={(e) => setTemplate(e.target.value)}>{(templates.data ?? []).map((t) => <option key={t.id} value={t.id}>{t.label}</option>)}</select>
-        <label className="row small"><input type="checkbox" checked={useAi} onChange={(e) => setUseAi(e.target.checked)} /> AI rephrasing (when configured)</label>
+        <label className="row small"><input type="checkbox" checked={contact.phone} onChange={(e) => setContact({ ...contact, phone: e.target.checked })} /> Phone</label>
+        <label className="row small"><input type="checkbox" checked={contact.email} onChange={(e) => setContact({ ...contact, email: e.target.checked })} /> Email</label>
+        <label className="row small"><input type="checkbox" checked={contact.linkedin} onChange={(e) => setContact({ ...contact, linkedin: e.target.checked })} /> LinkedIn</label>
+        <label className="row small"><input type="checkbox" checked={useAi} onChange={(e) => setUseAi(e.target.checked)} /> AI polish (uses credits)</label>
         <Button kind="primary" busy={a.busy} onClick={gen}>Generate resume</Button>
         {sub.resume_version_id && !out && <a className="btn" href={fileUrl(`/resumes/${sub.resume_version_id}/file`)}>Download last version</a>}
       </div>
-      <p className="small muted">The source resume comes from the candidate&apos;s latest uploaded or imported resume (or LinkedIn PDF export). Facts are never added: skills, employers and dates come only from the profile.</p>
+      <p className="small muted">Built from the candidate&apos;s full imported resume and aligned with this JD. Skills, employers and dates come only from the profile; where a role has no project in the source, a generic project is added and listed below for review.</p>
       {out && (
         <div className="grid g2">
           <div>
@@ -88,9 +92,10 @@ function ResumeTab({ sub, requirement, onChanged }: any) {
           </div>
           <div className="card card-body small" style={{ maxHeight: 420, overflow: 'auto' }}>
             <b style={{ fontSize: 16 }}>{out.content.header.name}</b><div className="muted">{out.content.header.headline}</div>
-            <p>{out.content.summary}</p>
-            <b>Key skills</b><div className="chips" style={{ margin: '4px 0 10px' }}>{out.content.skills.relevant.map((s: any) => <span key={s.skill} className="chip">{s.skill}{s.years ? ` · ${s.years}y` : ''}</span>)}</div>
-            {out.content.experience.map((e: any, i: number) => <div key={i} style={{ marginBottom: 8 }}><b>{e.title} – {e.employer}</b><ul style={{ margin: '4px 0' }}>{e.bullets.map((b: string, j: number) => <li key={j}>{b}</li>)}</ul></div>)}
+            <ul>{out.content.summary.map((s: string, i: number) => <li key={i}>{s}</li>)}</ul>
+            <b>Technical skills</b>{out.content.skills.map((g: any) => <div key={g.category}><span className="muted">{g.category}:</span> {g.items.join(', ')}</div>)}
+            {out.content.experience.map((e: any, i: number) => <div key={i} style={{ margin: '8px 0' }}><b>{e.title} – {e.employer}</b><ul style={{ margin: '4px 0' }}>{e.responsibilities.map((b: string, j: number) => <li key={j}>{b}</li>)}</ul>
+              {e.projects.map((p: any, k: number) => <div key={k} style={{ marginLeft: 12 }}>📁 <b>{p.name}</b>{p.generic && <span className="pill" style={{ marginLeft: 6 }}>generic</span>}{p.client ? ` · ${p.client}` : ''}</div>)}</div>)}
           </div>
         </div>
       )}

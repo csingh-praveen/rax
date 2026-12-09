@@ -395,9 +395,37 @@ export default async function recruitingRoutes(app: FastifyInstance) {
     const b = req.body as any;
     let personId = Number(b.person_id);
     if (b.document_id) { const d = await one('SELECT person_id FROM documents WHERE id = $1', [Number(b.document_id)]); personId = d?.person_id ?? personId; }
-    const out = await buildTailoredResume(personId, b.requirement_id ? Number(b.requirement_id) : null, b.template ?? 'standard', b.use_ai !== false);
+    const contact = b.contact ?? { phone: true, email: true, linkedin: true };
+    const out = await buildTailoredResume(personId, b.requirement_id ? Number(b.requirement_id) : null, b.template ?? 'standard', b.use_ai === true, contact);
     if (b.submission_id) await update('submissions', Number(b.submission_id), { resume_version_id: out.version.id });
-    return { id: out.version.id, content: out.content, changes: out.changes, filename: out.filename };
+    return { id: out.version.id, content: out.content, changes: out.changes, filename: out.filename, generic_projects: out.generic_projects };
+  });
+  // Export the detailed, JD-aligned Word resumes of chosen (by default: shortlisted) candidates of a requirement
+  app.post('/requirements/:id/export-resumes', { preHandler: canRecruit }, async (req, reply) => {
+    const id = Number((req.params as any).id);
+    const b = (req.body ?? {}) as any;
+    const r = await one('SELECT id FROM requirements WHERE id = $1', [id]);
+    if (!r) return reply.code(404).send({ error: 'Requirement not found' });
+    const subs = b.submission_ids?.length
+      ? await q('SELECT id, person_id FROM submissions WHERE requirement_id = $1 AND id = ANY($2::int[]) ORDER BY match_score DESC NULLS LAST', [id, b.submission_ids.map(Number)])
+      : await q('SELECT id, person_id FROM submissions WHERE requirement_id = $1 AND stage = ANY($2::text[]) ORDER BY match_score DESC NULLS LAST', [id, b.stages ?? ['shortlisted']]);
+    if (!subs.length) return reply.code(400).send({ error: 'No shortlisted candidates to export. Shortlist candidates first, or pick them in the list.' });
+    if (subs.length > 200) return reply.code(400).send({ error: 'Export at most 200 resumes at a time.' });
+    const { exportResumes } = await import('../lib/resumegen.js');
+    const out = await exportResumes(id, subs.map((s) => s.person_id), {
+      template: b.template ?? 'standard', useAi: b.use_ai === true, combine: b.combine === true,
+      contact: { phone: !!b.contact?.phone, email: !!b.contact?.email, linkedin: !!b.contact?.linkedin },
+    }, new Map(subs.map((s) => [s.person_id, s.id])));
+    const ex = await insert('resume_exports', { requirement_id: id, file_path: out.path, filename: out.filename, created_by: req.user!.id,
+      options: { template: b.template ?? 'standard', contact: b.contact ?? {}, use_ai: b.use_ai === true, combine: b.combine === true, count: out.items.length } });
+    return { id: ex.id, filename: out.filename, items: out.items.map((i) => ({ ...i, changes: i.changes.filter((c: any) => ['generic project', 'projects', 'ai'].includes(c.section)) })) };
+  });
+  app.get('/resume-exports/:id/file', async (req, reply) => {
+    const ex = await one('SELECT * FROM resume_exports WHERE id = $1', [Number((req.params as any).id)]);
+    if (!ex) return reply.code(404).send({ error: 'Not found' });
+    const type = ex.filename.endsWith('.zip') ? 'application/zip' : 'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
+    reply.header('content-type', type).header('content-disposition', `attachment; filename="${ex.filename}"`);
+    return reply.send(await readFile(ex.file_path));
   });
   app.post('/resumes/:id/approve', { preHandler: canRecruit }, async (req) => update('resume_versions', Number((req.params as any).id), { approved_by: req.user!.id, approved_at: new Date() }));
   app.get('/resumes/:id/file', async (req, reply) => {

@@ -5,6 +5,7 @@ import { api } from '@/lib/api';
 import { Alert, Badge, Button, Card, Loading, Page, Tabs, inr, rate, years, useApi } from '@/lib/ui';
 import { RequirementForm } from '@/components/RequirementForm';
 import { SubmissionModal, STAGES } from '@/components/SubmissionModal';
+import { ExportResumes } from '@/components/ExportResumes';
 import { SearchStrings } from '@/components/SearchStrings';
 import { SearchPanel, criteriaFromRequirement } from '@/components/SearchPanel';
 import { UploadResumes } from '@/components/UploadResumes';
@@ -20,6 +21,7 @@ export default function RequirementDetail({ params }: { params: Promise<{ id: st
   const [edit, setEdit] = useState(false);
   const [upload, setUpload] = useState(false);
   const [subId, setSubId] = useState<number | null>(null);
+  const [exporting, setExporting] = useState(false);
   if (error) return <Page title="Requirement"><Alert>{error}</Alert></Page>;
   if (!data) return <Page title="Requirement"><Loading /></Page>;
   const r = data.requirement;
@@ -28,7 +30,7 @@ export default function RequirementDetail({ params }: { params: Promise<{ id: st
   const timing = timingLabel(r);
   return (
     <Page title={r.title} subtitle={<><Link href={`/clients/${r.client_id}`}>{r.client}</Link> · SPOC {r.spoc ?? '—'} · {r.positions} position(s) · {rate(r.bill_rate, r.rate_unit)}{timing && <> · 🕒 {timing}</>}</>}
-      actions={<><Badge>{r.priority}</Badge><Badge>{r.status}</Badge><Button onClick={() => setUpload(true)}>Upload resumes</Button><Button onClick={() => setEdit(true)}>Edit</Button></>}>
+      actions={<><Badge>{r.priority}</Badge><Badge>{r.status}</Badge><Button onClick={() => setExporting(true)}>Export resumes (Word)</Button><Button onClick={() => setUpload(true)}>Upload resumes</Button><Button onClick={() => setEdit(true)}>Edit</Button></>}>
       <Tabs value={tab} onChange={setTab} tabs={[{ id: 'pipeline', label: `Pipeline (${data.pipeline.length})` }, { id: 'suggested', label: 'Suggested candidates' }, { id: 'search', label: 'Find candidates' }, { id: 'jd', label: 'Job description' }]} />
       {tab === 'pipeline' && (
         <div className="kanban">
@@ -72,6 +74,7 @@ export default function RequirementDetail({ params }: { params: Promise<{ id: st
       </>)}
       {edit && <RequirementForm initial={r} onClose={() => setEdit(false)} onSaved={() => { setEdit(false); reload(); }} />}
       {upload && <UploadResumes requirementId={r.id} onClose={() => { setUpload(false); reload(); }} onDone={reload} />}
+      {exporting && <ExportResumes requirement={r} pipeline={data.pipeline} onClose={() => setExporting(false)} onDone={reload} />}
       {sub && <SubmissionModal sub={sub} requirement={r} onClose={() => setSubId(null)} onChanged={reload} />}
     </Page>
   );

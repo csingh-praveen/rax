@@ -498,3 +498,23 @@ test('resume structure: "Project #1" blocks inside a role, labels inside project
   assert.deepEqual(p.skills.map((g) => g.category), ['SAP Modules', 'Technical']);
   assert.deepEqual(p.sections.map((s) => s.title), ['Achievements']);
 });
+
+test('client resume: real projects kept under their employer, generic project only where the source has none', async () => {
+  const { ingestFile } = await import('../src/lib/ingest.js');
+  const { buildResumeContent } = await import('../src/lib/resumegen.js');
+  const r = await ingestFile(fs.readFileSync(new URL('./fixtures/resume_kiran_projects.txt', import.meta.url)), 'Kiran_P.txt', { source: 'upload' } as any, 'text/plain');
+  const client = await db.insert('clients', { name: 'Gen Bank' });
+  const reqRow = await db.insert('requirements', { client_id: client.id, title: 'Java Microservices Lead', must_skills: ['Java', 'Kafka', 'Spring Boot'], nice_skills: ['Azure'], jd_text: 'Java Kafka Spring Boot lead' });
+  const { content, changes } = await buildResumeContent(r.personId!, reqRow.id, { contact: { phone: false, email: true, linkedin: false } });
+  assert.equal(content.header.title, 'Java Microservices Lead');
+  assert.equal(content.header.phone, undefined); assert.ok(content.header.email);
+  const cap = content.experience.find((e) => /Capgemini/.test(e.employer ?? ''))!;
+  assert.deepEqual(cap.projects.map((p) => [p.name, p.client, !!p.generic]), [['Core Banking Modernisation', 'HDFC Bank', false], ['Payments Hub', 'Barclays', false]]);
+  const infy = content.experience.find((e) => /Infosys/.test(e.employer ?? ''))!;
+  assert.equal(infy.projects.length, 1); assert.ok(infy.projects[0].generic);
+  assert.ok(changes.some((c) => c.section === 'generic project' && /Infosys/.test(c.change)));
+  assert.deepEqual(content.key_skills.slice(0, 3), ['Java', 'Kafka', 'Spring Boot']);
+  assert.ok(content.summary[1].includes('Java') && content.summary[1].includes('Kafka'));
+  assert.equal(content.experience.length, 3);
+  assert.ok(content.education.length && content.certifications.length === 2);
+});

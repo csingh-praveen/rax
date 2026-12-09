@@ -165,7 +165,10 @@ test('shortlist: margin computed, low-margin offer blocked for recruiters until 
 
 test('resume generation: JD-relevant skills first, DOCX output, anonymised template hides contact', async () => {
   const g = (await call('POST', '/resumes/generate', { person_id: ctx.ananya, requirement_id: ctx.req.id, template: 'standard', submission_id: ctx.sub.id })).body;
-  assert.equal(g.content.skills.relevant[0].skill, ctx.req.must_skills.find((s: string) => g.content.skills.relevant.some((r: any) => r.skill === s)));
+  // the first skills row is the JD skills the candidate has, in JD order
+  assert.equal(g.content.skills[0].category, 'Key skills for this role');
+  assert.equal(g.content.key_skills[0], ctx.req.must_skills.find((s: string) => g.content.key_skills.includes(s)));
+  assert.ok(g.content.experience.length >= 1 && g.content.experience.every((e: any) => e.projects.length >= 1), 'every role has at least one project');
   assert.ok(g.content.jd_coverage.every((c: any) => c.present || ['Agile', 'OTBI'].includes(c.skill)));
   assert.equal(g.content.header.email, 'ananya.rao@example.com');
   const file = await app.inject({ method: 'GET', url: `/resumes/${g.id}/file`, headers: H() });
@@ -173,6 +176,28 @@ test('resume generation: JD-relevant skills first, DOCX output, anonymised templ
   const anon = (await call('POST', '/resumes/generate', { person_id: ctx.ananya, requirement_id: ctx.req.id, template: 'anonymised' })).body;
   assert.equal(anon.content.header.email, undefined);
   assert.match(anon.content.header.name, /^Candidate A\. R\.$/);
+});
+
+test('bulk export: shortlisted candidates as JD-aligned Word resumes, contact details only when chosen', async () => {
+  const JSZip = (await import('jszip')).default;
+  await call('PATCH', `/submissions/${ctx.sub.id}`, { stage: 'shortlisted' });
+  const none = await call('POST', `/requirements/${ctx.req.id}/export-resumes`, { stages: ['joined'] });
+  assert.equal(none.status, 400);
+  const ex = (await call('POST', `/requirements/${ctx.req.id}/export-resumes`, { contact: { phone: true, email: false, linkedin: false } })).body;
+  assert.equal(ex.items.length, 1);
+  assert.match(ex.filename, /\.docx$/);
+  const f = await app.inject({ method: 'GET', url: `/resume-exports/${ex.id}/file`, headers: H() });
+  const xml = await (await JSZip.loadAsync(f.rawPayload)).file('word/document.xml')!.async('string');
+  const text = xml.replace(/<[^>]+>/g, '');
+  assert.match(text, /PROFESSIONAL SUMMARY/); assert.match(text, /TECHNICAL SKILLS/); assert.match(text, /PROFESSIONAL EXPERIENCE/);
+  assert.match(text, /Project/);
+  assert.ok(!text.includes('ananya.rao@example.com'), 'email left out');
+  assert.match(text, /Phone:/);
+  // two people, zip
+  const two = (await call('POST', `/requirements/${ctx.req.id}/export-resumes`, { submission_ids: (await call('GET', `/requirements/${ctx.req.id}`)).body.pipeline.map((s: any) => s.id), contact: { email: true } })).body;
+  const z = await app.inject({ method: 'GET', url: `/resume-exports/${two.id}/file`, headers: H() });
+  if (two.items.length > 1) { assert.match(two.filename, /\.zip$/); assert.equal(Object.keys((await JSZip.loadAsync(z.rawPayload)).files).length, two.items.length); }
+  await call('PATCH', `/submissions/${ctx.sub.id}`, { stage: 'submitted' });
 });
 
 test('interviews: reminders scheduled, sent, rescheduled, WhatsApp reply confirms', async () => {
