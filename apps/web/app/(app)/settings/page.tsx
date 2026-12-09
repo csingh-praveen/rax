@@ -38,6 +38,7 @@ export default function SettingsPage() {
         </Card>
         <div className="stack">
           <InvoiceTemplates canEdit={isAdmin || getUser()?.role === 'finance'} />
+          <ResumeTemplate canEdit={getUser()?.role !== 'finance'} />
           <Card title="Integrations">
             <table className="t"><tbody>
               {[['llm', 'AI resume parsing & rewriting', 'ANTHROPIC_API_KEY'], ['whatsapp', 'WhatsApp Cloud API', 'WHATSAPP_TOKEN, WHATSAPP_PHONE_NUMBER_ID'], ['sms', 'SMS (MSG91, DLT templates)', 'MSG91_AUTH_KEY, SMS_FLOWS'], ['email', 'Email (SMTP)', 'SMTP_HOST, SMTP_USER, SMTP_PASS'], ['googleDrive', 'Google Drive import', 'GOOGLE_SERVICE_ACCOUNT_FILE']].map(([k, l, env]) => (
@@ -94,6 +95,24 @@ function InvoiceTemplates({ canEdit }: { canEdit: boolean }) {
         <table className="t"><tbody>{data.placeholders.map((p: any) => <tr key={p.key}><td className="mono small">{p.key.split(' / ').map((k: string) => `{{${k}}}`).join(' ')}</td><td className="small">{p.label}</td></tr>)}</tbody></table>
       </div>}
       {upload && <UploadTemplate onClose={() => setUpload(false)} onSaved={() => { setUpload(false); reload(); }} />}
+    </Card>
+  );
+}
+
+function ResumeTemplate({ canEdit }: { canEdit: boolean }) {
+  const { data, error, reload } = useApi('/resume-template');
+  const file = useRef<HTMLInputElement>(null);
+  const a = useAction();
+  const upload = (f?: File) => f && a.run(async () => { const fd = new FormData(); fd.append('file', f); await api('/resume-template', { form: fd }); reload(); });
+  return (
+    <Card title="Resume template (Word)" actions={canEdit && <>
+      <input ref={file} type="file" accept=".docx" hidden onChange={(e) => { upload(e.target.files?.[0]); e.target.value = ''; }} />
+      <Button small busy={a.busy} onClick={() => file.current?.click()}>Upload template</Button>
+      {data?.custom && <Button small kind="ghost" onClick={() => confirm('Go back to the built-in Vermis template?') && a.run(async () => { await api('/resume-template', { method: 'DELETE' }); reload(); })}>Use built-in</Button>}</>}>
+      <Alert>{error ?? a.error}</Alert>
+      <p className="small" style={{ marginTop: 0 }}>Exported resumes use <b>{data?.filename ?? '…'}</b>{data?.custom ? ' (uploaded)' : ''}.
+        The template gives the page set-up, header and logo, fonts and styles. RAX writes the resume body in the same layout: name, title, summary, key achievements, skills table, experience with projects, education, certifications.</p>
+      <div className="row"><a className="btn small" href={fileUrl('/resume-template/file')}>Download template</a><a className="btn small" href={fileUrl('/resume-template/sample')}>Sample resume</a></div>
     </Card>
   );
 }

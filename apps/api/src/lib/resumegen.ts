@@ -3,23 +3,20 @@
  * employment history with the projects done under each employer (a generic project is written where the source has
  * none, and flagged for review), certifications and education. Rules only; AI rephrasing only when asked.
  */
-import {
-  Document, Packer, Paragraph, TextRun, AlignmentType, BorderStyle, Table, TableRow, TableCell, WidthType, ShadingType,
-  Footer, PageNumber, TableLayoutType, TabStopType, type ISectionOptions,
-} from 'docx';
 import JSZip from 'jszip';
 import { q, one, insert } from '../db/index.js';
 import { findSkills, findMention, practiceOf, canonicalSkill } from './skills.js';
 import { saveFile } from './storage.js';
 import { llmEnabled, llmJson } from './llm.js';
 import { getSettings } from './settings.js';
+import { renderFromTemplate } from './resumeDocx.js';
 import { resumeProfileOf, experienceWithDetails } from './profile.js';
 import { RANGE_RE, toDate } from './resumeProfile.js';
 
 export type Template = 'standard' | 'anonymised' | 'client_minimal';
 export const TEMPLATES: { id: Template; label: string; description: string }[] = [
-  { id: 'standard', label: 'Company branded', description: 'Your company name on every page; contact details as you choose' },
-  { id: 'client_minimal', label: 'Client format (plain)', description: 'No company branding; contact details as you choose' },
+  { id: 'standard', label: 'Company template (with logo header)', description: 'Your Word template with its header and logo; contact details as you choose' },
+  { id: 'client_minimal', label: 'Company template without header', description: 'Same layout without the logo header; contact details as you choose' },
   { id: 'anonymised', label: 'Anonymised', description: 'Initials only, no contact details, current employer hidden' },
 ];
 export interface ContactOptions { phone?: boolean; email?: boolean; linkedin?: boolean }
@@ -30,11 +27,12 @@ export interface ResumeProject {
 }
 export interface ResumeJob {
   title?: string; employer?: string; start?: string | null; end?: string | null; location?: string;
-  responsibilities: string[]; environment: string[]; projects: ResumeProject[];
+  role_summary?: string; responsibilities: string[]; environment: string[]; projects: ResumeProject[];
 }
 export interface ResumeContent {
   v: 2;
-  header: { name: string; title?: string; email?: string; phone?: string; linkedin?: string; location?: string; experience?: string; submittedBy?: string };
+  header: { name: string; title?: string; subtitle?: string; keywords?: string[]; facts?: string; contact?: string[];
+    email?: string; phone?: string; linkedin?: string; location?: string; experience?: string; submittedBy?: string };
   target?: { requirement: string; client?: string };
   summary: string[];
   skills: { category: string; items: string[] }[];
@@ -42,6 +40,10 @@ export interface ResumeContent {
   experience: ResumeJob[];
   certifications: string[];
   education: string[];
+  achievements?: string[];
+  awards?: string[];
+  affiliations?: string[];
+  additional?: { label: string; value: string }[];
   jd_coverage: { skill: string; present: boolean }[];
 }
 
@@ -150,7 +152,10 @@ export async function buildResumeContent(personId: number, requirementId: number
   const experience: ResumeJob[] = jobs.map((j: any) => {
     const d = j.details;
     const rawLines: string[] = d ? d.lines : String(j.description ?? '').split('\n');
-    const responsibilities = byRelevance(uniq(rawLines.map(clean).filter((l) => l.length > 3 && !/^(project|client|environment|duration)\s*:/i.test(l))).map(sentence));
+    const own = uniq(rawLines.map(clean).filter((l) => l.length > 3 && !/^(project|client|environment|duration)\s*:/i.test(l))).map(sentence);
+    // a long opening line of a role with several lines reads as its "Role Summary", like the template
+    const role_summary = own.length >= 3 && own[0].length > 70 ? own[0] : undefined;
+    const responsibilities = byRelevance(role_summary ? own.slice(1) : own);
     const environment: string[] = uniq((d?.technologies ?? []).map(clean).filter(Boolean));
     const projects: ResumeProject[] = (d?.projects ?? []).map((p: any) => ({
       name: clean(p.name ?? '') || (p.client ? `${p.client} engagement` : 'Project'), client: p.client, duration: p.duration, role: p.role, team_size: p.team_size, domain: p.domain,
@@ -170,14 +175,14 @@ export async function buildResumeContent(personId: number, requirementId: number
       genericCount++;
       changes.push({ section: 'generic project', change: `No project in the source for ${j.title ?? 'the role'} at ${j.employer ?? 'this employer'}: added a generic "${g.name}" project. Review before sending.` });
     }
-    return { title: j.title ?? undefined, employer: j.employer ?? undefined, start: iso(j.start_date), end: j.end_date == null ? null : iso(j.end_date), location: j.location ?? undefined, responsibilities, environment, projects };
+    return { title: j.title ?? undefined, employer: j.employer ?? undefined, start: iso(j.start_date), end: j.end_date == null ? null : iso(j.end_date), location: j.location ?? undefined, role_summary, responsibilities, environment, projects };
   });
   if (jdSkills.length) changes.push({ section: 'experience', change: 'Responsibilities in each role ordered to lead with the JD skills' });
 
   // ---- technical skills, JD skills first in each group, then the rest
   let groups: { category: string; items: string[] }[] = (prof?.skills ?? []).map((g: any) => ({ category: g.category ?? 'Skills', items: uniq(g.items.map(clean).filter(Boolean)) as string[] }));
   const listed = new Set(groups.flatMap((g) => g.items.map((x) => canonicalSkill(x).toLowerCase())));
-  const extra = skillRows.map((s) => s.skill).filter((s) => !listed.has(s.toLowerCase()));
+  const extra = skillRows.map((s) => s.skill).filter((s) => !listed.has(s.toLowerCase()) && !keySkills.some((k) => k.toLowerCase() === s.toLowerCase()));
   if (!groups.length) {
     const byPractice = new Map<string, string[]>();
     for (const s of extra) { const k = practiceOf(s) ?? 'Other'; byPractice.set(k, [...(byPractice.get(k) ?? []), s]); }
@@ -203,7 +208,9 @@ export async function buildResumeContent(personId: number, requirementId: number
   summary.push(`${yrs ? `${yrs} of IT experience` : 'Experienced professional'}${role ? ` as ${role}` : ''}${employers.length ? `, with organisations including ${listText(employers)}` : ''}.`);
   if (must.length) summary.push(`Hands-on expertise in ${listText(must)}${req ? `, matching the core needs of the ${req.title} role` : ''}.`);
   if (nice.length) summary.push(`Also experienced with ${listText(nice)}.`);
-  const own = byRelevance(uniq([...(prof?.summary ?? []), ...(prof?.experience_intro ?? [])].map(sentence).filter((l) => l.length > 25)));
+  // the opening line already states the years: skip the resume's own "N years of experience" lines
+  const dropYears = (l: string) => (yrs ? l.replace(/^(having|with|has|over|around|about|nearly)?\s*\d+(\.\d+)?\+?\s*(years|yrs)\.?(\s+of)?(\s+(total|overall|it|industry|professional|rich))*(\s+experience)?(\s+(in|of|on|across|with))?\s*/i, 'Experienced in ').replace(/^Experienced in ([a-z])/, (m, c) => `Experienced in ${c}`) : l);
+  const own = byRelevance(uniq([...(prof?.summary ?? []), ...(prof?.experience_intro ?? [])].map(sentence).map(dropYears).filter((l) => l.length > 25)));
   summary.push(...own.slice(0, 6));
   if (clients.length) summary.push(`Delivered projects for clients such as ${listText(clients)}.`);
   const certs: string[] = uniq([...(prof?.certifications ?? []), ...(person.certifications ?? [])].map(clean).filter(Boolean));
@@ -242,11 +249,32 @@ SOURCE: ${JSON.stringify(src).slice(0, 60000)}`, 8000);
   const anonymised = template === 'anonymised';
   const initials = String(person.full_name).split(/\s+/).filter(Boolean).map((w: string) => `${w[0].toUpperCase()}.`).join(' ');
   const education: string[] = (prof?.education?.length ? prof.education : (Array.isArray(person.education) ? person.education : []).map((e: any) => e.text ?? String(e))).map(clean).filter(Boolean);
+  // sections the template has: key achievements, awards, affiliations, additional information (from the resume only)
+  const secs = prof?.sections ?? [];
+  const linesOf = (re: RegExp) => uniq(secs.filter((x: any) => re.test(x.title)).flatMap((x: any) => x.lines.map(clean)).filter(Boolean)) as string[];
+  const awards = linesOf(/award|recogni|honou?r/i);
+  const metric = (l: string) => /\d/.test(l) && /(%|\b\d[\d,.]*\s*(x|\+|million|mn|k|crore|lakh|hours?|hrs|days|users|clients|projects|members|people|engineers|tb|gb|km)\b|\$|₹|reduc|improv|increas|sav)/i.test(l);
+  const achievements = uniq([...linesOf(/achiev|accomplish|highlight/i).map(sentence),
+    ...experience.flatMap((e) => [...e.responsibilities, ...e.projects.filter((p) => !p.generic).flatMap((p) => p.responsibilities)]).filter(metric)]).slice(0, 6);
+  const affiliations = linesOf(/affiliat|membership|volunteer/i);
+  const additional: { label: string; value: string }[] = [];
+  const langs = secs.filter((x: any) => /language/i.test(x.title)).flatMap((x: any) => x.lines).join(', ').replace(/^languages?( known)?\s*:\s*/i, '');
+  const langLine = langs || (secs.flatMap((x: any) => x.lines).find((l: string) => /^languages?( known)?\s*:/i.test(l)) ?? '').replace(/^languages?( known)?\s*:\s*/i, '');
+  if (langLine) additional.push({ label: 'Languages', value: langLine });
+  const trainings = linesOf(/training|course|workshop/i);
+  if (trainings.length) additional.push({ label: 'Training', value: trainings.join('; ') });
+  const where = [person.city, person.country].filter(Boolean).join(', ');
+  if (where) additional.push({ label: 'Location', value: `${where}${person.work_mode ? `; open to ${String(person.work_mode).replace(/_/g, ' ')} work` : ''}` });
+
   const content: ResumeContent = {
     v: 2,
     header: {
       name: anonymised ? `Candidate ${initials}` : person.full_name,
       title: req?.title ?? role,
+      subtitle: req && role && role.toLowerCase() !== String(req.title).toLowerCase() ? role : undefined,
+      keywords: (keySkills.length ? keySkills : skillRows.map((x) => x.skill)).slice(0, 8),
+      facts: [yrs && `${yrs} experience`, [person.city, person.country].filter(Boolean).join(', ')].filter(Boolean).join('  |  ') || undefined,
+      contact: [contact.phone && person.phone && `Phone: ${person.phone}`, contact.email && person.email && `Email: ${person.email}`, contact.linkedin && person.linkedin_url && `LinkedIn: ${person.linkedin_url}`].filter(Boolean) as string[],
       email: contact.email ? person.email ?? undefined : undefined,
       phone: contact.phone ? person.phone ?? undefined : undefined,
       linkedin: contact.linkedin ? person.linkedin_url ?? undefined : undefined,
@@ -257,7 +285,7 @@ SOURCE: ${JSON.stringify(src).slice(0, 60000)}`, 8000);
     target: req ? { requirement: req.title, client: req.client_name } : undefined,
     summary: sumDedup, skills, key_skills: keySkills,
     experience: anonymised ? experience.map((e, i) => (i === 0 && e.end === null ? { ...e, employer: 'Current employer (confidential)' } : e)) : experience,
-    certifications: certs, education,
+    certifications: certs, education, achievements, awards, affiliations, additional,
     jd_coverage: jdSkills.map((s) => ({ skill: s, present: keySkills.includes(s) })),
   };
   const hidden = [!contact.phone && 'phone', !contact.email && 'email', !contact.linkedin && 'LinkedIn'].filter(Boolean);
@@ -307,121 +335,33 @@ export async function exportResumes(requirementId: number, personIds: number[], 
   return { path, filename, items };
 }
 
-// ---------------------------------------------------------------- Word layout
-const ACCENT = '1F3864';
-const FONT = 'Calibri';
-const SZ = 21; // 10.5 pt
-const run = (text: string, o: { bold?: boolean; size?: number; color?: string; italics?: boolean } = {}) => new TextRun({ text, font: FONT, size: o.size ?? SZ, bold: o.bold, color: o.color, italics: o.italics });
-const para = (children: TextRun[], o: { after?: number; before?: number; align?: (typeof AlignmentType)[keyof typeof AlignmentType]; keepNext?: boolean } = {}) =>
-  new Paragraph({ children, spacing: { after: o.after ?? 60, before: o.before ?? 0 }, alignment: o.align, keepNext: o.keepNext });
-const heading = (text: string) => new Paragraph({
-  children: [run(text.toUpperCase(), { bold: true, size: 23, color: ACCENT })], spacing: { before: 260, after: 100 }, keepNext: true,
-  border: { bottom: { style: BorderStyle.SINGLE, size: 8, color: ACCENT, space: 2 } },
-});
-const bullet = (text: string, key: string[] = [], level = 0) => new Paragraph({ bullet: { level }, spacing: { after: 40 }, children: boldTerms(text, key) });
-/** Bold the JD skills inside a line. */
-function boldTerms(text: string, key: string[], size = SZ): TextRun[] {
-  if (!key.length) return [run(text, { size })];
-  const marks: { a: number; b: number }[] = [];
-  for (const k of key) {
-    const m = findMention(text, canonicalSkill(k.replace(/\s*\(.*$/, '')));
-    if (m && !marks.some((x) => m.index < x.b && m.index + m.length > x.a)) marks.push({ a: m.index, b: m.index + m.length });
-  }
-  marks.sort((x, y) => x.a - y.a);
-  const out: TextRun[] = []; let at = 0;
-  for (const { a, b } of marks) { if (a > at) out.push(run(text.slice(at, a), { size })); out.push(run(text.slice(a, b), { size, bold: true })); at = b; }
-  if (at < text.length) out.push(run(text.slice(at), { size }));
-  return out;
-}
-const NONE = { style: BorderStyle.NONE, size: 0, color: 'FFFFFF' };
-const GRID = { style: BorderStyle.SINGLE, size: 4, color: 'BFC7D5' };
-function kvTable(rows: [string, TextRun[]][], labelWidth = 22) {
-  return new Table({
-    width: { size: 100, type: WidthType.PERCENTAGE }, layout: TableLayoutType.FIXED,
-    columnWidths: [labelWidth * 100, (100 - labelWidth) * 100],
-    borders: { top: GRID, bottom: GRID, left: GRID, right: GRID, insideHorizontal: GRID, insideVertical: GRID },
-    rows: rows.map(([label, value]) => new TableRow({ children: [
-      new TableCell({ width: { size: labelWidth, type: WidthType.PERCENTAGE }, shading: { type: ShadingType.CLEAR, color: 'auto', fill: 'EEF2F8' },
-        margins: { top: 50, bottom: 50, left: 100, right: 100 }, children: [para([run(label, { bold: true, size: 20 })], { after: 0 })] }),
-      new TableCell({ width: { size: 100 - labelWidth, type: WidthType.PERCENTAGE }, margins: { top: 50, bottom: 50, left: 100, right: 100 }, children: [para(value, { after: 0 })] }),
-    ] })),
-  });
-}
-
-function candidateSection(c: ResumeContent, template: Template): ISectionOptions {
-  const key = c.key_skills;
-  const children: (Paragraph | Table)[] = [];
-  // header
-  children.push(para([run(c.header.name, { bold: true, size: 40, color: ACCENT })], { after: 20 }));
-  if (c.header.title) children.push(para([run(c.header.title, { size: 25, color: '404040' })], { after: 40 }));
-  const facts = [c.header.experience, c.header.location].filter(Boolean).join('   |   ');
-  if (facts) children.push(para([run(facts, { size: 20, color: '595959' })], { after: 20 }));
-  const contact = [c.header.phone && `Phone: ${c.header.phone}`, c.header.email && `Email: ${c.header.email}`, c.header.linkedin && `LinkedIn: ${c.header.linkedin}`].filter(Boolean) as string[];
-  if (contact.length) children.push(para([run(contact.join('   |   '), { size: 20, color: '595959' })], { after: 20 }));
-  children.push(new Paragraph({ border: { bottom: { style: BorderStyle.SINGLE, size: 12, color: ACCENT, space: 1 } }, spacing: { after: 60 }, children: [] }));
-
-  children.push(heading('Professional Summary'));
-  for (const s of c.summary) children.push(bullet(s, key));
-
-  if (c.skills.length) {
-    children.push(heading('Technical Skills'));
-    children.push(kvTable(c.skills.map((g) => [g.category, boldTerms(g.items.join(', '), key, 20)] as [string, TextRun[]]), 26));
-  }
-
-  children.push(heading('Professional Experience'));
-  c.experience.forEach((e, i) => {
-    const dates = [fmtMonth(e.start), fmtMonth(e.end)].filter(Boolean).join(' – ');
-    children.push(new Paragraph({
-      spacing: { before: i ? 220 : 60, after: 20 }, keepNext: true,
-      tabStops: [{ type: TabStopType.RIGHT, position: 10200 }],
-      children: [run(e.employer ?? 'Employer', { bold: true, size: 23 }), run(e.location ? `, ${e.location}` : '', { size: 21, color: '595959' }), new TextRun({ text: `\t${dates}`, font: FONT, size: 20, bold: true, color: '404040' })],
-    }));
-    if (e.title) children.push(para([run(e.title, { italics: true, size: 22, color: ACCENT })], { after: 60, keepNext: true }));
-    if (e.responsibilities.length) {
-      children.push(para([run('Key responsibilities', { bold: true, size: 20, color: '404040' })], { after: 30, keepNext: true }));
-      for (const r of e.responsibilities) children.push(bullet(r, key));
-    }
-    if (e.environment.length) children.push(para([run('Environment: ', { bold: true, size: 20 }), ...boldTerms(e.environment.join(', '), key, 20)], { before: 40 }));
-    e.projects.forEach((p, k) => {
-      children.push(para([run(e.projects.length > 1 ? `Project ${k + 1}: ` : 'Project: ', { bold: true, size: 21, color: ACCENT }), run(p.name, { bold: true, size: 21 })], { before: 120, after: 60, keepNext: true }));
-      const rows: [string, TextRun[]][] = [];
-      if (p.client) rows.push(['Client', [run(p.client, { size: 20 })]]);
-      if (p.duration) rows.push(['Duration', [run(p.duration, { size: 20 })]]);
-      if (p.role) rows.push(['Role', [run(p.role, { size: 20 })]]);
-      if (p.team_size) rows.push(['Team size', [run(p.team_size, { size: 20 })]]);
-      if (p.domain) rows.push(['Domain', [run(p.domain, { size: 20 })]]);
-      if (p.environment.length) rows.push(['Environment', boldTerms(p.environment.join(', '), key, 20)]);
-      if (rows.length) children.push(kvTable(rows));
-      if (p.description.length) {
-        children.push(para([run('Description', { bold: true, size: 20, color: '404040' })], { before: 80, after: 30, keepNext: true }));
-        for (const d of p.description) children.push(para(boldTerms(d, key), { after: 40 }));
-      }
-      if (p.responsibilities.length) {
-        children.push(para([run('Responsibilities', { bold: true, size: 20, color: '404040' })], { before: 60, after: 30, keepNext: true }));
-        for (const r of p.responsibilities) children.push(bullet(r, key));
-      }
-    });
-  });
-
-  if (c.certifications.length) { children.push(heading('Certifications')); for (const x of c.certifications) children.push(bullet(x, key)); }
-  if (c.education.length) { children.push(heading('Education')); for (const x of c.education) children.push(bullet(x)); }
-
-  const footerText = [c.header.submittedBy && `Submitted by ${c.header.submittedBy}`, c.target && `for ${c.target.requirement}`].filter(Boolean).join(' ');
-  return {
-    properties: { page: { size: { width: 11906, height: 16838 }, margin: { top: 850, bottom: 850, left: 850, right: 850 } } },
-    footers: { default: new Footer({ children: [new Paragraph({ alignment: AlignmentType.CENTER, children: [
-      new TextRun({ text: footerText ? `${footerText}   |   Page ` : 'Page ', font: FONT, size: 16, color: '808080' }),
-      new TextRun({ children: [PageNumber.CURRENT], font: FONT, size: 16, color: '808080' }),
-    ] })] }) },
-    children,
-  };
-  void template;
-}
-
+// ---------------------------------------------------------------- Word file from the company template
 export async function renderDocx(contents: ResumeContent[], template: Template): Promise<Buffer> {
-  const doc = new Document({
-    styles: { default: { document: { run: { font: FONT, size: SZ } } } },
-    sections: contents.map((c) => candidateSection(c, template)),
-  });
-  return Packer.toBuffer(doc);
+  const c = contents[0];
+  const footer = contents.length === 1
+    ? [c.header.name, c.header.title].filter(Boolean).join(' – ')
+    : `Candidate resumes${c.target ? ` – ${c.target.requirement}` : ''}`;
+  return renderFromTemplate(contents, { branded: template === 'standard', footer });
+}
+
+/** A made-up candidate, to show what the current template produces. */
+export async function sampleResume(): Promise<Buffer> {
+  const c: ResumeContent = {
+    v: 2,
+    header: { name: 'Sample Candidate', title: 'Senior Java Developer', subtitle: 'Technical Lead', keywords: ['Java', 'Spring Boot', 'Microservices', 'Kafka', 'AWS'],
+      facts: '9+ years experience  |  Bengaluru, India', contact: ['Phone: +91 90000 00000', 'Email: sample.candidate@example.com'] },
+    summary: ['9+ years of IT experience as Technical Lead, with organisations including Example Tech and Sample Systems.',
+      'Hands-on expertise in Java, Spring Boot, Microservices and Kafka.', 'Led teams of 8 engineers across onsite-offshore delivery.'],
+    achievements: ['~30% faster release cycles after moving builds to CI/CD.'],
+    skills: [{ category: 'Key skills for this role', items: ['Java (9+ yrs)', 'Spring Boot (7+ yrs)', 'Microservices', 'Kafka'] }, { category: 'Cloud & DevOps', items: ['AWS', 'Docker', 'Kubernetes', 'Jenkins'] }, { category: 'Databases', items: ['PostgreSQL', 'Oracle'] }],
+    key_skills: ['Java', 'Spring Boot'],
+    experience: [{ title: 'Technical Lead', employer: 'Example Tech', location: 'Bengaluru', start: '2020-04-01', end: null,
+      role_summary: 'Leads the payments platform team, owning design and delivery.', responsibilities: ['Owns architecture reviews for four scrum teams.'], environment: [],
+      projects: [{ name: 'Payments Platform', client: 'Sample Bank', domain: 'Banking', environment: ['Java 17', 'Spring Boot', 'Kafka', 'AWS EKS'],
+        description: ['Real-time payments platform handling UPI and IMPS transactions.'], responsibilities: ['Designed event-driven services with Kafka.', 'Set up CI/CD with Jenkins and Helm.'] }] }],
+    certifications: ['AWS Certified Developer – Associate'], education: ['B.E. Computer Science – Sample University, 2015'],
+    additional: [{ label: 'Languages', value: 'English, Hindi' }, { label: 'Location', value: 'Bengaluru, India; open to hybrid work' }],
+    jd_coverage: [],
+  };
+  return renderDocx([c], 'standard');
 }

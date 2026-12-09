@@ -420,6 +420,42 @@ export default async function recruitingRoutes(app: FastifyInstance) {
       options: { template: b.template ?? 'standard', contact: b.contact ?? {}, use_ai: b.use_ai === true, combine: b.combine === true, count: out.items.length } });
     return { id: ex.id, filename: out.filename, items: out.items.map((i) => ({ ...i, changes: i.changes.filter((c: any) => ['generic project', 'projects', 'ai'].includes(c.section)) })) };
   });
+  // ---------------- the company Word template used for exported resumes
+  app.get('/resume-template', async () => {
+    const row = (await q(`SELECT value FROM settings WHERE key = 'resume_template'`))[0]?.value;
+    return row?.storage_path ? { custom: true, filename: row.filename, uploaded_at: row.uploaded_at } : { custom: false, filename: 'Vermis resume template (built in)' };
+  });
+  app.get('/resume-template/file', async (req, reply) => {
+    const { resumeTemplateBuffer } = await import('../lib/resumeDocx.js');
+    const t = await resumeTemplateBuffer();
+    reply.header('content-type', 'application/vnd.openxmlformats-officedocument.wordprocessingml.document').header('content-disposition', `attachment; filename="${t.name}"`);
+    return reply.send(t.buf);
+  });
+  app.get('/resume-template/sample', async (req, reply) => {
+    const { sampleResume } = await import('../lib/resumegen.js');
+    reply.header('content-type', 'application/vnd.openxmlformats-officedocument.wordprocessingml.document').header('content-disposition', 'attachment; filename="Sample resume.docx"');
+    return reply.send(await sampleResume());
+  });
+  app.post('/resume-template', { preHandler: roles('admin', 'recruiter', 'account_manager') }, async (req, reply) => {
+    let filename = '', buf: Buffer | null = null;
+    for await (const part of req.parts()) if (part.type === 'file') { filename = part.filename; buf = await part.toBuffer(); }
+    if (!buf || !/\.docx$/i.test(filename)) return reply.code(400).send({ error: 'Choose a Word (.docx) file' });
+    const JSZip = (await import('jszip')).default;
+    try {
+      const z = await JSZip.loadAsync(buf);
+      const d = await z.file('word/document.xml')?.async('string');
+      if (!d || !d.includes('<w:body>')) throw new Error('bad');
+    } catch { return reply.code(400).send({ error: 'That file is not a Word .docx document' }); }
+    const { saveFile } = await import('../lib/storage.js');
+    const storage_path = await saveFile('templates', filename, buf);
+    const value = { storage_path, filename, uploaded_at: new Date().toISOString(), uploaded_by: req.user?.id };
+    await q(`INSERT INTO settings (key, value) VALUES ('resume_template', $1) ON CONFLICT (key) DO UPDATE SET value = $1`, [JSON.stringify(value)]);
+    return { custom: true, filename };
+  });
+  app.delete('/resume-template', { preHandler: roles('admin', 'recruiter', 'account_manager') }, async () => {
+    await q(`DELETE FROM settings WHERE key = 'resume_template'`);
+    return { custom: false };
+  });
   app.get('/resume-exports/:id/file', async (req, reply) => {
     const ex = await one('SELECT * FROM resume_exports WHERE id = $1', [Number((req.params as any).id)]);
     if (!ex) return reply.code(404).send({ error: 'Not found' });

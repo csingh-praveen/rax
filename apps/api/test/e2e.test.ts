@@ -193,6 +193,14 @@ test('bulk export: shortlisted candidates as JD-aligned Word resumes, contact de
   assert.match(text, /Project/);
   assert.ok(!text.includes('ananya.rao@example.com'), 'email left out');
   assert.match(text, /Phone:/);
+  // built from the company template: its header (logo, company name) stays, the footer names the candidate
+  const zf = await JSZip.loadAsync(f.rawPayload);
+  assert.match((await zf.file('word/header1.xml')!.async('string')).replace(/<[^>]+>/g, ''), /Vermis Technology Labs/);
+  assert.match((await zf.file('word/footer1.xml')!.async('string')).replace(/<[^>]+>/g, ''), /Ananya Rao/);
+  assert.match(text, /Roles &amp; Responsibilities:|Tools &amp; Technologies:/);
+  const sample = await app.inject({ method: 'GET', url: '/resume-template/sample', headers: H() });
+  assert.equal(sample.rawPayload.subarray(0, 2).toString(), 'PK');
+  assert.equal((await call('GET', '/resume-template')).body.custom, false);
   // two people, zip
   const two = (await call('POST', `/requirements/${ctx.req.id}/export-resumes`, { submission_ids: (await call('GET', `/requirements/${ctx.req.id}`)).body.pipeline.map((s: any) => s.id), contact: { email: true } })).body;
   const z = await app.inject({ method: 'GET', url: `/resume-exports/${two.id}/file`, headers: H() });
