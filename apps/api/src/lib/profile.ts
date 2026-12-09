@@ -4,6 +4,7 @@
  */
 import { q, one } from '../db/index.js';
 import { llmEnabled, llmJson } from './llm.js';
+import { structureResume, PROFILE_VERSION, type ResumeProfile } from './resumeProfile.js';
 
 const MON = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 const d = (x: any) => (x ? new Date(x) : null);
@@ -86,4 +87,77 @@ ${JSON.stringify({ name: p.full_name, current: [p.current_designation, p.current
   if (!headline || !about) throw new Error('AI returned an empty profile');
   await q(`UPDATE persons SET profile_headline = $2, profile_about = $3, profile_source = 'ai' WHERE id = $1`, [personId, headline, about]);
   return { headline, about };
+}
+
+// ---------------------------------------------------------------- the whole resume as a profile
+
+/** Structured profile for a person row, rebuilt when missing or when the resume text it came from changed. */
+export function resumeProfileOf(p: { resume_text?: string | null; resume_profile?: any; full_name?: string | null }): ResumeProfile | null {
+  const text = p.resume_text ?? '';
+  if (!text.trim()) return null;
+  const cur = p.resume_profile;
+  if (cur && cur.v === PROFILE_VERSION && cur.len === text.length) return cur;
+  return { ...structureResume(text, p.full_name), len: text.length } as ResumeProfile;
+}
+export async function buildResumeProfile(personId: number) {
+  const p = await one('SELECT id, full_name, resume_text, resume_profile FROM persons WHERE id = $1', [personId]);
+  if (!p) return null;
+  const prof = resumeProfileOf(p);
+  if (prof !== p.resume_profile) {
+    await q('UPDATE persons SET resume_profile = $2 WHERE id = $1', [personId, prof ? JSON.stringify(prof) : null]);
+    if (prof) await repairMisreadJobs(personId, prof);
+  }
+  return prof;
+}
+/** Backfill: every person whose structured profile is missing or out of date. */
+export async function buildAllResumeProfiles(progress?: (p: any) => Promise<void>) {
+  const ids = (await q(`SELECT id FROM persons WHERE resume_text IS NOT NULL AND (resume_profile IS NULL OR (resume_profile->>'v')::int IS DISTINCT FROM $1
+    OR (resume_profile->>'len')::int IS DISTINCT FROM length(resume_text)) ORDER BY id`, [PROFILE_VERSION])).map((r) => r.id);
+  let done = 0;
+  for (const id of ids) { await buildResumeProfile(id); if (++done % 200 === 0) await progress?.({ done, total: ids.length }); }
+  return { built: done };
+}
+
+const mon = (d: any) => (d ? (d instanceof Date ? d.toISOString() : String(d)).slice(0, 7) : '');
+const orgKey = (s?: string | null) => String(s ?? '').toLowerCase().replace(/\b(pvt|private|ltd|limited|inc|llp|india)\b/g, '').replace(/[^a-z0-9]/g, '').slice(0, 10);
+/**
+ * Work history for the profile: the cleaned employment entries, each carrying the full detail of the matching role
+ * in the resume (responsibilities, projects, environment). Roles the resume has but the entries miss are added.
+ */
+export function experienceWithDetails(jobs: any[], resume: ResumeProfile | null) {
+  const roles = resume?.experience ?? [];
+  const used = new Set<number>();
+  const pick = (j: any) => {
+    let i = roles.findIndex((r, k) => !used.has(k) && r.start && mon(r.start) === mon(j.start_date) && (!orgKey(j.employer) || !orgKey(r.employer) || orgKey(r.employer) === orgKey(j.employer) || mon(r.end) === mon(j.end_date)));
+    if (i < 0) i = roles.findIndex((r, k) => !used.has(k) && orgKey(r.employer) && orgKey(r.employer) === orgKey(j.employer));
+    if (i < 0) return null;
+    used.add(i);
+    return roles[i];
+  };
+  const out: any[] = jobs.map((j) => {
+    const r = pick(j);
+    return r ? { ...j, details: { lines: r.lines, projects: r.projects, technologies: r.technologies } } : { ...j };
+  }).filter((j) => j.details || !roles.length); // the resume's own roles win over entries an older import misread
+  roles.forEach((r, k) => {
+    if (used.has(k) || (!r.title && !r.employer)) return;
+    out.push({ id: `r${k}`, employer: r.employer, title: r.title ?? r.header, start_date: r.start, end_date: r.end, location: r.location,
+      details: { lines: r.lines, projects: r.projects, technologies: r.technologies } });
+  });
+  const t = (x: any) => (x ? new Date(x).getTime() : 0);
+  return out.sort((a, b) => (a.end_date === null || a.end_date === undefined ? 1 : 0) === (b.end_date == null ? 1 : 0)
+    ? t(b.start_date) - t(a.start_date) : (b.end_date == null ? 1 : 0) - (a.end_date == null ? 1 : 0));
+}
+
+/** Older imports read project blocks ("Project #2: …", "Duration: …") as jobs: rebuild those people's work history from the resume's roles. */
+async function repairMisreadJobs(personId: number, prof: ResumeProfile) {
+  const jobs = await q('SELECT title, employer FROM employment_entries WHERE person_id = $1', [personId]);
+  const bad = jobs.some((j) => /^(project\b|duration|period|client|role\b|team size|environment)/i.test(String(j.title ?? '')) || /^(duration|period|client|environment|project\b)/i.test(String(j.employer ?? '')));
+  const roles = prof.experience.filter((r) => r.start && (r.title || r.employer));
+  if (!bad || !roles.length) return;
+  await q('DELETE FROM employment_entries WHERE person_id = $1', [personId]);
+  for (const r of roles) await q(`INSERT INTO employment_entries (person_id, employer, title, start_date, end_date, location, description) VALUES ($1,$2,$3,$4,$5,$6,$7)`,
+    [personId, r.employer ?? null, r.title ?? null, r.start, r.end ?? null, r.location ?? null, r.lines.join('\n')]);
+  const cur = roles.find((r) => !r.end) ?? roles[0];
+  await q(`UPDATE persons SET current_org = $2, current_designation = $3, current_start = $4 WHERE id = $1`, [personId, cur.employer ?? null, cur.title ?? null, cur.start]);
+  await refreshProfile(personId);
 }

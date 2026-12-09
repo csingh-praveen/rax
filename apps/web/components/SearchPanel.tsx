@@ -4,10 +4,11 @@ import Link from 'next/link';
 import { api } from '@/lib/api';
 import { Alert, Badge, Button, Card, ChipInput, Empty, Field, Snippet, label, useAction } from '@/lib/ui';
 import { Avatar, LinkedInLink } from '@/components/Profile';
+import { KeywordsFound } from '@/components/Highlight';
 import { ProfileDrawer } from '@/components/ProfileDrawer';
 
 const MODES = [{ id: 'remote', label: 'Remote' }, { id: 'hybrid', label: 'Hybrid' }, { id: 'onsite', label: 'Work from office' }];
-const SECTION_LABEL: Record<string, string> = { headline: 'Headline', summary: 'Summary', 'current role': 'Current role', 'past roles': 'Past roles', skills: 'Skills list', certifications: 'Certifications', resume: 'Resume text' };
+const SECTION_LABEL: Record<string, string> = { headline: 'Headline', summary: 'Summary', 'current role': 'Current role', 'past roles': 'Past roles', projects: 'Projects', skills: 'Skills list', certifications: 'Certifications', education: 'Education', other: 'Other sections', resume: 'Resume text' };
 
 export interface SearchCriteria { skills: string[]; skillMode: 'all' | 'any'; excludeSkills: string[]; countries: string[]; states: string[]; cities: string[]; workModes: string[]; expMin: string; expMax: string; statuses: string[];
   text: string; practices: string[]; roleFamilies: string[]; seniorities: string[]; tags: string[]; availability: string[]; sort: string }
@@ -101,10 +102,9 @@ export function SearchPanel({ requirement, initial, onAdded }: { requirement?: a
               {(r.current_designation || r.current_organisation) && <div className="cur"><b>Current:</b> {[r.current_designation, r.current_organisation].filter(Boolean).join(' at ')}{r.current_tenure ? ` · ${r.current_tenure}` : ''}</div>}
               <div className="sk">
                 {(r.tech_roles ?? []).map((x: string) => <span key={x} className="pill blue" style={{ padding: '1px 8px', fontSize: 11.5 }}>{x}</span>)}
-                {(r.keyword_hits ?? []).map((h: any) => <span key={h.term} className={`chip ${h.found ? 'hit' : 'miss'}`} title={h.found ? h.sections.map((x: string) => SECTION_LABEL[x] ?? x).join(' · ') : 'not found'}>{h.term}</span>)}
                 {!(r.keyword_hits ?? []).length && (r.top_skills ?? []).slice(0, 6).map((x: string) => <span key={x} className="chip plain">{x}</span>)}
               </div>
-              {r.keyword_hits?.find((h: any) => h.snippet) && <div className="snip"><Snippet text={r.keyword_hits.find((h: any) => h.snippet).snippet} /></div>}
+              <KeywordsFound hits={r.keyword_hits} max={4} />
             </div>
             <div className="li-act">
               {r.match_score != null && <span className={`ring ${r.match_score >= 75 ? 'hi' : r.match_score >= 50 ? 'mid' : 'lo'}`} title={(r.match_reasons ?? []).join('\n')}>{r.match_score}</span>}
@@ -140,7 +140,8 @@ export function SearchPanel({ requirement, initial, onAdded }: { requirement?: a
               <div className="hits">{r.keyword_hits.map((h: any) => (
                 <div key={h.term} className="hit-row">
                   <span className={`chip ${h.found ? 'hit' : 'miss'}`}>{h.term}</span>
-                  <span>{h.found ? <><b className="small">{h.sections.map((s: string) => SECTION_LABEL[s] ?? s).join(' · ')}</b>{h.snippet && <> — <Snippet text={h.snippet} /></>}</> : <span className="muted">not found</span>}</span>
+                  <span>{h.found ? (h.places?.length ? h.places.map((pl: any, k: number) => <div key={k}><b className="small">{pl.where}</b> — <Snippet text={pl.snippet} /></div>)
+                    : <><b className="small">{h.sections.map((s: string) => SECTION_LABEL[s] ?? s).join(' · ')}</b>{h.snippet && <> — <Snippet text={h.snippet} /></>}</>) : <span className="muted">not found</span>}</span>
                 </div>
               ))}</div>
             )}
@@ -148,7 +149,7 @@ export function SearchPanel({ requirement, initial, onAdded }: { requirement?: a
         ))}
         {res && res.results.length < res.total && <div style={{ padding: 16, textAlign: 'center' }}><Button onClick={more} busy={a.busy}>Load more ({res.total - res.results.length} more)</Button></div>}
       </Card>
-      {open !== null && res?.results?.[open] && <ProfileDrawer id={res.results[open].id} onClose={() => setOpen(null)}
+      {open !== null && res?.results?.[open] && <ProfileDrawer id={res.results[open].id} hit={res.results[open]} onClose={() => setOpen(null)}
         position={`${open + 1} of ${res.total}`}
         onPrev={open > 0 ? () => setOpen(open - 1) : undefined}
         onNext={open < res.results.length - 1 ? () => setOpen(open + 1) : res.results.length < res.total ? () => { more(); setOpen(open + 1); } : undefined}

@@ -1,0 +1,66 @@
+KIRAN PAILKAR
+Java Solution Architect
+Email: kiran.p@example.com | Mobile: +91 98450 12345 | Mumbai
+
+PROFESSIONAL SUMMARY
+• 16 years of experience in design and development of enterprise applications using Java, J2EE, Spring Boot and Microservices.
+• Strong experience in cloud migration to AWS and Azure, containerisation with Docker and
+Kubernetes.
+• Led teams of 12+ engineers across onsite-offshore delivery models.
+
+TECHNICAL SKILLS
+Languages: Java, Python, SQL
+Frameworks: Spring Boot, Spring Cloud, Hibernate, Angular
+Cloud & DevOps: AWS, Azure, Docker, Kubernetes, Jenkins, Terraform
+Databases: Oracle, PostgreSQL, MongoDB
+Messaging : Kafka, RabbitMQ
+
+WORK EXPERIENCE
+Solution Architect | Capgemini Technology Services, Mumbai
+Jun 2019 – Present
+• Own the target architecture for banking clients moving from monoliths to microservices.
+• Define API standards and review designs for 6 scrum teams.
+Project: Core Banking Modernisation
+Client: HDFC Bank
+Role: Solution Architect
+Duration: Jun 2019 - Mar 2022
+Team Size: 25
+Description: Re-platformed the retail lending system from a WebLogic monolith to Spring Boot microservices on Azure Kubernetes Service.
+Roles & Responsibilities:
+• Designed event-driven integration using Kafka and the outbox pattern.
+• Set up CI/CD with Jenkins and Helm charts.
+Environment: Java 11, Spring Boot, Azure AKS, Kafka, Oracle, Angular
+Project: Payments Hub
+Client: Barclays
+Duration: Apr 2022 - Present
+Description: UPI and IMPS payments hub handling 2 million transactions a day.
+Responsibilities:
+• Performance tuning of PostgreSQL queries and JVM.
+• Built resilience with Resilience4j circuit breakers.
+Environment: Java 17, Spring Cloud, PostgreSQL, Redis, AWS EKS
+
+Senior Technical Lead - Infosys Limited, Pune
+Jul 2012 – May 2019
+• Delivered insurance policy administration modules for a US insurer.
+• Migrated batch jobs from Mainframe to Spring Batch.
+
+Software Engineer, Tata Consultancy Services
+Aug 2008 to Jun 2012
+• Developed J2EE web applications with Struts and EJB.
+
+EDUCATION
+B.E. Computer Engineering, University of Mumbai, 2008
+
+CERTIFICATIONS
+• AWS Certified Solutions Architect – Associate
+• Microsoft Certified: Azure Developer Associate
+
+ACHIEVEMENTS
+• Star Performer award, Capgemini 2021
+
+PERSONAL DETAILS
+Languages Known: English, Hindi, Marathi
+Notice Period: 60 days
+
+DECLARATION
+I hereby declare that the above information is true to the best of my knowledge.

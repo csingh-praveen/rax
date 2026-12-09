@@ -1,0 +1,25 @@
+Sneha Iyer
+sneha.iyer@example.com, 9900112233
+Bengaluru
+
+Career Objective
+Data engineer with 6 years of experience building batch and streaming pipelines on Azure.
+
+Skills
+Azure Data Factory, Databricks, PySpark, SQL, Synapse, Power BI
+
+Experience
+Data Engineer, Mindtree Ltd (Mar 2020 - Present)
+- Built ADF pipelines loading 40 source systems into ADLS Gen2.
+Associate Engineer, Wipro Technologies (Jul 2018 - Feb 2020)
+- Supported ETL jobs in Informatica.
+
+Projects
+Retail Sales Lakehouse
+- Designed medallion architecture in Databricks with Delta Lake.
+- Reduced pipeline cost by 30% using job clusters.
+Customer 360
+Unified customer data from CRM and web analytics into Synapse for Power BI dashboards.
+
+Education
+B.Tech, Electronics, VIT University, 2018

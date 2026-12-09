@@ -4,9 +4,10 @@ import Link from 'next/link';
 import { getUser } from '@/lib/api';
 import { Alert, Button, Loading, useApi } from '@/lib/ui';
 import { LinkedInProfile } from '@/components/LinkedInProfile';
+import { KeywordsFound } from '@/components/Highlight';
 
 /** Slide-over LinkedIn-style profile for browsing search results without leaving the list. */
-export function ProfileDrawer({ id, onClose, onPrev, onNext, position, actions }: { id: number; onClose: () => void; onPrev?: () => void; onNext?: () => void; position?: string; actions?: React.ReactNode }) {
+export function ProfileDrawer({ id, onClose, onPrev, onNext, position, actions, hit }: { id: number; onClose: () => void; onPrev?: () => void; onNext?: () => void; position?: string; actions?: React.ReactNode; hit?: { keyword_hits?: any[]; highlight?: string[] } }) {
   const { data, error, reload } = useApi(`/persons/${id}`, [id]);
   useEffect(() => {
     const key = (e: KeyboardEvent) => {
@@ -36,7 +37,8 @@ export function ProfileDrawer({ id, onClose, onPrev, onNext, position, actions }
           </div>
         </div>
         <div className="drawer-body">
-          {error ? <Alert>{error}</Alert> : !data ? <Loading /> : <LinkedInProfile data={data} onChanged={reload} canEdit={user?.role !== 'finance'} compact />}
+          {hit?.keyword_hits?.length ? <div className="drawer-kw"><b className="small">Where the keywords appear</b> <span className="small muted">(highlighted in yellow below)</span><KeywordsFound hits={hit.keyword_hits} max={12} /></div> : null}
+          {error ? <Alert>{error}</Alert> : !data ? <Loading /> : <LinkedInProfile data={data} onChanged={reload} canEdit={user?.role !== 'finance'} compact highlight={hit?.highlight} />}
         </div>
       </aside>
     </>

@@ -1,5 +1,6 @@
 import { findSkills, canonicalSkill, practiceFromSkills, seniorityFromMonths } from './skills.js';
 import { llmJson, llmEnabled } from './llm.js';
+import { structureResume } from './resumeProfile.js';
 
 // ---------------------------------------------------------------- document classification
 export const DOC_CLASSES = ['resume', 'contract', 'offer_letter', 'timesheet', 'invoice', 'id_proof', 'bank', 'certificate', 'other'] as const;
@@ -228,6 +229,19 @@ export function parseResumeHeuristic(raw: string, today = new Date()): ParsedRes
       employment_type: detectEmploymentType(headerText),
     });
   });
+  // the section-aware structurer knows project blocks ("Project #2 … Duration: Jan 2023 - Present") are not jobs: prefer its roles
+  const sr = structureResume(raw, out.full_name);
+  if (sr.experience.some((r) => r.start && (r.title || r.employer))) {
+    entries.length = 0;
+    for (const r of sr.experience) {
+      if (!r.start) continue;
+      const projText = r.projects.map((p) => [p.name && `Project: ${p.name}`, p.client && `Client: ${p.client}`, ...p.description, ...p.responsibilities, p.technologies.length ? `Environment: ${p.technologies.join(', ')}` : ''].filter(Boolean).join('\n'));
+      const description = [...r.lines, r.technologies.length ? `Environment: ${r.technologies.join(', ')}` : '', ...projText].filter(Boolean).join('\n');
+      entries.push({ title: r.title, employer: r.employer, start: r.start, end: r.end ?? null, description,
+        location: r.location && CITIES[r.location.toLowerCase()] ? (CITY_DISPLAY[r.location.toLowerCase()] ?? r.location) : undefined,
+        work_mode: detectWorkMode(r.header + '\n' + description.slice(0, 300)), employment_type: detectEmploymentType(r.header) });
+    }
+  }
   entries.sort((a, b) => (b.start ?? '').localeCompare(a.start ?? ''));
   out.employment = entries;
 

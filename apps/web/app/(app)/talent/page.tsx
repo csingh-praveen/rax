@@ -45,7 +45,7 @@ export default function TalentPage() {
           </table></div>
         )}
       </Card>}
-      {open !== null && data?.results?.[open] && <ProfileDrawer id={data.results[open].id} onClose={() => setOpen(null)} position={`${open + 1} of ${data.results.length}`}
+      {open !== null && data?.results?.[open] && <ProfileDrawer id={data.results[open].id} hit={data.results[open]} onClose={() => setOpen(null)} position={`${open + 1} of ${data.results.length}`}
         onPrev={open > 0 ? () => setOpen(open - 1) : undefined} onNext={open < data.results.length - 1 ? () => setOpen(open + 1) : undefined} />}
       {upload && <UploadResumes onClose={() => { setUpload(false); reload(); }} />}
     </Page>

@@ -36,6 +36,8 @@ if (config.workerEnabled) {
     if (r.profiles) await startTask('profiles_refresh', {});
     if (r.n > 1 && (await taskStatus('dedupe_scan')).status === 'idle') await startTask('dedupe_scan', { ai: false });
     if (r.n && (await taskStatus('quality_scan')).status === 'idle') await startTask('quality_scan', {});
+    // the whole resume of every existing candidate organised as a profile (rules only, rebuilt when the format improves)
+    if (r.n) await startTask('resume_profiles', {});
     // one free pass: LinkedIn links already inside existing resumes (text and clickable links in the files). No web search.
     if (r.n && (await taskStatus('linkedin_scan_files')).status === 'idle') await startTask('linkedin_scan_files', {});
   }, 5000);

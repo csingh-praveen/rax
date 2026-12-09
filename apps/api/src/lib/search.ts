@@ -1,6 +1,8 @@
 import { q, one } from '../db/index.js';
 import { canonicalSkill, findMention } from './skills.js';
 import { computeMatch } from './match.js';
+import { locateTerm, type KeywordPlace } from './resumeProfile.js';
+import { resumeProfileOf } from './profile.js';
 
 export interface SearchQuery {
   skills?: string[];
@@ -32,7 +34,7 @@ export interface SearchQuery {
   offset?: number;
 }
 
-export interface KeywordHit { term: string; found: boolean; sections: string[]; snippet?: string }
+export interface KeywordHit { term: string; found: boolean; sections: string[]; snippet?: string; places: KeywordPlace[]; words: string[] }
 
 export function tenureLabel(start?: string | null, today = new Date()): string | null {
   if (!start) return null;
@@ -95,13 +97,18 @@ export async function searchPersons(input: SearchQuery) {
   const skills = await q('SELECT person_id, skill, months FROM person_skills WHERE person_id = ANY($1)', [ids]);
   const jobs = await q('SELECT * FROM employment_entries WHERE person_id = ANY($1) ORDER BY start_date DESC NULLS LAST', [ids]);
   const req = input.requirementId ? await one('SELECT * FROM requirements WHERE id = $1', [input.requirementId]) : null;
-  const allTerms = [...new Set([...terms, ...(req ? [...req.must_skills, ...req.nice_skills] : [])])];
+  // a free-text keyword (not a name or an email) is located in the profile like a skill
+  const textTerm = input.text && input.text.trim().length > 1 && !input.text.includes('@') ? input.text.trim() : null;
+  const allTerms = [...new Set([...terms, ...(req ? [...req.must_skills, ...req.nice_skills] : []), ...(textTerm ? [textTerm] : [])])];
 
   let results = rows.map((r) => {
     const mySkills = skills.filter((s) => s.person_id === r.id);
     const myJobs = jobs.filter((j) => j.person_id === r.id);
     const current = myJobs.find((j) => j.end_date === null) ?? myJobs[0];
-    const hits = allTerms.map((t) => keywordHits(t, r, mySkills.map((s) => s.skill), myJobs, current));
+    const prof = resumeProfileOf(r);
+    const hits = allTerms
+      .filter((t) => !(t === textTerm && String(r.full_name ?? '').toLowerCase().includes(t.toLowerCase())))  // matched the name: nothing to locate
+      .map((t) => keywordHits(t, r, mySkills.map((s) => s.skill), myJobs, current, prof));
     const match = req ? computeMatch(req, r, mySkills.map((s) => s.skill)) : undefined;
     return {
       id: r.id,
@@ -122,6 +129,7 @@ export async function searchPersons(input: SearchQuery) {
       top_skills: mySkills.sort((x, y) => y.months - x.months).slice(0, 6).map((x) => x.skill),
       tags: r.tags, needs_review: r.needs_review,
       keyword_hits: hits,
+      highlight: [...new Set(hits.flatMap((h) => h.words))],
       matched_terms: hits.filter((h) => h.found).length,
       match_score: match?.score, match_reasons: match?.reasons,
     };
@@ -135,25 +143,19 @@ export async function searchPersons(input: SearchQuery) {
   return { total, results, facets };
 }
 
-function keywordHits(term: string, person: any, skillNames: string[], jobs: any[], current: any): KeywordHit {
+function keywordHits(term: string, person: any, skillNames: string[], jobs: any[], current: any, prof: any): KeywordHit {
   const canon = canonicalSkill(term);
-  const sections: string[] = [];
-  const inText = (s?: string | null) => !!s && !!findMention(s, canon) || (!!s && s.toLowerCase().includes(term.toLowerCase()));
-  if (inText(person.headline)) sections.push('headline');
-  if (inText(person.summary)) sections.push('summary');
-  if (current && inText(`${current.title ?? ''}\n${current.description ?? ''}`)) sections.push('current role');
-  if (jobs.some((j) => j !== current && inText(`${j.title ?? ''}\n${j.description ?? ''}`))) sections.push('past roles');
-  if (skillNames.some((s) => s.toLowerCase() === canon.toLowerCase())) sections.push('skills');
-  if ((person.certifications ?? []).some((c: string) => inText(c))) sections.push('certifications');
-  let snippet: string | undefined;
-  const text: string = person.resume_text ?? '';
-  const m = findMention(text, canon) ?? (text.toLowerCase().includes(term.toLowerCase()) ? { index: text.toLowerCase().indexOf(term.toLowerCase()), length: term.length } : null);
-  if (m) {
-    const a = Math.max(0, m.index - 60), b = Math.min(text.length, m.index + m.length + 60);
-    snippet = `${a > 0 ? '…' : ''}${text.slice(a, m.index)}[[${text.slice(m.index, m.index + m.length)}]]${text.slice(m.index + m.length, b)}${b < text.length ? '…' : ''}`.replace(/\s+/g, ' ');
-    if (!sections.length) sections.push('resume');
+  const { places, words } = locateTerm(term, prof, person, 4);
+  const sections = [...new Set(places.map((p) => p.section))];
+  // a skill confirmed on the profile (or from the role history) counts even if the wording differs
+  if (!sections.includes('skills') && skillNames.some((s) => s.toLowerCase() === canon.toLowerCase())) sections.push('skills');
+  if (!prof) {
+    const inText = (s?: string | null) => !!s && (!!findMention(s, canon) || s.toLowerCase().includes(term.toLowerCase()));
+    if (current && inText(`${current.title ?? ''}\n${current.description ?? ''}`) && !sections.includes('current role')) sections.push('current role');
+    if (jobs.some((j) => j !== current && inText(`${j.title ?? ''}\n${j.description ?? ''}`)) && !sections.includes('past roles')) sections.push('past roles');
   }
-  return { term, found: sections.length > 0, sections, snippet };
+  if (!words.includes(term) && sections.length) words.push(term);
+  return { term, found: sections.length > 0, sections, snippet: places[0]?.snippet, places, words };
 }
 
 const FACET_COLS: Record<string, string> = {

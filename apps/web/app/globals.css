@@ -273,3 +273,24 @@ a.pill:hover { text-decoration: none; border-color: var(--accent); }
 .linkbtn { background: none; border: 0; padding: 0; cursor: pointer; font-family: inherit; }
 .linkbtn:hover { color: var(--accent); text-decoration: underline; }
 .li-in { display: inline-flex; align-items: center; justify-content: center; width: 17px; height: 17px; border-radius: 3px; background: #0a66c2; color: #fff !important; font: 700 11px/1 Arial, sans-serif; text-decoration: none !important; vertical-align: 1px; }
+/* the whole resume as a profile */
+.li-lines ul { margin: 4px 0 0; padding-left: 18px; font-size: 13px; color: var(--ink-2); }
+.li-lines li { margin: 2px 0; }
+.li-lines p { margin: 4px 0; font-size: 13.5px; }
+.li-env { display: flex; flex-wrap: wrap; gap: 4px; align-items: center; margin-top: 6px; }
+.li-proj { border: 1px solid var(--line-2); border-radius: 8px; padding: 10px 12px; margin-top: 8px; background: #fbfcfe; }
+.li-proj:first-child { margin-top: 0; }
+.li-proj.nested { margin-top: 8px; }
+.li-pdesc p { margin: 4px 0 0; font-size: 13px; color: var(--ink-2); }
+.tskills { margin: 0; }
+.tskill-row { display: grid; grid-template-columns: 170px 1fr; gap: 8px; padding: 7px 0; border-top: 1px solid var(--line-2); }
+.tskill-row:first-child { border-top: 0; }
+.tskill-row dt { font-weight: 600; font-size: 13px; }
+.tskill-row dd { margin: 0; display: flex; flex-wrap: wrap; gap: 4px; }
+.resume-raw { max-height: 520px; overflow: auto; background: #fafafa; border: 1px solid var(--line-2); border-radius: 6px; padding: 10px; margin-top: 10px; font-family: inherit; }
+.kw-found { margin-top: 6px; display: flex; flex-direction: column; gap: 3px; }
+.kw-line { display: flex; gap: 6px; align-items: baseline; flex-wrap: wrap; font-size: 12.5px; line-height: 1.45; }
+.kw-where { font-weight: 600; color: var(--ink-2); white-space: nowrap; }
+.kw-snip { color: var(--ink-2); flex: 1 1 260px; min-width: 0; }
+.drawer-kw { background: #fffbe6; border: 1px solid #f3e3a1; border-radius: 8px; padding: 8px 12px; margin-bottom: 12px; }
+.pc-kw { text-align: left; width: 100%; margin-top: 6px; } .pc-kw .kw-line { font-size: 12px; } .pc-kw .kw-snip { flex-basis: 100%; }

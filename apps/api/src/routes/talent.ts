@@ -4,7 +4,7 @@ import { roles } from '../lib/auth.js';
 import { llmEnabled } from '../lib/llm.js';
 import { roleTree, allRoles, reclassifyAll, aiClassify, rawCustomRoles, saveCustomRoles, ROLES } from '../lib/roles.js';
 import { scanDuplicates, aiReviewPairs, clusters, mergePlan, mergeCluster, mergeAllSafe, dismissPairs } from '../lib/dedupe.js';
-import { refreshProfile, aiProfile, groupExperience } from '../lib/profile.js';
+import { refreshProfile, aiProfile, groupExperience, buildResumeProfile, buildAllResumeProfiles, experienceWithDetails } from '../lib/profile.js';
 import { searchPersons } from '../lib/search.js';
 import { defineTask, startTask, runTaskNow, taskStatus } from '../lib/tasks.js';
 import { refreshTags } from '../lib/ingest.js';
@@ -40,6 +40,7 @@ defineTask('profiles_refresh', async () => {
   for (const id of ids) await refreshProfile(id);
   return { refreshed: ids.length };
 });
+defineTask('resume_profiles', async (_args, progress) => buildAllResumeProfiles(progress));
 defineTask('profiles_ai', async (args) => {
   const ids = (await q(`SELECT id FROM persons WHERE coalesce(profile_source, 'auto') = 'auto' ${args?.role ? 'AND $2 = ANY(tech_roles)' : ''} ORDER BY resume_date DESC NULLS LAST LIMIT $1`,
     args?.role ? [Number(args?.limit ?? 200), args.role] : [Number(args?.limit ?? 200)])).map((r) => r.id);
@@ -80,7 +81,7 @@ defineTask('folders_relink', async () => {
 });
 defineTask('quality_ai', async (args) => aiQuality({ all: !!args?.all, limit: Number(args?.limit ?? 2000) }));
 defineTask('quality_archive_junk', async (args) => archiveAllJunk(args?.userId));
-const TASKS = ['names_fix', 'folders_relink', 'linkedin_find', 'linkedin_scan_files', 'quality_scan', 'quality_ai', 'quality_archive_junk', 'dedupe_scan', 'dedupe_ai', 'dedupe_merge_safe', 'roles_reclassify', 'roles_ai', 'profiles_refresh', 'profiles_ai'];
+const TASKS = ['resume_profiles', 'names_fix', 'folders_relink', 'linkedin_find', 'linkedin_scan_files', 'quality_scan', 'quality_ai', 'quality_archive_junk', 'dedupe_scan', 'dedupe_ai', 'dedupe_merge_safe', 'roles_reclassify', 'roles_ai', 'profiles_refresh', 'profiles_ai'];
 
 export default async function talentRoutes(app: FastifyInstance) {
   app.get('/tasks/:name', async (req) => taskStatus((req.params as any).name));
@@ -122,10 +123,11 @@ export default async function talentRoutes(app: FastifyInstance) {
     const p = await one('SELECT id, profile_headline, profile_about, profile_source, tech_roles, role_scores, roles_source, alt_emails, alt_phones, merged_from, profile_basis FROM persons WHERE id = $1', [id]);
     if (!p) return reply.code(404).send({ error: 'Not found' });
     const jobs = await q('SELECT * FROM employment_entries WHERE person_id = $1 ORDER BY end_date DESC NULLS FIRST, start_date DESC NULLS LAST', [id]);
+    const resume = await buildResumeProfile(id);
     const similar = p.tech_roles?.length ? await q(`SELECT id, full_name, profile_headline, current_designation, current_org, city, total_exp_months FROM persons
       WHERE id <> $1 AND tech_roles && $2 AND status <> 'do_not_engage' ORDER BY (tech_roles[1] = $3) DESC, coalesce(resume_date, updated_at) DESC LIMIT 5`, [id, p.tech_roles, p.tech_roles[0]]) : [];
     const dupes = await q(`SELECT CASE WHEN a = $1 THEN b ELSE a END AS other, score, ai_verdict FROM dedupe_pairs WHERE status = 'open' AND (a = $1 OR b = $1) AND score >= 60 ORDER BY score DESC LIMIT 5`, [id]);
-    return { ...p, experience: groupExperience(jobs), similar, possible_duplicates: dupes, submitted_roles: await submittedRoles(id), ai_enabled: llmEnabled() };
+    return { ...p, experience: groupExperience(experienceWithDetails(jobs, resume)), resume, similar, possible_duplicates: dupes, submitted_roles: await submittedRoles(id), ai_enabled: llmEnabled() };
   });
   app.patch('/persons/:id/profile', { preHandler: canRecruit }, async (req) => {
     const id = Number((req.params as any).id); const b = req.body as any;

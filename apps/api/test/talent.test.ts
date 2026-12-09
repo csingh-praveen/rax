@@ -439,3 +439,62 @@ test('requirement work timings from the JD; suggested candidates ranked by match
   const withPipe = (await call('GET', `/requirements/${r.id}/suggestions?min_score=0&include_pipeline=true`)).body;
   assert.equal(withPipe.results.find((x: any) => x.id === strong.id).pipeline_stage, 'shortlisted');
 });
+
+test('the whole resume becomes a profile: roles with responsibilities and projects, projects, skills by category; search shows where keywords are', async () => {
+  const { ingestFile } = await import('../src/lib/ingest.js');
+  const txt = fs.readFileSync(new URL('./fixtures/resume_kiran_projects.txt', import.meta.url));
+  const res = await ingestFile(txt, 'Kiran_Pailkar_Resume.txt', { source: 'upload' } as any, 'text/plain');
+  assert.equal(res.status, 'processed', JSON.stringify(res));
+  const id = res.personId!;
+  const prof = (await call('GET', `/persons/${id}/profile`)).body;
+  const rp = prof.resume;
+  assert.equal(rp.experience.length, 3);
+  assert.equal(rp.skills.find((g: any) => g.category === 'Messaging').items.join(','), 'Kafka,RabbitMQ');
+  assert.deepEqual(rp.certifications.length, 2);
+  assert.ok(rp.sections.some((s: any) => s.title === 'Achievements'));
+  assert.ok(!JSON.stringify(rp).includes('hereby declare'), 'declaration dropped');
+  // the current role carries its bullets and both projects with client, environment and responsibilities
+  const cap = prof.experience.flatMap((g: any) => g.roles).find((r: any) => /Capgemini/.test(r.employer ?? g(r)));
+  function g(r: any) { return r.employer; }
+  assert.ok(cap?.details, 'role details attached');
+  assert.equal(cap.details.projects.length, 2);
+  const hub = cap.details.projects.find((p: any) => p.name === 'Payments Hub');
+  assert.equal(hub.client, 'Barclays');
+  assert.ok(hub.technologies.includes('Redis'));
+  assert.ok(hub.responsibilities.some((l: string) => /Resilience4j/.test(l)));
+  assert.ok(cap.details.lines.some((l: string) => /target architecture/.test(l)));
+  // existing people without a structured profile are filled in by the backfill
+  const old = await db.insert('persons', { full_name: 'Sneha Iyer', status: 'candidate', resume_text: fs.readFileSync(new URL('./fixtures/resume_sneha_projsection.txt', import.meta.url), 'utf8') });
+  const b = (await call('POST', '/tasks/resume_profiles?wait=1', {})).body.result;
+  assert.ok(b.built >= 1);
+  const sp = (await db.one('SELECT resume_profile FROM persons WHERE id = $1', [old.id])).resume_profile;
+  assert.deepEqual(sp.projects.map((p: any) => p.name), ['Retail Sales Lakehouse', 'Customer 360']);
+
+  // search: each keyword says where it was found, with a highlighted snippet
+  const s = (await call('POST', '/search', { skills: ['Kafka', 'Resilience4j'], skillMode: 'any' })).body;
+  const hit = s.results.find((r: any) => r.id === id);
+  const kafka = hit.keyword_hits.find((h: any) => h.term === 'Kafka');
+  assert.ok(kafka.places.some((p: any) => p.where === 'Skills · Messaging' && /\[\[Kafka\]\]/.test(p.snippet)));
+  assert.ok(kafka.places.some((p: any) => /^Project · Core Banking Modernisation/.test(p.where)));
+  const r4j = hit.keyword_hits.find((h: any) => h.term === 'Resilience4j');
+  assert.match(r4j.places[0].where, /Project · Payments Hub/);
+  assert.ok(hit.highlight.includes('Kafka'));
+  // the Contractor database keyword box locates the word too
+  const t = (await call('GET', '/persons?text=Barclays')).body;
+  assert.match(t.results.find((r: any) => r.id === id).keyword_hits[0].places[0].where, /Payments Hub/);
+});
+
+test('resume structure: "Project #1" blocks inside a role, labels inside projects, mixed headings', async () => {
+  const { structureResume } = await import('../src/lib/resumeProfile.js');
+  const p = structureResume(fs.readFileSync(new URL('./fixtures/resume_ravi_mixed.txt', import.meta.url), 'utf8'), 'Ravi Kumar');
+  assert.equal(p.experience.length, 2);
+  const [del, acc] = p.experience;
+  assert.equal(del.employer, 'Deloitte Consulting India Pvt Ltd'); assert.equal(del.title, 'Senior Consultant'); assert.equal(del.end, null);
+  assert.deepEqual(del.projects.map((x) => [x.name, x.client]), [['S/4HANA Greenfield Implementation', 'Tata Steel'], ['Rollout Support', 'Unilever']]);
+  assert.deepEqual(del.projects[0].technologies, ['SAP S/4HANA 1909', 'ABAP', 'Fiori']);
+  assert.deepEqual(del.projects[0].other, [{ label: 'Achievements', value: 'Go-live with zero P1 defects.' }]);
+  assert.deepEqual(acc.lines, ['SAP FICO support for 3 European clients.']); assert.equal(acc.projects.length, 0);
+  assert.equal(p.education.length, 2);
+  assert.deepEqual(p.skills.map((g) => g.category), ['SAP Modules', 'Technical']);
+  assert.deepEqual(p.sections.map((s) => s.title), ['Achievements']);
+});

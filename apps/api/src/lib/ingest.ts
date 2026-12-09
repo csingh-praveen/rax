@@ -1,5 +1,5 @@
 import { classifyPerson } from './roles.js';
-import { refreshProfile } from './profile.js';
+import { refreshProfile, buildResumeProfile } from './profile.js';
 import { checkQuality } from './quality.js';
 import { q, one, insert, update, pool } from '../db/index.js';
 import { extractTextFrom, findLinkedInInFile } from './extract.js';
@@ -361,6 +361,7 @@ export async function refreshTags(personId: number, sourcePath?: string) {
   // technical-role navigator and LinkedIn-style profile follow every profile change
   await classifyPerson(personId);
   await refreshProfile(personId);
+  await buildResumeProfile(personId);
   await checkQuality([personId]);
   await pool.query(`UPDATE persons SET linkedin_status = 'from_resume' WHERE id = $1 AND linkedin_url IS NOT NULL AND linkedin_status IS NULL`, [personId]);
 }

@@ -4,12 +4,13 @@ import Link from 'next/link';
 import { api, fileUrl } from '@/lib/api';
 import { Alert, Badge, Button, Field, Modal, date, inr, useAction, useApi, useForm } from '@/lib/ui';
 import { Avatar, OrgLogo } from '@/components/Profile';
+import { HighlightProvider, HL } from '@/components/Highlight';
 
 const yrs = (m?: number | null) => (m == null ? null : m >= 12 ? `${Math.round(m / 12 * 10) / 10} yrs` : `${m} mos`);
 const inst = (t?: string) => String(t ?? '').match(/[A-Z][\w.&' -]*?(University|Institute|College|School|Academy|IIT|NIT|IIIT|BITS)[\w ,.&'-]*/)?.[0]?.trim() ?? t ?? '';
 const url = (u: string) => (u.startsWith('http') ? u : `https://${u}`);
 
-export function LinkedInProfile({ data, onChanged, canEdit, finance, compact }: { data: any; onChanged: () => void; canEdit: boolean; finance?: React.ReactNode; compact?: boolean }) {
+export function LinkedInProfile({ data, onChanged, canEdit, finance, compact, highlight }: { data: any; onChanged: () => void; canEdit: boolean; finance?: React.ReactNode; compact?: boolean; highlight?: string[] }) {
   const p = data.person;
   const prof = useApi(`/persons/${p.id}/profile`, [p.updated_at]);
   const [edit, setEdit] = useState(false);
@@ -22,7 +23,13 @@ export function LinkedInProfile({ data, onChanged, canEdit, finance, compact }: 
   const edu = (p.education ?? [])[0];
   const skills = data.skills as any[];
   const reload = () => { prof.reload(); onChanged(); };
+  const rp = x?.resume; // the whole resume, organised
+  const [fullText, setFullText] = useState(false);
+  const summaryLines: string[] = rp?.summary?.length ? rp.summary : p.summary ? [p.summary] : [];
+  const educationLines: string[] = rp?.education?.length ? rp.education : (p.education ?? []).map((e: any) => e.text);
+  const certs: string[] = [...new Set([...(rp?.certifications ?? []), ...(p.certifications ?? [])].map((c: string) => c.trim()).filter(Boolean))];
   return (
+    <HighlightProvider words={highlight}>
     <div className={compact ? '' : 'li-wrap'}>
       <div>
         <Alert>{a.error}</Alert>
@@ -79,12 +86,16 @@ export function LinkedInProfile({ data, onChanged, canEdit, finance, compact }: 
         </div>
 
         <div className="li-card"><div className="li-body">
-          <div className="spread"><h2 className="li-h">About</h2>{p.summary && <button className="linklike small" onClick={() => setFromResume(!fromResume)}>{fromResume ? 'Show profile text' : 'Show resume summary'}</button>}</div>
-          <p style={{ margin: 0, whiteSpace: 'pre-line' }}>{(fromResume ? p.summary : x?.profile_about ?? p.summary) || <span className="muted">No summary yet.</span>}</p>
+          <div className="spread"><h2 className="li-h">About</h2>{summaryLines.length > 0 && x?.profile_about && <button className="linklike small" onClick={() => setFromResume(!fromResume)}>{fromResume ? 'Show profile text' : 'Show resume summary'}</button>}</div>
+          {fromResume || !x?.profile_about
+            ? (summaryLines.length ? <Lines lines={summaryLines} /> : <span className="muted">No summary yet.</span>)
+            : <p style={{ margin: 0, whiteSpace: 'pre-line' }}><HL>{x.profile_about}</HL></p>}
+          {(rp?.top ?? []).length > 0 && <div className="small muted" style={{ marginTop: 8 }}>{rp.top.join(' · ')}</div>}
         </div></div>
 
         <div className="li-card"><div className="li-body">
           <h2 className="li-h">Experience</h2>
+          {(rp?.experience_intro ?? []).length > 0 && <div style={{ marginBottom: 10 }}><Lines lines={rp.experience_intro} /></div>}
           {!x ? <span className="muted">Loading…</span> : !x.experience.length ? <span className="muted">No work history extracted.</span> : x.experience.map((g: any, i: number) => (
             <div key={i} className="li-exp">
               <OrgLogo name={g.company} size={48} />
@@ -93,11 +104,11 @@ export function LinkedInProfile({ data, onChanged, canEdit, finance, compact }: 
                 <div className={`roles ${g.roles.length > 1 ? 'multi' : ''}`}>
                   {g.roles.map((r: any) => (
                     <div key={r.id} className="role">
-                      <div className="li-t">{r.title ?? 'Role'}</div>
-                      {g.roles.length === 1 && <div className="li-s">{g.company}{r.employment_type ? ` · ${r.employment_type.replace(/_/g, ' ')}` : ''}</div>}
+                      <div className="li-t"><HL>{r.title ?? 'Role'}</HL></div>
+                      {g.roles.length === 1 && <div className="li-s"><HL>{g.company}</HL>{r.employment_type ? ` · ${r.employment_type.replace(/_/g, ' ')}` : ''}</div>}
                       <div className="li-d">{r.range}{r.duration && ` · ${r.duration}`}</div>
                       {(r.location || r.work_mode) && <div className="li-d">{[r.location, r.work_mode].filter(Boolean).join(' · ')}</div>}
-                      {r.description && <Desc text={r.description} />}
+                      {r.details ? <RoleDetails d={r.details} /> : r.description && <Desc text={r.description} />}
                     </div>))}
                 </div>
               </div>
@@ -116,26 +127,49 @@ export function LinkedInProfile({ data, onChanged, canEdit, finance, compact }: 
             </div></div>))}
         </div></div>}
 
-        {(p.education ?? []).length > 0 && <div className="li-card"><div className="li-body">
-          <h2 className="li-h">Education</h2>
-          {p.education.map((e: any, i: number) => { const name = inst(e.text); const rest = name && name !== e.text ? e.text.replace(name, '').replace(/^[\s,|–-]+|[\s,|–-]+$/g, '') : ''; return <div key={i} className="li-exp"><OrgLogo name={name} size={44} /><div>
-            <div className="li-t">{name}</div>{rest && <div className="li-s">{rest}</div>}</div></div>; })}
+        {(rp?.projects ?? []).length > 0 && <div className="li-card"><div className="li-body">
+          <h2 className="li-h">Projects</h2>
+          {rp.projects.map((pr: any, i: number) => <Project key={i} p={pr} />)}
         </div></div>}
 
-        {(p.certifications ?? []).length > 0 && <div className="li-card"><div className="li-body">
+        {educationLines.length > 0 && <div className="li-card"><div className="li-body">
+          <h2 className="li-h">Education</h2>
+          {educationLines.map((t: string, i: number) => { const name = inst(t); const rest = name && name !== t ? t.replace(name, '').replace(/^[\s,|–-]+|[\s,|–-]+$/g, '') : ''; return <div key={i} className="li-exp"><OrgLogo name={name || t} size={44} /><div>
+            <div className="li-t"><HL>{name || t}</HL></div>{rest && <div className="li-s"><HL>{rest}</HL></div>}</div></div>; })}
+        </div></div>}
+
+        {certs.length > 0 && <div className="li-card"><div className="li-body">
           <h2 className="li-h">Licenses & certifications</h2>
-          {p.certifications.map((c: string) => <div key={c} className="li-exp"><OrgLogo name={c} size={40} /><div className="li-t" style={{ alignSelf: 'center' }}>{c}</div></div>)}
+          {certs.map((c: string) => <div key={c} className="li-exp"><OrgLogo name={c} size={40} /><div className="li-t" style={{ alignSelf: 'center' }}><HL>{c}</HL></div></div>)}
+        </div></div>}
+
+        {(rp?.skills ?? []).length > 0 && <div className="li-card"><div className="li-body">
+          <h2 className="li-h">Technical skills</h2>
+          <dl className="tskills">{rp.skills.map((g: any, i: number) => <div key={i} className="tskill-row">
+            <dt>{g.category ? <HL>{g.category}</HL> : <span className="muted">General</span>}</dt>
+            <dd>{g.items.map((it: string, k: number) => <span key={k} className="chip plain"><HL>{it}</HL></span>)}</dd></div>)}</dl>
         </div></div>}
 
         <div className="li-card"><div className="li-body">
-          <h2 className="li-h">Skills</h2>
+          <h2 className="li-h">{(rp?.skills ?? []).length ? 'Skills and experience' : 'Skills'}</h2>
           {!skills.length ? <span className="muted">No skills extracted.</span> : (allSkills ? skills : skills.slice(0, 8)).map((s) => (
             <div key={s.skill} className="li-skill">
-              <div className="li-t">{s.skill} {p.primary_stack?.includes(s.skill) && <Badge tone="blue">core</Badge>}</div>
+              <div className="li-t"><HL>{s.skill}</HL> {p.primary_stack?.includes(s.skill) && <Badge tone="blue">core</Badge>}</div>
               <div className="li-d">{s.months ? `${yrs(s.months)} hands-on` : 'Listed on resume'}{s.last_used ? ` · last used ${String(s.last_used).slice(0, 4)}` : ''}{s.source === 'manual' ? ' · confirmed by your team' : ''}</div>
             </div>))}
           {skills.length > 8 && <div style={{ textAlign: 'center', marginTop: 8 }}><button className="linklike" onClick={() => setAllSkills(!allSkills)}>{allSkills ? 'Show fewer' : `Show all ${skills.length} skills`}</button></div>}
         </div></div>
+
+        {(rp?.sections ?? []).map((sec: any, i: number) => <div key={i} className="li-card"><div className="li-body">
+          <h2 className="li-h">{sec.title}</h2>
+          <Lines lines={sec.lines} />
+        </div></div>)}
+
+        {p.resume_text && <div className="li-card"><div className="li-body">
+          <div className="spread"><h2 className="li-h" style={{ margin: 0 }}>Full resume text</h2>
+            <button className="linklike small" onClick={() => setFullText(!fullText)}>{fullText ? 'Hide' : 'Show everything as imported'}</button></div>
+          {fullText && <div className="li-desc resume-raw"><HL>{p.resume_text}</HL></div>}
+        </div></div>}
       </div>
 
       {!compact && <div>
@@ -178,7 +212,41 @@ export function LinkedInProfile({ data, onChanged, canEdit, finance, compact }: 
       {edit && <EditProfile id={p.id} headline={x?.profile_headline ?? ''} about={x?.profile_about ?? ''} onClose={() => setEdit(false)} onSaved={() => { setEdit(false); reload(); }} />}
       {roles && <EditRoles id={p.id} current={x?.tech_roles ?? []} source={x?.roles_source} onClose={() => setRoles(false)} onSaved={() => { setRoles(false); reload(); }} />}
     </div>
+    </HighlightProvider>
   );
+}
+
+/** Paragraphs and bullet points from the resume, keywords marked. */
+function Lines({ lines, bullets }: { lines: string[]; bullets?: boolean }) {
+  const [more, setMore] = useState(false);
+  const many = lines.length > 8;
+  const shown = many && !more ? lines.slice(0, 6) : lines;
+  const asList = bullets ?? lines.length > 1;
+  return <div className="li-lines">
+    {asList ? <ul>{shown.map((l, i) => <li key={i}><HL>{l}</HL></li>)}</ul> : shown.map((l, i) => <p key={i}><HL>{l}</HL></p>)}
+    {many && <button className="linklike small" onClick={() => setMore(!more)}>{more ? 'show less' : `see all ${lines.length}`}</button>}
+  </div>;
+}
+
+/** A role's responsibilities, environment and the projects done in it. */
+function RoleDetails({ d }: { d: any }) {
+  return <div style={{ marginTop: 6 }}>
+    {d.lines?.length > 0 && <Lines lines={d.lines} bullets />}
+    {d.technologies?.length > 0 && <div className="li-env"><span className="small muted">Environment</span> {d.technologies.map((t: string, i: number) => <span key={i} className="chip plain"><HL>{t}</HL></span>)}</div>}
+    {(d.projects ?? []).map((pr: any, i: number) => <Project key={i} p={pr} nested />)}
+  </div>;
+}
+
+function Project({ p, nested }: { p: any; nested?: boolean }) {
+  const meta = [p.client && `Client: ${p.client}`, p.role && `Role: ${p.role}`, p.duration, p.team_size && `Team size: ${p.team_size}`, p.domain && `Domain: ${p.domain}`].filter(Boolean) as string[];
+  return <div className={`li-proj ${nested ? 'nested' : ''}`}>
+    <div className="li-t">📁 <HL>{p.name ?? p.client ?? 'Project'}</HL></div>
+    {meta.length > 0 && <div className="li-d"><HL>{meta.join(' · ')}</HL></div>}
+    {p.description?.length > 0 && <div className="li-pdesc">{p.description.map((l: string, i: number) => <p key={i}><HL>{l}</HL></p>)}</div>}
+    {p.responsibilities?.length > 0 && <><div className="small muted" style={{ marginTop: 6 }}>Responsibilities</div><Lines lines={p.responsibilities} bullets /></>}
+    {(p.other ?? []).map((o: any, i: number) => <div key={i} className="small" style={{ marginTop: 4, whiteSpace: 'pre-line' }}><b>{o.label}:</b> <HL>{o.value}</HL></div>)}
+    {p.technologies?.length > 0 && <div className="li-env"><span className="small muted">Technologies</span> {p.technologies.map((t: string, i: number) => <span key={i} className="chip plain"><HL>{t}</HL></span>)}</div>}
+  </div>;
 }
 
 function Desc({ text }: { text: string }) {

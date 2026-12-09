@@ -1,5 +1,6 @@
 'use client';
 import Link from 'next/link';
+import { KeywordsFound } from '@/components/Highlight';
 
 const COLORS = ['#2f5bd3', '#0f766e', '#7c3aed', '#b45309', '#be123c', '#0369a1', '#4d7c0f', '#9333ea', '#c2410c', '#1d4ed8'];
 const hash = (s: string) => [...s].reduce((h, c) => (h * 31 + c.charCodeAt(0)) >>> 0, 7);
@@ -28,7 +29,8 @@ export function ProfileCard({ p, extra, onOpen }: { p: any; extra?: React.ReactN
         {onOpen ? <button className="pc-name linkbtn" onClick={onOpen}>{p.name}</button> : <Link href={`/talent/${p.id}`} className="pc-name">{p.name}</Link>}
         <div className="pc-head clamp2">{p.profile_headline ?? [p.current_designation, p.current_organisation].filter(Boolean).join(' at ')}</div>
         <div className="pc-meta">{[p.location, yrs(p.total_exp_years), p.work_mode].filter(Boolean).join(' · ')}</div>
-        {p.top_skills?.length > 0 && <div className="pc-skills">{p.top_skills.slice(0, 5).map((s: string) => <span key={s}>{s}</span>)}</div>}
+        {p.keyword_hits?.some((h: any) => h.found) ? <div className="pc-kw"><KeywordsFound hits={p.keyword_hits} max={2} /></div>
+          : p.top_skills?.length > 0 && <div className="pc-skills">{p.top_skills.slice(0, 5).map((s: string) => <span key={s}>{s}</span>)}</div>}
       </div>
       <div className="pc-foot">
         <span className="muted" style={{ margin: 0 }}>{p.linkedin_url && <><LinkedInLink url={p.linkedin_url} /> </>}{(p.tech_roles ?? [])[0] ?? p.role_family ?? '—'}</span>

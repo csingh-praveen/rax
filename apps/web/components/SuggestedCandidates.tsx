@@ -5,6 +5,7 @@ import { api } from '@/lib/api';
 import { Alert, Badge, Button, Card, Empty, Loading, label, useAction } from '@/lib/ui';
 import { Avatar, LinkedInLink } from '@/components/Profile';
 import { ProfileDrawer } from '@/components/ProfileDrawer';
+import { KeywordsFound } from '@/components/Highlight';
 
 const PAGE = 25;
 
@@ -60,10 +61,8 @@ export function SuggestedCandidates({ requirement, onShortlisted }: { requiremen
               <div className="hl clamp2">{r.profile_headline ?? [r.current_designation, r.current_organisation].filter(Boolean).join(' at ')}</div>
               <div className="mt">{[r.location, r.total_exp_years != null ? `${r.total_exp_years} yrs` : null, r.work_mode ? label(r.work_mode === 'onsite' ? 'work_from_office' : r.work_mode) : null,
                 r.availability && r.availability !== 'unknown' ? label(r.availability) : null, r.notice_days != null ? `${r.notice_days} days notice` : null].filter(Boolean).join(' · ')}</div>
-              <div className="sk">
-                {(r.keyword_hits ?? []).map((h: any) => <span key={h.term} className={`chip ${h.found ? 'hit' : 'miss'}`}>{h.term}</span>)}
-                {(r.tech_roles ?? []).slice(0, 2).map((x: string) => <span key={x} className="pill blue" style={{ padding: '1px 8px', fontSize: 11.5 }}>{x}</span>)}
-              </div>
+              {(r.tech_roles ?? []).length > 0 && <div className="sk">{(r.tech_roles ?? []).slice(0, 2).map((x: string) => <span key={x} className="pill blue" style={{ padding: '1px 8px', fontSize: 11.5 }}>{x}</span>)}</div>}
+              <KeywordsFound hits={r.keyword_hits} max={4} />
               {(r.match_reasons ?? []).length > 0 && <div className="cur small">{r.match_reasons.join(' · ')}</div>}
             </div>
             <div className="li-act">
@@ -75,7 +74,7 @@ export function SuggestedCandidates({ requirement, onShortlisted }: { requiremen
           </div>))}
         {res && rows.length < res.total && <div style={{ padding: 16, textAlign: 'center' }}><Button busy={a.busy} onClick={() => load(true)}>Show more ({res.total - rows.length} more)</Button></div>}
       </Card>
-      {open && <ProfileDrawer id={open.id} onClose={() => setShown(null)} position={`${shown! + 1} of ${res.total}`}
+      {open && <ProfileDrawer id={open.id} hit={open} onClose={() => setShown(null)} position={`${shown! + 1} of ${res.total}`}
         onPrev={shown! > 0 ? () => setShown(shown! - 1) : undefined}
         onNext={shown! < rows.length - 1 ? () => setShown(shown! + 1) : undefined}
         actions={open.in_pipeline ? <Badge tone="green">in pipeline</Badge> : <Button small kind="primary" onClick={() => shortlist([open.id])}>Shortlist</Button>} />}

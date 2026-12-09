@@ -1,0 +1,45 @@
+RAVI KUMAR
+SAP FICO Technical Consultant
+ravi.kumar@example.com
++91-9845012345
+
+PROFILE
+SAP FICO techno-functional consultant with 9+ years of experience in S/4HANA implementations and support.
+
+EMPLOYMENT HISTORY
+Deloitte Consulting India Pvt Ltd
+Senior Consultant
+Jan 2021 - Till Date
+Project #1: S/4HANA Greenfield Implementation
+Client: Tata Steel
+Duration: Jan 2021 - Dec 2022
+Description:
+End-to-end implementation of Finance for 14 company codes.
+Roles and Responsibilities:
+• Configured GL, AP, AR and Asset Accounting.
+• Wrote ABAP reports and BAPIs for vendor payments.
+Environment:
+SAP S/4HANA 1909, ABAP, Fiori
+Achievements:
+• Go-live with zero P1 defects.
+Project #2: Rollout Support
+Client: Unilever
+Duration: Jan 2023 - Present
+• Month-end close support and LSMW data migration.
+
+Accenture Solutions Pvt Ltd
+Consultant
+Jun 2016 - Dec 2020
+Roles & Responsibilities:
+• SAP FICO support for 3 European clients.
+
+ACHIEVEMENTS
+• Deloitte Applause award 2022
+
+ACADEMIC QUALIFICATIONS
+MBA Finance, Symbiosis, 2016
+B.Com, Osmania University, 2013
+
+TECHNICAL SKILLS
+SAP Modules : FI, CO, Asset Accounting
+Technical : ABAP, BAPI, LSMW, Fiori
