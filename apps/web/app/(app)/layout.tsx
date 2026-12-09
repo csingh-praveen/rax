@@ -10,7 +10,7 @@ const NAV: { group: string; items: { href: string; label: string; roles?: string
   { group: 'Talent', items: [{ href: '/sourcing', label: 'Sourcing & search' }, { href: '/talent', label: 'Contractor database' }, { href: '/roles', label: 'Browse by role' }, { href: '/duplicates', label: 'Duplicates' }, { href: '/quality', label: 'Junk clean-up' }, { href: '/linkedin', label: 'LinkedIn profiles' }, { href: '/imports', label: 'Imports & review' }, { href: '/interviews', label: 'Interviews' }] },
   { group: 'Delivery', items: [{ href: '/contractors', label: 'Contractors (HRMS)' }, { href: '/timesheets', label: 'Timesheets' }] },
   { group: 'Accounting', items: [{ href: '/invoices', label: 'Invoices & receivables', roles: ['admin', 'finance', 'account_manager'] }, { href: '/payouts', label: 'Contractor payouts', roles: ['admin', 'finance', 'account_manager'] }] },
-  { group: 'System', items: [{ href: '/messages', label: 'Message log' }, { href: '/settings', label: 'Settings' }] },
+  { group: 'System', items: [{ href: '/messages', label: 'Message log' }, { href: '/ai-usage', label: 'AI usage & spend', roles: ['admin', 'account_manager', 'finance'] }, { href: '/settings', label: 'Settings' }] },
 ];
 
 export default function AppLayout({ children }: { children: ReactNode }) {

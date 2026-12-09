@@ -297,3 +297,18 @@ a.pill:hover { text-decoration: none; border-color: var(--accent); }
 .export-list { max-height: 260px; overflow: auto; border: 1px solid var(--line-2); border-radius: 8px; margin-top: 6px; }
 .export-row { display: grid; grid-template-columns: 22px 1fr auto; gap: 8px; align-items: center; padding: 7px 10px; border-top: 1px solid var(--line-2); cursor: pointer; }
 .export-row:first-child { border-top: 0; }
+/* AI usage page */
+.dot { display: inline-block; width: 9px; height: 9px; border-radius: 50%; margin-right: 6px; vertical-align: 0; }
+.legend { display: flex; flex-wrap: wrap; gap: 6px 16px; font-size: 12.5px; color: var(--ink-2); margin-top: 6px; }
+.viz-tip { position: absolute; top: 4px; transform: translateX(-50%); background: #fff; border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; font-size: 12.5px; box-shadow: 0 4px 14px rgba(20,25,35,.12); pointer-events: none; white-space: nowrap; z-index: 2; }
+.meter { position: relative; height: 10px; background: var(--line-2); border-radius: 6px; margin-top: 8px; }
+.meter > div { height: 100%; border-radius: 6px; }
+.meter > i { position: absolute; top: -3px; bottom: -3px; width: 2px; background: #b45309; opacity: .6; }
+.sharebar { display: inline-block; width: calc(100% - 46px); height: 8px; background: var(--line-2); border-radius: 4px; margin-right: 6px; vertical-align: middle; }
+.sharebar > div { height: 100%; border-radius: 4px; }
+.hbars { display: flex; flex-direction: column; gap: 8px; }
+.hbar-track { display: flex; align-items: center; gap: 8px; }
+.hbar-track > div { height: 10px; border-radius: 0 4px 4px 0; min-width: 2px; }
+.t .r, td.r, th.r { text-align: right; }
+.pill.red { background: #fde8e8; color: #b42318; }
+.seg.nowrap button { white-space: nowrap; padding: 6px 10px; }

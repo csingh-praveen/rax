@@ -157,7 +157,7 @@ Keep each term short (1-3 words); no operators inside terms.
 Title: ${r.title}
 Experience: ${r.exp_min ?? '?'}-${r.exp_max ?? '?'} years
 JD:
-${String(r.jd_text ?? '').slice(0, 5000)}`, 1200);
+${String(r.jd_text ?? '').slice(0, 5000)}`, 1200, { feature: 'search_strings', requirement_id: r.id });
   const clean = (a: any, n: number) => (Array.isArray(a) ? a.map((x) => String(x).replace(/["()]/g, '').trim()).filter((x) => x && x.length <= 40).slice(0, n) : []);
   const skills = Array.isArray(res.skills) ? res.skills.map((g: any) => clean(g, 3)).filter((g: string[]) => g.length).slice(0, 4) : [];
   return {

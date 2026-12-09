@@ -1,29 +1,33 @@
 import { config } from '../config.js';
+import { recordUsage, checkBudget, type CallMeta } from './aiUsage.js';
 
 export const llmEnabled = () => !!config.llm.anthropicKey;
 
-/** Call the Anthropic Messages API and parse a JSON object from the reply. */
-export async function llmJson(prompt: string, maxTokens = 4000): Promise<unknown> {
-  const res = await fetch('https://api.anthropic.com/v1/messages', {
-    method: 'POST',
-    headers: {
-      'content-type': 'application/json',
-      'x-api-key': config.llm.anthropicKey,
-      'anthropic-version': '2023-06-01',
-    },
-    body: JSON.stringify({
-      model: config.llm.model,
-      max_tokens: maxTokens,
-      system: 'You are a precise data-extraction service. Reply with a single JSON object and nothing else. Never invent facts that are not in the input.',
-      messages: [{ role: 'user', content: prompt }],
-    }),
-  });
-  if (!res.ok) throw new Error(`LLM ${res.status}: ${(await res.text()).slice(0, 200)}`);
+/** Call the Anthropic Messages API and parse a JSON object from the reply. Every call is logged with its feature and cost. */
+export async function llmJson(prompt: string, maxTokens = 4000, meta: CallMeta = { feature: 'other' }): Promise<unknown> {
+  await checkBudget();
+  const model = config.llm.model;
+  const t0 = Date.now();
+  let res: Response;
+  try {
+    res = await fetch('https://api.anthropic.com/v1/messages', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'x-api-key': config.llm.anthropicKey, 'anthropic-version': '2023-06-01' },
+      body: JSON.stringify({
+        model, max_tokens: maxTokens,
+        system: 'You are a precise data-extraction service. Reply with a single JSON object and nothing else. Never invent facts that are not in the input.',
+        messages: [{ role: 'user', content: prompt }],
+      }),
+    });
+  } catch (e: any) { await recordUsage(meta, model, null, false, e.message, Date.now() - t0); throw e; }
+  if (!res.ok) { const t = (await res.text()).slice(0, 200); await recordUsage(meta, model, null, false, `${res.status}: ${t}`, Date.now() - t0); throw new Error(`LLM ${res.status}: ${t}`); }
   const data: any = await res.json();
   const text: string = data.content?.map((c: any) => c.text ?? '').join('') ?? '';
   const start = text.indexOf('{');
   const end = text.lastIndexOf('}');
-  if (start < 0 || end < start) throw new Error('LLM returned no JSON');
+  const ok = start >= 0 && end > start;
+  await recordUsage(meta, data.model ?? model, data.usage, ok, ok ? null : 'no JSON in the reply', Date.now() - t0);
+  if (!ok) throw new Error('LLM returned no JSON');
   return JSON.parse(text.slice(start, end + 1));
 }
 

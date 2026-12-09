@@ -260,7 +260,7 @@ Return {"results":[{"id":number,"roles":[string],"confidence":number between 0 a
 
 Candidates:
 ${JSON.stringify(people.map((p) => ({ id: p.id, title: p.current_designation, headline: p.headline, years: p.total_exp_months ? Math.round(p.total_exp_months / 12) : null, skills: p.skills, jobs: p.jobs, resume_start: p.resume })))}`;
-    const res: any = await llmJson(prompt, 2000);
+    const res: any = await llmJson(prompt, 2000, { feature: 'roles_placement' });
     for (const r of res.results ?? []) {
       if (!batch.includes(r.id)) continue;
       const picked = (r.roles ?? []).filter((x: string) => names.includes(x)).slice(0, 3);

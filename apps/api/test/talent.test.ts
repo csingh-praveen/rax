@@ -576,3 +576,36 @@ test('built-in rules do what the AI did: pair verdicts, company aliases, junk ki
     await call('PUT', '/settings/ai', { on_import: false });
   } finally { globalThis.fetch = realFetch; config.llm.anthropicKey = key; clearAiCache(); }
 });
+
+test('AI usage: every call logged with feature, tokens and cost; report by feature and day; budget stop; CSV', async () => {
+  const { config } = await import('../src/config.js');
+  const realFetch = globalThis.fetch; const key = config.llm.anthropicKey;
+  config.llm.anthropicKey = 'test-key';
+  globalThis.fetch = (async () => new Response(JSON.stringify({ model: 'claude-sonnet-5-5', usage: { input_tokens: 10000, output_tokens: 2000 },
+    content: [{ type: 'text', text: JSON.stringify({ headline: 'Data Engineer | Spark', about: 'Builds pipelines.' }) }] }), { status: 200 })) as any;
+  try {
+    await db.q('DELETE FROM ai_usage');
+    const p = await person({ full_name: 'Usage Person' }, [['Zeta', 'Data Engineer', '2021-01-01', null]], [['Apache Spark', 30]]);
+    await call('POST', `/persons/${p.id}/profile/ai`, {});
+    const r = (await call('GET', '/ai-usage')).body;
+    assert.equal(r.totals.calls, 1);
+    const f = r.by_feature[0];
+    assert.equal(f.feature, 'profile_writer'); assert.equal(f.label, 'Headline & About');
+    // 10k in x $2/M + 2k out x $10/M = $0.04
+    assert.ok(Math.abs(r.totals.cost - 0.04) < 1e-9, String(r.totals.cost));
+    assert.equal(r.recent[0].person_id, p.id); assert.equal(r.recent[0].source, 'manual'); assert.ok(r.recent[0].user_name);
+    assert.equal(r.by_day.length, 1);
+    const csv = await app.inject({ method: 'GET', url: '/ai-usage.csv', headers: H() });
+    assert.match(csv.body, /Headline & About,claude-sonnet-5-5,manual/);
+    // budget with a hard stop blocks further calls
+    await call('PUT', '/ai-usage/budget', { monthly_usd: 0.01, hard_stop: true });
+    const blocked = await call('POST', `/persons/${p.id}/profile/ai`, {});
+    assert.equal(blocked.status, 400); assert.match(blocked.body.error, /budget/i);
+    assert.equal((await call('GET', '/ai-usage')).body.totals.calls, 1, 'blocked call never reached Anthropic');
+    await call('PUT', '/ai-usage/budget', { monthly_usd: null, hard_stop: false });
+    // prices are editable; recruiters cannot see the page
+    const pr = (await call('PUT', '/ai-usage/prices', { models: { 'claude-sonnet-5-5': { input: 3, output: 15 } } })).body;
+    assert.equal(pr.models['claude-sonnet-5-5'].input, 3);
+    await call('PUT', '/ai-usage/prices', { reset: true });
+  } finally { globalThis.fetch = realFetch; config.llm.anthropicKey = key; }
+});

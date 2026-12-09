@@ -144,7 +144,7 @@ The "name" we stored may be wrong (a heading like "Career Objective" or a file n
 Return {"results":[{"id":number,"verdict":"real"|"junk","name":string|null,"type":"resume"|"job_description"|"template"|"cover_letter"|"company_document"|"unreadable"|"other","confidence":0..1,"reason":"one short sentence"}]}
 
 ${JSON.stringify(batch.map((p) => ({ id: p.id, name: p.full_name, files: p.files, has_email: p.has_email, has_phone: p.has_phone, has_linkedin: p.has_linkedin,
-      title: p.current_designation, company: p.current_org, years: p.total_exp_months ? Math.round(p.total_exp_months / 12) : null, jobs_found: p.jobs, text: p.text })))}`, 1600);
+      title: p.current_designation, company: p.current_org, years: p.total_exp_months ? Math.round(p.total_exp_months / 12) : null, jobs_found: p.jobs, text: p.text })))}`, 1600, { feature: 'quality_review' });
     for (const r of res.results ?? []) {
       if (!batch.some((p) => p.id === r.id) || !['real', 'junk'].includes(r.verdict)) continue;
       const conf = Math.max(0, Math.min(1, Number(r.confidence) || 0));

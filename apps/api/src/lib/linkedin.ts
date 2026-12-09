@@ -12,6 +12,7 @@
 import { q, one } from '../db/index.js';
 import { config } from '../config.js';
 import { llmEnabled } from './llm.js';
+import { recordUsage, checkBudget } from './aiUsage.js';
 import { linkedinSlug } from './dedupe.js';
 
 export const ACCEPT = 0.85, SUGGEST = 0.55;
@@ -24,7 +25,8 @@ export function normaliseLinkedIn(u: string) {
 
 class CreditError extends Error {}
 
-async function searchCall(prompt: string) {
+async function searchCall(prompt: string, personId?: number) {
+  await checkBudget();
   const body = {
     model: config.llm.fastModel, max_tokens: 900,
     system: 'You match job candidates to their public LinkedIn profiles using web search results. Never invent URLs: only use profile URLs that appear in your search results. Reply with one JSON object and nothing else.',
@@ -35,8 +37,9 @@ async function searchCall(prompt: string) {
     const res = await fetch('https://api.anthropic.com/v1/messages', {
       method: 'POST', headers: { 'content-type': 'application/json', 'x-api-key': config.llm.anthropicKey, 'anthropic-version': '2023-06-01' }, body: JSON.stringify(body),
     });
-    if (res.ok) return res.json() as Promise<any>;
+    if (res.ok) { const data: any = await res.json(); await recordUsage({ feature: 'linkedin_lookup', person_id: personId }, data.model ?? body.model, data.usage, true, null, 0); return data; }
     const text = await res.text();
+    await recordUsage({ feature: 'linkedin_lookup', person_id: personId }, body.model, null, false, `${res.status}: ${text.slice(0, 150)}`, 0);
     if (/credit balance|billing|insufficient/i.test(text)) throw new CreditError('Anthropic credit has run out: add funds in the Claude Console, then run the LinkedIn pass again');
     if (/web search is not enabled/i.test(text)) throw new CreditError('Web search is turned off for your Anthropic organisation (Claude Console > settings)');
     if ((res.status === 429 || res.status >= 500) && attempt < 4) { await new Promise((r) => setTimeout(r, (2 ** attempt) * 4000)); continue; }
@@ -66,7 +69,7 @@ A match needs the same name AND at least one more matching fact (a current or pa
 Many people share Indian names: if the results show someone at a different company in a different field, that is NOT a match.
 Candidate: ${JSON.stringify(facts)}
 Return {"url": string|null, "confidence": number between 0 and 1, "evidence": "which facts in the search result match", "others": [{"url": string, "why_not": string}]}`;
-  const res = await searchCall(prompt);
+  const res = await searchCall(prompt, personId);
   // URLs the search actually returned
   const seen = new Map<string, { title?: string }>();
   for (const block of res.content ?? []) {

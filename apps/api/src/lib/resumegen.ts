@@ -238,7 +238,7 @@ export async function buildResumeContent(personId: number, requirementId: number
 RULES: never add a skill, tool, employer, client, certification, number or date that is not in the SOURCE. You may rephrase, merge, reorder and shorten.
 Keep every role and every project. Return JSON with exactly the same shape as SOURCE.
 JOB DESCRIPTION:\n${String(req.jd_text ?? req.title).slice(0, 6000)}
-SOURCE: ${JSON.stringify(src).slice(0, 60000)}`, 8000);
+SOURCE: ${JSON.stringify(src).slice(0, 60000)}`, 8000, { feature: 'resume_polish', person_id: personId, requirement_id: requirementId ?? undefined });
       const added = (t: string) => findSkills(t).filter((s) => !allowed.has(s.toLowerCase()));
       const bad = uniq([...(j.summary ?? []), ...(j.roles ?? []).flatMap((r: any) => [...(r.responsibilities ?? []), ...(r.projects ?? []).flatMap((p: any) => [...(p.description ?? []), ...(p.responsibilities ?? [])])])].flatMap((t: string) => added(String(t))));
       if (bad.length) changes.push({ section: 'ai', change: `AI rewrite not used: it added skills that are not in the resume (${bad.join(', ')})` });

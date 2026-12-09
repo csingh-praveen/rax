@@ -327,7 +327,7 @@ export async function parseResume(text: string, today = new Date(), useAi?: bool
   if (!(useAi ?? (await aiOnImport())) || text.length < 80) return base;
   try {
     const j: any = await llmJson(
-      `Extract structured data from this resume. Use only facts written in it; use null when absent. Return JSON exactly matching:\n${LLM_SCHEMA}\n\nRESUME:\n${text.slice(0, 24000)}`,
+      `Extract structured data from this resume. Use only facts written in it; use null when absent. Return JSON exactly matching:\n${LLM_SCHEMA}\n\nRESUME:\n${text.slice(0, 24000)}`, 4000, { feature: 'resume_parsing' },
     );
     const emp: ParsedEmployment[] = (j.employment ?? []).filter((e: any) => e && (e.employer || e.title)).map((e: any) => ({
       employer: e.employer ?? undefined, title: e.title ?? undefined,

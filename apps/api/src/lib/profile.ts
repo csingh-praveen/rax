@@ -90,7 +90,7 @@ Return {"headline":string,"about":string}
 
 ${JSON.stringify({ name: p.full_name, current: [p.current_designation, p.current_org].filter(Boolean).join(' at '), years: p.total_exp_months ? +(p.total_exp_months / 12).toFixed(1) : null,
     roles: p.tech_roles, city: p.city, certifications: p.certifications, education: (p.education ?? []).map((e: any) => e.text), jobs, skills: skills.map((s) => `${s.skill}${s.months ? ` (${Math.round(s.months / 12 * 10) / 10}y)` : ''}`),
-    resume_summary: String(p.summary ?? '').slice(0, 1200) })}`, 1200);
+    resume_summary: String(p.summary ?? '').slice(0, 1200) })}`, 1200, { feature: 'profile_writer', person_id: personId });
   const headline = String(res.headline ?? '').trim().slice(0, 220), about = String(res.about ?? '').trim().slice(0, 2000);
   if (!headline || !about) throw new Error('AI returned an empty profile');
   await q(`UPDATE persons SET profile_headline = $2, profile_about = $3, profile_source = 'ai' WHERE id = $1`, [personId, headline, about]);

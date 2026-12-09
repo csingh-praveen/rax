@@ -5,6 +5,7 @@ import { GoogleAuth } from 'google-auth-library';
 import { config } from '../config.js';
 import { one, update, q } from '../db/index.js';
 import { ingestFile, type IngestResult } from './ingest.js';
+import { withAiContext } from './aiUsage.js';
 import { mimeFromName } from './storage.js';
 
 const SUPPORTED = /\.(pdf|docx?|txt|rtf|png|jpe?g)$/i;
@@ -75,6 +76,9 @@ async function* walkLocal(root: string, rel = ''): AsyncGenerator<{ abs: string;
 
 /** Run an import job end to end (drive or local folder). Safe to re-run: duplicate files are skipped by hash. */
 export async function runImportJob(jobId: number) {
+  return withAiContext({ source: 'import', import_job_id: jobId }, () => runImportJobInner(jobId));
+}
+async function runImportJobInner(jobId: number) {
   const job = await one('SELECT * FROM import_jobs WHERE id = $1', [jobId]);
   if (!job) throw new Error('import job not found');
   await update('import_jobs', jobId, { status: 'running', error: null });

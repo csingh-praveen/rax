@@ -2,6 +2,7 @@
 import { q, one } from '../db/index.js';
 import { enqueue, registerHandler, runDueJobs } from './jobs.js';
 import { config } from '../config.js';
+import { withAiContext } from './aiUsage.js';
 
 type TaskFn = (args: any, progress: (p: any) => Promise<void>) => Promise<unknown>;
 const tasks = new Map<string, TaskFn>();
@@ -34,7 +35,8 @@ export async function runTaskNow(name: string, args: any = {}) {
   const started = new Date().toISOString();
   await setStatus(name, { status: 'running', at: started, args });
   try {
-    const result = await fn(args, (p) => setStatus(name, { status: 'running', at: started, args, progress: p }));
+    const result = await withAiContext({ source: args?.importJobId ? 'import' : 'task', task: name, import_job_id: args?.importJobId, user_id: args?.userId },
+      () => fn(args, (p) => setStatus(name, { status: 'running', at: started, args, progress: p })));
     await setStatus(name, { status: 'done', at: started, finished: new Date().toISOString(), result });
     return result;
   } catch (e: any) {

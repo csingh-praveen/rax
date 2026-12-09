@@ -325,7 +325,7 @@ whole career, or careers that cannot both be true at once = different. A name al
 Return {"results":[{"pair":number,"verdict":"same"|"different"|"unsure","confidence":0..1,"reason":"one short sentence"}]}
 
 ${JSON.stringify(batch.map((p, k) => ({ pair: k, A: brief(profiles.get(p.a)!, extra(p.a)), B: brief(profiles.get(p.b)!, extra(p.b)) })))}`;
-    const res: any = await llmJson(prompt, 1500);
+    const res: any = await llmJson(prompt, 1500, { feature: 'dedupe_review' });
     for (const r of res.results ?? []) {
       const p = batch[r.pair];
       if (!p || !['same', 'different', 'unsure'].includes(r.verdict)) continue;
@@ -509,7 +509,7 @@ async function aiCollapseJobs(jobs: any[]) {
 (same company, even if spelled differently, e.g. "TCS" and "Tata Consultancy Services"; overlapping dates). Different roles at the same
 company with different dates are different jobs. Use only the indexes given.
 Return {"groups":[[index,...],...]} covering every index exactly once.
-${JSON.stringify(list)}`, 1500);
+${JSON.stringify(list)}`, 1500, { feature: 'dedupe_merge_jobs' });
   const groups: number[][] = (res.groups ?? []).map((g: any[]) => g.map(Number).filter((n) => Number.isInteger(n) && n >= 0 && n < jobs.length));
   const seen = new Set(groups.flat());
   if (seen.size !== jobs.length) throw new Error('incomplete grouping');

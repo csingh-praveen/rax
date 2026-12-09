@@ -1,5 +1,6 @@
 import { q, one, update } from '../db/index.js';
 import { processDocument, type IngestOptions } from './ingest.js';
+import { withAiContext } from './aiUsage.js';
 import { recordError } from './errlog.js';
 
 /**
@@ -57,7 +58,7 @@ export async function processImportJob(jobId: number) {
       if (job.status !== 'uploading') await update('import_jobs', jobId, { status: 'running' });
       const opts = optsFor(job);
       for (const d of batch) {
-        try { await processDocument(d.id, opts); }
+        try { await withAiContext({ source: 'import', import_job_id: jobId }, () => processDocument(d.id, opts)); }
         catch (e: any) { // one unreadable file must not stop the import
           await q(`UPDATE documents SET status = 'failed', error = $2 WHERE id = $1`, [d.id, String(e?.message ?? e).slice(0, 300)]);
           void recordError(`import ${jobId} file ${d.id}`, e);
