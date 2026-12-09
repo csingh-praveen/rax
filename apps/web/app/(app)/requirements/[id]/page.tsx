@@ -1,5 +1,5 @@
 'use client';
-import { use, useState } from 'react';
+import { use, useEffect, useState } from 'react';
 import Link from 'next/link';
 import { api } from '@/lib/api';
 import { Alert, Badge, Button, Card, Loading, Page, Tabs, inr, rate, years, useApi } from '@/lib/ui';
@@ -8,11 +8,15 @@ import { SubmissionModal, STAGES } from '@/components/SubmissionModal';
 import { SearchStrings } from '@/components/SearchStrings';
 import { SearchPanel, criteriaFromRequirement } from '@/components/SearchPanel';
 import { UploadResumes } from '@/components/UploadResumes';
+import { SuggestedCandidates } from '@/components/SuggestedCandidates';
+import { timingLabel } from '@/lib/timing';
 
 export default function RequirementDetail({ params }: { params: Promise<{ id: string }> }) {
   const { id } = use(params);
   const { data, error, reload } = useApi(`/requirements/${id}`);
   const [tab, setTab] = useState('pipeline');
+  const [ready, setReady] = useState(false);
+  useEffect(() => { const t = new URLSearchParams(location.search).get('tab'); if (t) setTab(t); setReady(true); }, []);
   const [edit, setEdit] = useState(false);
   const [upload, setUpload] = useState(false);
   const [subId, setSubId] = useState<number | null>(null);
@@ -21,10 +25,11 @@ export default function RequirementDetail({ params }: { params: Promise<{ id: st
   const r = data.requirement;
   const sub = data.pipeline.find((s: any) => s.id === subId);
   const move = async (s: any, stage: string) => { try { await api(`/submissions/${s.id}`, { method: 'PATCH', body: { stage } }); } catch (e: any) { alert(e.message); } reload(); };
+  const timing = timingLabel(r);
   return (
-    <Page title={r.title} subtitle={<><Link href={`/clients/${r.client_id}`}>{r.client}</Link> · SPOC {r.spoc ?? '—'} · {r.positions} position(s) · {rate(r.bill_rate, r.rate_unit)}</>}
+    <Page title={r.title} subtitle={<><Link href={`/clients/${r.client_id}`}>{r.client}</Link> · SPOC {r.spoc ?? '—'} · {r.positions} position(s) · {rate(r.bill_rate, r.rate_unit)}{timing && <> · 🕒 {timing}</>}</>}
       actions={<><Badge>{r.priority}</Badge><Badge>{r.status}</Badge><Button onClick={() => setUpload(true)}>Upload resumes</Button><Button onClick={() => setEdit(true)}>Edit</Button></>}>
-      <Tabs value={tab} onChange={setTab} tabs={[{ id: 'pipeline', label: `Pipeline (${data.pipeline.length})` }, { id: 'search', label: 'Find candidates' }, { id: 'jd', label: 'Job description' }]} />
+      <Tabs value={tab} onChange={setTab} tabs={[{ id: 'pipeline', label: `Pipeline (${data.pipeline.length})` }, { id: 'suggested', label: 'Suggested candidates' }, { id: 'search', label: 'Find candidates' }, { id: 'jd', label: 'Job description' }]} />
       {tab === 'pipeline' && (
         <div className="kanban">
           {STAGES.map((stage) => {
@@ -46,6 +51,7 @@ export default function RequirementDetail({ params }: { params: Promise<{ id: st
           })}
         </div>
       )}
+      {tab === 'suggested' && ready && <SuggestedCandidates requirement={r} onShortlisted={reload} />}
       {tab === 'search' && <SearchPanel requirement={r} initial={criteriaFromRequirement(r)} onAdded={reload} />}
       {tab === 'jd' && (<>
         <div className="grid g2">
@@ -57,6 +63,7 @@ export default function RequirementDetail({ params }: { params: Promise<{ id: st
               <dt>Experience</dt><dd>{r.exp_min ?? '?'} – {r.exp_max ?? '?'} years</dd>
               <dt>Work mode</dt><dd>{r.work_mode}</dd>
               <dt>Locations</dt><dd>{(r.locations ?? []).map((l: any) => l.city).join(', ') || 'Any'}</dd>
+              <dt>Work timings</dt><dd>{timing || <span className="muted">Not set: add them with Edit</span>}</dd>
               <dt>Start / duration</dt><dd>{r.start_date ?? '—'} · {r.duration_months ? `${r.duration_months} months` : '—'}</dd>
             </dl>
           </Card>

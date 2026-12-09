@@ -414,3 +414,28 @@ test('names: headings, sentences and archive file names never become candidate n
   const names = (await db.q('SELECT full_name FROM persons WHERE id = ANY($1) ORDER BY id', [ids])).map((x) => x.full_name);
   assert.deepEqual(names, ['Kiran Pailkar', 'Dhamodharan J', 'Bhumi Gangani']);
 });
+
+test('requirement work timings from the JD; suggested candidates ranked by match; shortlist from the list', async () => {
+  const c = (await call('POST', '/clients', { name: 'Timings Co' })).body;
+  const r = (await call('POST', '/requirements', { client_id: c.id, title: 'Java Developer',
+    jd_text: 'Java Developer, 5-9 years. Must: Java, Spring Boot, Microservices. Shift timings: 2 PM to 11 PM IST, Monday to Friday. 4 hours overlap with EST team.' })).body;
+  assert.equal(r.work_shift, 'uk'); assert.equal(r.work_start, '14:00'); assert.equal(r.work_end, '23:00');
+  assert.equal(r.work_timezone, 'IST'); assert.equal(r.work_days, 'Mon-Fri'); assert.match(r.work_timing_notes, /overlap with EST/);
+  const e = (await call('PATCH', `/requirements/${r.id}`, { work_shift: 'us', work_start: '18:30', work_end: '03:30', work_timing_notes: '' })).body;
+  assert.equal(e.work_shift, 'us'); assert.equal(e.work_timing_notes, null);
+
+  const strong = await person({ full_name: 'Strong Fit', email: 'strong.fit@x.com', phone: '9811111111', total_exp_months: 84, current_designation: 'Java Developer' },
+    [['Infosys', 'Java Developer', '2019-01-01', null]], [['Java', 84], ['Spring Boot', 60], ['Microservices', 48]]);
+  const partial = await person({ full_name: 'Partial Fit', email: 'partial.fit@x.com', phone: '9822222222', total_exp_months: 30 }, [['TCS', 'Developer', '2023-01-01', null]], [['Java', 30]]);
+  await person({ full_name: 'No Fit', email: 'no.fit@x.com', phone: '9833333333', total_exp_months: 60 }, [['Wipro', 'Tester', '2020-01-01', null]], [['Selenium', 60]]);
+  const s = (await call('GET', `/requirements/${r.id}/suggestions?min_score=0`)).body;
+  const ids = s.results.map((x: any) => x.id);
+  assert.ok(ids.indexOf(strong.id) >= 0 && ids.indexOf(strong.id) < ids.indexOf(partial.id), 'best fit first');
+  assert.ok(!s.results.some((x: any) => x.name === 'No Fit'), 'people without any of the skills are not suggested');
+  assert.ok(s.results[0].match_score >= s.results[s.results.length - 1].match_score);
+  await call('POST', '/submissions', { requirement_id: r.id, person_id: strong.id, stage: 'shortlisted' });
+  const after = (await call('GET', `/requirements/${r.id}/suggestions?min_score=0`)).body;
+  assert.ok(!after.results.some((x: any) => x.id === strong.id), 'shortlisted people leave the suggestions');
+  const withPipe = (await call('GET', `/requirements/${r.id}/suggestions?min_score=0&include_pipeline=true`)).body;
+  assert.equal(withPipe.results.find((x: any) => x.id === strong.id).pipeline_stage, 'shortlisted');
+});

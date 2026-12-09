@@ -108,6 +108,7 @@ export function unionMonths(ranges: { start?: string; end?: string | null }[], t
 }
 
 import { CITIES } from './cities.js';
+import { parseTimings, type Timings } from './timings.js';
 import { bestName, isPlausibleName, tidyName } from './names.js';
 export { CITIES };
 const CITY_DISPLAY: Record<string, string> = { bangalore: 'Bengaluru', gurgaon: 'Gurugram', trivandrum: 'Thiruvananthapuram' };
@@ -351,7 +352,7 @@ export async function parseResume(text: string, today = new Date()): Promise<Par
 }
 
 // ---------------------------------------------------------------- JD parsing
-export interface ParsedJD { must_skills: string[]; nice_skills: string[]; exp_min?: number; exp_max?: number; work_mode?: string; locations: { city?: string; state?: string; country?: string }[]; title?: string }
+export interface ParsedJD extends Timings { must_skills: string[]; nice_skills: string[]; exp_min?: number; exp_max?: number; work_mode?: string; locations: { city?: string; state?: string; country?: string }[]; title?: string }
 
 export function parseJD(jd: string): ParsedJD {
   const text = jd.replace(/\r/g, '');
@@ -372,6 +373,6 @@ export function parseJD(jd: string): ParsedJD {
     must_skills: must, nice_skills: nice,
     exp_min: r ? Number(r[1]) : single ? Number(single[1]) : undefined,
     exp_max: r ? Number(r[2]) : undefined,
-    work_mode: detectWorkMode(text), locations, title,
+    work_mode: detectWorkMode(text), locations, title, ...parseTimings(text),
   };
 }

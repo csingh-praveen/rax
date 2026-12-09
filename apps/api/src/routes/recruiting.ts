@@ -15,7 +15,7 @@ import { createInterview, updateInterview } from '../lib/interviews.js';
 import { encrypt, mask } from '../lib/crypto.js';
 
 const pick = (b: any, keys: string[]) => Object.fromEntries(keys.filter((k) => b[k] !== undefined).map((k) => [k, b[k] === '' ? null : b[k]]));
-const REQ_FIELDS = ['client_id', 'contact_id', 'contract_id', 'title', 'jd_text', 'positions', 'must_skills', 'nice_skills', 'exp_min', 'exp_max', 'locations', 'work_mode', 'bill_rate', 'rate_unit', 'start_date', 'duration_months', 'priority', 'status', 'recruiter_id'];
+const REQ_FIELDS = ['client_id', 'contact_id', 'contract_id', 'title', 'jd_text', 'positions', 'must_skills', 'nice_skills', 'exp_min', 'exp_max', 'locations', 'work_mode', 'bill_rate', 'rate_unit', 'start_date', 'duration_months', 'priority', 'status', 'recruiter_id', 'work_shift', 'work_start', 'work_end', 'work_timezone', 'work_days', 'work_timing_notes'];
 const PERSON_FIELDS = ['full_name', 'email', 'phone', 'pan', 'linkedin_url', 'country', 'state', 'city', 'headline', 'summary', 'current_org', 'current_designation', 'current_start', 'employment_type', 'work_mode', 'total_exp_months', 'primary_stack', 'practice', 'seniority', 'status', 'availability', 'notice_days', 'expected_ctc', 'source', 'owner_id', 'tags', 'certifications', 'consent_status', 'whatsapp_opt_in', 'needs_review'];
 const HOURS_PER_MONTH = 168;
 const canRecruit = roles(...RECRUITING);
@@ -82,6 +82,8 @@ export default async function recruitingRoutes(app: FastifyInstance) {
       exp_min: b.exp_min ?? parsed?.exp_min, exp_max: b.exp_max ?? parsed?.exp_max,
       work_mode: b.work_mode ?? parsed?.work_mode ?? 'any',
       locations: b.locations ?? parsed?.locations ?? [],
+      work_shift: b.work_shift || parsed?.work_shift || null, work_start: b.work_start || parsed?.work_start || null, work_end: b.work_end || parsed?.work_end || null,
+      work_timezone: b.work_timezone || parsed?.work_timezone || null, work_days: b.work_days || parsed?.work_days || null, work_timing_notes: b.work_timing_notes || parsed?.work_timing_notes || null,
       recruiter_id: b.recruiter_id ?? req.user?.id,
     });
   });
@@ -89,7 +91,37 @@ export default async function recruitingRoutes(app: FastifyInstance) {
     const b = pick(req.body, REQ_FIELDS);
     if (b.must_skills) b.must_skills = normSkills(b.must_skills);
     if (b.nice_skills) b.nice_skills = normSkills(b.nice_skills);
+    for (const k of ['work_shift', 'work_start', 'work_end', 'work_timezone', 'work_days', 'work_timing_notes']) if (b[k] === '') b[k] = null;
     return update('requirements', Number((req.params as any).id), b);
+  });
+
+  // Suggested candidates: an automatic search of the whole database against the JD, best matches first
+  app.get('/requirements/:id/suggestions', async (req, reply) => {
+    const id = Number((req.params as any).id);
+    const { offset, limit, include_pipeline, hide_active, min_score } = req.query as any;
+    const r = await one('SELECT * FROM requirements WHERE id = $1', [id]);
+    if (!r) return reply.code(404).send({ error: 'Requirement not found' });
+    const { scoreRoles } = await import('../lib/roles.js');
+    const role = scoreRoles({ titles: [r.title ?? ''], skills: (r.must_skills ?? []).map((sk: string) => ({ skill: sk, months: 12 })) })[0]?.role ?? null;
+    const pipeline = new Map((await q('SELECT person_id, stage, id FROM submissions WHERE requirement_id = $1', [id])).map((x) => [x.person_id, x]));
+    // skills in ANY mode so partial matches are still ranked; the match score (skills, experience, location, work mode) orders them
+    const res: any = await searchPersons({ skills: r.must_skills ?? [], skillMode: r.must_skills?.length ? 'any' : undefined, requirementId: id, limit: 500, offset: 0,
+      statuses: hide_active === 'true' ? ['candidate', 'bench', 'alumni'] : undefined } as any); // people on a live assignment can be hidden
+    const floor = Number(min_score ?? 35);
+    let rows = (res.results as any[])
+      .filter((p) => p.quality !== 'junk')
+      .map((p) => {
+        const sub = pipeline.get(p.id);
+        let score = p.match_score ?? 0;
+        const reasons = [...(p.match_reasons ?? [])];
+        if (role && (p.tech_roles ?? []).includes(role)) { score = Math.min(100, score + 5); reasons.unshift(`placed under ${role}`); }
+        return { ...p, match_score: Math.round(score), match_reasons: reasons, in_pipeline: !!sub, pipeline_stage: sub?.stage ?? null, submission_id: sub?.id ?? null };
+      })
+      .filter((p) => p.match_score >= floor && (include_pipeline === 'true' || !p.in_pipeline))
+      .sort((a, b) => b.match_score - a.match_score);
+    const total = rows.length;
+    rows = rows.slice(Number(offset ?? 0), Number(offset ?? 0) + Math.min(Number(limit ?? 25), 100));
+    return { role, total, results: rows, in_pipeline: pipeline.size };
   });
 
   // ---------------- Search
