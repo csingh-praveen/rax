@@ -153,7 +153,7 @@ export async function allRoles() { return [...ROLES, ...(await customRoles())]; 
 export interface RoleInput { titles: string[]; skills: { skill: string; months: number }[] }
 
 /** Score 0-100 per role; roles at 60 or more are assigned (best three kept). */
-export function scoreRoles(input: RoleInput, roles: RoleDef[] = ROLES) {
+export function scoreRoles(input: RoleInput, roles: RoleDef[] = ROLES, min = 60) {
   const skillMonths = new Map(input.skills.map((s) => [s.skill.toLowerCase(), s.months]));
   const has = (s: string) => skillMonths.has(s.toLowerCase());
   const months = (s: string) => skillMonths.get(s.toLowerCase()) ?? 0;
@@ -179,7 +179,7 @@ export function scoreRoles(input: RoleInput, roles: RoleDef[] = ROLES) {
     }
     if (!r.skills.length && score) score += 20;
     score = Math.min(100, score);
-    if (score >= 60) out.push({ role: r.name, category: r.category, score, why });
+    if (score >= min) out.push({ role: r.name, category: r.category, score, why });
   }
   out.sort((a, b) => b.score - a.score);
   // keep the main role and close runners-up only
@@ -202,7 +202,10 @@ export async function classifyPerson(personId: number, roles?: RoleDef[], force 
   if (!p || (!force && (p.roles_source === 'manual' || p.roles_source === 'ai'))) return null;
   const input = await roleInput(personId);
   if (!input) return null;
-  const scored = scoreRoles(input, roles ?? (await allRoles()));
+  const list = roles ?? (await allRoles());
+  let scored = scoreRoles(input, list);
+  // nobody fits the strict bar: the second pass places them on title family or core skills alone
+  if (!scored.length) scored = scoreRoles(input, list, 40).slice(0, 2).map((x) => ({ ...x, why: [...x.why, 'second pass'] }));
   await q(`UPDATE persons SET tech_roles = $2, role_scores = $3, roles_source = 'rules' WHERE id = $1`,
     [personId, scored.map((s) => s.role), JSON.stringify(Object.fromEntries(scored.map((s) => [s.role, { score: s.score, why: s.why }])))]);
   return scored;
@@ -212,7 +215,28 @@ export async function reclassifyAll(force = false) {
   const roles = await allRoles();
   const ids = await q(`SELECT id FROM persons ${force ? '' : "WHERE coalesce(roles_source, 'rules') = 'rules'"} ORDER BY id`);
   for (const { id } of ids) await classifyPerson(id, roles, force);
-  return { classified: ids.length };
+  const second = await placeUnplaced();
+  return { classified: ids.length, second_pass: second };
+}
+
+/**
+ * Second pass for people the strict rules could not place (what the AI placement did): the same role list, a lower
+ * bar (all of a role's core skills with hands-on time, or the title family plus some skills), current role first.
+ */
+export async function placeUnplaced(limit = 100000) {
+  const roles = await allRoles();
+  const ids = (await q(`SELECT id FROM persons WHERE tech_roles = '{}' AND status <> 'do_not_engage' AND archived_at IS NULL AND coalesce(roles_source, 'rules') = 'rules' ORDER BY id LIMIT $1`, [limit])).map((r) => r.id);
+  let placed = 0;
+  for (const id of ids) {
+    const input = await roleInput(id);
+    if (!input) continue;
+    const scored = scoreRoles(input, roles, 40).slice(0, 2);
+    if (!scored.length) continue;
+    await q(`UPDATE persons SET tech_roles = $2, role_scores = $3, roles_source = 'rules' WHERE id = $1`,
+      [id, scored.map((x) => x.role), JSON.stringify(Object.fromEntries(scored.map((x) => [x.role, { score: x.score, why: [...x.why, 'second pass'] }])))]);
+    placed++;
+  }
+  return { checked: ids.length, placed, still_unplaced: ids.length - placed };
 }
 
 /** AI picks from the same role list for profiles the rules could not place (or all, when asked). */

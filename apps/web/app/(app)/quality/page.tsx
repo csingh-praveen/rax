@@ -7,7 +7,7 @@ import { ProfileDrawer } from '@/components/ProfileDrawer';
 import { TaskButton } from '@/components/TaskButton';
 
 const TABS = [{ id: 'junk', label: 'Junk' }, { id: 'suspect', label: 'Doubtful' }, { id: 'archived', label: 'Archived' }, { id: 'verified', label: 'Confirmed real' }];
-const TYPE: Record<string, string> = { job_description: 'Job description', template: 'Resume template', cover_letter: 'Cover letter', company_document: 'Company document', unreadable: 'Unreadable scan', other: 'Not a resume', resume: 'Resume' };
+const TYPE: Record<string, string> = { job_description: 'Job description', template: 'Resume template', cover_letter: 'Cover letter', company_document: 'Company document', invoice: 'Invoice', offer_letter: 'Offer / appointment letter', policy: 'Policy or agreement', timesheet: 'Timesheet', unreadable: 'Unreadable scan', other: 'Not a resume', resume: 'Resume' };
 
 export default function QualityPage() {
   const [tab, setTab] = useState('junk');
@@ -23,10 +23,10 @@ export default function QualityPage() {
   const toggle = (id: number) => setSel((x) => { const n = new Set(x); if (n.has(id)) n.delete(id); else n.add(id); return n; });
   const isAdmin = getUser()?.role === 'admin';
   return (
-    <Page title="Real candidates vs junk" subtitle="Bulk imports pick up job descriptions, templates, cover letters, company documents and unreadable scans that become fake “people”. Every profile is checked; AI confirms the doubtful ones."
+    <Page title="Real candidates vs junk" subtitle="Bulk imports pick up job descriptions, templates, cover letters, company documents and unreadable scans that become fake “people”. Every profile is checked by built-in rules that recognise each kind of document and recover the real name from the resume; AI is an optional second opinion."
       actions={<>
-        <TaskButton task="quality_scan" label="Check all profiles" args={{ force: false }} done={() => reload()} />
-        {s?.ai_enabled && <TaskButton task="quality_ai" label={`AI review${s.ai_pending ? ` (${s.ai_pending})` : ''}`} done={() => reload()} />}
+        <TaskButton task="quality_scan" label="Check all profiles (free)" args={{ force: false }} done={() => reload()} />
+        {s?.ai_enabled && <TaskButton task="quality_ai" kind="ghost" label={`AI second opinion${s.ai_pending ? ` (${s.ai_pending})` : ''}`} confirmText="Ask AI about the doubtful profiles? This uses Anthropic credits." done={() => reload()} />}
         {s?.ai_enabled && <TaskButton task="quality_ai" label="AI review every profile" args={{ all: true }} kind="ghost" confirmText={`Ask AI to look at all ${s.live} profiles? This uses your Anthropic credit (roughly one request per 6 profiles).`} done={() => reload()} />}
         <TaskButton task="quality_archive_junk" kind="primary" label={`Archive all junk${s ? ` (${s.junk})` : ''}`} confirmText="Archive every profile judged junk? Archived profiles leave search, roles and duplicate checks, and can be restored from the Archived tab." done={() => reload()} />
       </>}>

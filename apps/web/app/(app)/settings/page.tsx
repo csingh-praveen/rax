@@ -39,6 +39,7 @@ export default function SettingsPage() {
         <div className="stack">
           <InvoiceTemplates canEdit={isAdmin || getUser()?.role === 'finance'} />
           <ResumeTemplate canEdit={getUser()?.role !== 'finance'} />
+          <AiUse canEdit={isAdmin} />
           <Card title="Integrations">
             <table className="t"><tbody>
               {[['llm', 'AI resume parsing & rewriting', 'ANTHROPIC_API_KEY'], ['whatsapp', 'WhatsApp Cloud API', 'WHATSAPP_TOKEN, WHATSAPP_PHONE_NUMBER_ID'], ['sms', 'SMS (MSG91, DLT templates)', 'MSG91_AUTH_KEY, SMS_FLOWS'], ['email', 'Email (SMTP)', 'SMTP_HOST, SMTP_USER, SMTP_PASS'], ['googleDrive', 'Google Drive import', 'GOOGLE_SERVICE_ACCOUNT_FILE']].map(([k, l, env]) => (
@@ -95,6 +96,22 @@ function InvoiceTemplates({ canEdit }: { canEdit: boolean }) {
         <table className="t"><tbody>{data.placeholders.map((p: any) => <tr key={p.key}><td className="mono small">{p.key.split(' / ').map((k: string) => `{{${k}}}`).join(' ')}</td><td className="small">{p.label}</td></tr>)}</tbody></table>
       </div>}
       {upload && <UploadTemplate onClose={() => setUpload(false)} onSaved={() => { setUpload(false); reload(); }} />}
+    </Card>
+  );
+}
+
+function AiUse({ canEdit }: { canEdit: boolean }) {
+  const { data, error, reload } = useApi<any>('/settings/ai');
+  const a = useAction();
+  const set = (on_import: boolean) => a.run(async () => { await api('/settings/ai', { method: 'PUT', body: { on_import } }); reload(); });
+  return (
+    <Card title="AI (Anthropic credits)">
+      <Alert>{error ?? a.error}</Alert>
+      <p className="small" style={{ marginTop: 0 }}>RAX does all of its work with built-in rules: reading resumes, finding and judging duplicates, merging job histories, spotting junk, placing people in roles,
+        writing profiles, search strings and client resumes. AI is never used unless you press a button marked <b>(credits)</b>{data?.on_import ? ', or during imports as set below' : ''}.</p>
+      {data && !data.key_configured && <div className="small muted">No Anthropic key in the .env file, so no AI is used at all.</div>}
+      {data?.key_configured && <label className="row small"><input type="checkbox" style={{ width: 'auto' }} disabled={!canEdit || a.busy} checked={!!data.on_import} onChange={(e) => set(e.target.checked)} />
+        Also use AI while importing: read every resume with AI and have AI check new duplicates and junk (costs credits on every file)</label>}
     </Card>
   );
 }

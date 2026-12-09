@@ -372,7 +372,8 @@ test('requirement: LinkedIn / Recruiter / Google X-ray search strings from the J
   const s = (await call('GET', `/requirements/${r.id}/search-strings`)).body;
   assert.deepEqual(s.inputs.titles.slice(0, 2), ['Azure Data Engineer', 'Data Engineer']);
   const best = s.strings.find((x: any) => x.id === 'precise');
-  assert.match(best.text, /^\("Azure Data Engineer" OR "Data Engineer"\) AND \("Azure Data Factory" OR ADF\) AND \(Databricks/);
+  assert.match(best.text, /^\("Azure Data Engineer" OR "Data Engineer" OR "Big Data Engineer"[^)]*\) AND \("Azure Data Factory" OR ADF\) AND \(Databricks/);
+  assert.match(best.text, /"data entry"/); // built-in exclusion for this kind of role
   assert.match(best.text, /NOT \(recruiter OR "talent acquisition"/);
   assert.match(best.url, /^https:\/\/www\.linkedin\.com\/search\/results\/people\/\?keywords=/);
   const g = s.strings.find((x: any) => x.where === 'google');
@@ -517,4 +518,61 @@ test('client resume: real projects kept under their employer, generic project on
   assert.ok(content.summary[1].includes('Java') && content.summary[1].includes('Kafka'));
   assert.equal(content.experience.length, 3);
   assert.ok(content.education.length && content.certifications.length === 2);
+});
+
+test('built-in rules do what the AI did: pair verdicts, company aliases, junk kinds and names, role second pass, wording; no AI on import by default', async () => {
+  const { ruleVerdict, loadProfiles, sameCompany, normOrg, collapseJobs } = await import('../src/lib/dedupe.js');
+  const { ruleCheck } = await import('../src/lib/quality.js');
+  const { polishLine } = await import('../src/lib/polish.js');
+  const { scoreRoles } = await import('../src/lib/roles.js');
+  // duplicates
+  const a = await person({ full_name: 'Meera Nair', email: 'meera.nair@x.com' }, [['TCS', 'Developer', '2016-03-01', '2019-05-01'], ['Infosys', 'Senior Developer', '2019-06-01', null]], [['Java', 60]]);
+  const b = await person({ full_name: 'Meera Nair' }, [['Tata Consultancy Services Ltd', 'Software Engineer', '2016-04-01', '2019-05-01'], ['Infosys Limited', 'Sr Developer', '2019-06-01', null]], [['Java', 60]]);
+  const c = await person({ full_name: 'Meera Nair' }, [['Wipro', 'Tester', '2015-01-01', '2020-12-01'], ['HCL', 'QA Lead', '2021-01-01', null]], [['Selenium', 40]]);
+  const d = await person({ full_name: 'Meera Nair', email: 'MEERA.NAIR@x.com' }, [], []);
+  const P = await loadProfiles([a.id, b.id, c.id, d.id]);
+  assert.equal(ruleVerdict(P.get(a.id)!, P.get(b.id)!).verdict, 'same');            // same employers (TCS = Tata Consultancy Services) and dates
+  assert.equal(ruleVerdict(P.get(a.id)!, P.get(c.id)!).verdict, 'different');       // namesake: careers that cannot both be true
+  assert.equal(ruleVerdict(P.get(a.id)!, P.get(d.id)!).verdict, 'same');            // same email
+  assert.ok(sameCompany(normOrg('TCS'), normOrg('Tata Consultancy Services')) && !sameCompany(normOrg('Tata Motors'), normOrg('Tata Consultancy Services')));
+  assert.equal(collapseJobs([{ employer: 'TCS', title: 'Developer', start_date: '2016-03-01', end_date: '2019-05-01' }, { employer: 'Tata Consultancy Services', title: 'Software Developer', start_date: '2016-04-01', end_date: '2019-05-01' }]).length, 1);
+  const scan = (await call('POST', '/tasks/dedupe_scan?wait=1', {})).body.result;
+  assert.ok(scan.rules_review.reviewed >= 1, 'every pair is judged by the rules after a scan');
+  const cl = (await call('GET', '/duplicates?min=0')).body;
+  assert.ok(cl.clusters.some((g: any) => g.ai.some((x: any) => x.by === 'rules')));
+
+  // junk kinds the AI recognised
+  const inv = ruleCheck({ full_name: 'Tax Invoice', resume_text: 'TAX INVOICE\nInvoice No: 23\nBill To: Acme\nGSTIN 29ABCDE\nCGST 9% SGST 9%\nTotal Amount 1,18,000\nAmount Due\nPayment terms 30 days ' + 'x'.repeat(300) }, { jobs: 0, skills: 0, docClasses: [], filenames: ['inv.pdf'] });
+  assert.equal(inv.verdict, 'junk'); assert.equal(inv.type, 'invoice');
+  const offer = ruleCheck({ full_name: 'Rahul Verma', resume_text: 'Offer Letter\nDear Rahul, we are pleased to offer you the position. Your annual CTC will be 12 LPA. Date of joining: 1 Jan. Probation period of 6 months. ' + 'y'.repeat(300) }, { jobs: 0, skills: 0, docClasses: [], filenames: ['offer.pdf'] });
+  assert.equal(offer.type, 'offer_letter');
+  // a heading stored as the name of a real resume is replaced by the person's name from the text
+  const h = await db.insert('persons', { full_name: 'Career Objective', status: 'candidate', email: 'sunil.rao@x.com', resume_text: 'Sunil Rao\nsunil.rao@x.com | 9876501234\nCareer Objective\nJava developer with 5 years of experience.\nExperience\nInfosys 2019 - Present\nSkills: Java, Spring' });
+  await call('POST', '/tasks/quality_scan?wait=1', {});
+  assert.equal((await db.one('SELECT full_name FROM persons WHERE id = $1', [h.id])).full_name, 'Sunil Rao');
+
+  // roles: nobody fits the strict bar, the second pass still places them by skills
+  assert.equal(scoreRoles({ titles: ['Consultant'], skills: [{ skill: 'Azure Data Factory', months: 30 }, { skill: 'Databricks', months: 24 }, { skill: 'PySpark', months: 24 }] }).length, 0);
+  assert.ok(scoreRoles({ titles: ['Consultant'], skills: [{ skill: 'Azure Data Factory', months: 30 }, { skill: 'Databricks', months: 24 }, { skill: 'PySpark', months: 24 }] }, undefined, 40).length > 0);
+
+  // wording
+  assert.equal(polishLine('responsible for developing REST APIs using Spring Boot'), 'Developed REST APIs using Spring Boot.');
+  assert.equal(polishLine('I have worked on Kafka integration'), 'Worked on Kafka integration.');
+
+  // AI is off during imports unless switched on, even with a key
+  const { config } = await import('../src/config.js');
+  const { clearAiCache, aiOnImport } = await import('../src/lib/llm.js');
+  const key = config.llm.anthropicKey; config.llm.anthropicKey = 'test-key'; clearAiCache();
+  const realFetch = globalThis.fetch; let calls = 0;
+  globalThis.fetch = (async () => { calls++; throw new Error('no AI expected'); }) as any;
+  try {
+    assert.equal(await aiOnImport(), false);
+    const { parseResume } = await import('../src/lib/parser.js');
+    await parseResume(fs.readFileSync(new URL('./fixtures/resume_priya.txt', import.meta.url), 'utf8'));
+    assert.equal(calls, 0, 'no AI call while reading a resume');
+    assert.equal((await call('GET', '/settings/ai')).body.on_import, false);
+    assert.equal((await call('PUT', '/settings/ai', { on_import: true })).body.on_import, true);
+    assert.equal(await aiOnImport(), true);
+    await call('PUT', '/settings/ai', { on_import: false });
+  } finally { globalThis.fetch = realFetch; config.llm.anthropicKey = key; clearAiCache(); }
 });

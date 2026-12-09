@@ -1,16 +1,27 @@
 /**
  * Real candidate or junk? Bulk imports of old folders bring in job descriptions, templates, cover letters,
  * company decks, invoices and unreadable scans that the parser turns into "people". Rules score every
- * profile; AI reads the doubtful ones (or all, on request) and decides. Junk is archived, never silently
+ * profile, recognising each kind of non-resume the AI review looked for (job descriptions, templates and samples,
+ * cover letters, company decks, invoices, offer letters, policies, timesheets, unreadable scans) and recovering the
+ * real name from the text; AI is a second opinion on request. Junk is archived, never silently
  * deleted, and archived profiles disappear from search, roles and duplicate checks until restored.
  */
 import { q, one } from '../db/index.js';
 import { llmEnabled, llmJson } from './llm.js';
-import { isPlausibleName, tidyName } from './names.js';
+import { isPlausibleName, tidyName, bestName } from './names.js';
 
 const BAD_NAME = /\b(resume|résumé|curriculum|vitae|\bcv\b|biodata|bio-data|profile|template|sample|format|untitled|document|unknown|candidate|applicant|job|description|jd|requirement|vacancy|opening|position|invoice|offer|letter|agreement|contract|policy|company|pvt|ltd|limited|llp|inc|technologies|solutions|services|consulting|page|copy|final|draft|updated|new|scan|img|image|doc|docx|pdf)\b/i;
 const JD_TEXT = /(we are (looking|hiring|seeking)|job description|roles? (and|&) responsibilities|key responsibilities|requirements?:|qualifications?:|what you('| wi)ll do|who you are|about the (role|company|job)|apply (now|at|by)|interested candidates|equal opportunity employer|ctc offered|no\. of positions|notice period:? immediate joiners|job location|job type|we offer)/gi;
 const COVER = /\b(dear (sir|madam|hiring|recruit)|i am writing to|to whom it may concern|yours (sincerely|faithfully)|i would welcome the opportunity)\b/gi;
+// the other kinds of document the AI review recognised
+const TEMPLATE = /(lorem ipsum|\[(your )?name\]|<name>|your name here|your (full )?name|insert (your )?|sample resume|resume (template|format|sample)|\bx{3}[- ]x{3}[- ]x{4}\b|\b(?:\+91[- ]?)?x{10}\b|abc@(xyz|example)|candidate name\s*:\s*$|name of (the )?candidate)/gim;
+const INVOICE = /\b(tax invoice|invoice (no|number|date)|bill to|amount (due|payable)|gstin|hsn|sac code|cgst|sgst|igst|sub ?total|total amount|payment terms|due date|purchase order|po number)\b/gi;
+const OFFER = /\b(offer letter|we are pleased to offer|letter of (offer|intent|appointment)|appointment letter|annual (ctc|compensation)|date of joining|your (designation|compensation) will be|terms (and|&) conditions of (your )?employment|probation period|relieving letter|experience letter|this is to certify that)\b/gi;
+const POLICY = /\b(policy (document|statement)|this policy|applies to all employees|code of conduct|leave policy|hr policy|scope of (this|the) policy|policy owner|effective date|non[- ]disclosure agreement|master services agreement|statement of work|hereinafter|whereas)\b/gi;
+const TIMESHEET = /\b(timesheet|time sheet|hours worked|total hours|billable hours|week ending|attendance (sheet|register)|in time|out time|ot hours)\b/gi;
+const DECK = /\b(about us|our (services|clients|team|mission|vision|offerings)|why choose us|case stud(y|ies)|company (profile|overview)|contact us|www\.|copyright ©|all rights reserved|thank you for your (time|interest))\b/gi;
+const count = (t: string, re: RegExp) => (t.match(re) ?? []).length;
+
 const RESUME_SIGNS = /\b(experience|employment|work history|education|skills|projects?|certifications?|professional summary|career objective|responsibilities|b\.?\s?tech|b\.?e\.?|m\.?c\.?a|mba|bachelor|master)\b/gi;
 
 export interface QualityResult { score: number; reasons: string[]; type: string; verdict: 'real' | 'suspect' | 'junk' }
@@ -42,6 +53,19 @@ export function ruleCheck(p: any, extra: { jobs: number; skills: number; docClas
   if (jd >= 3 && jd >= resumeSigns / 2) { s += 45; reasons.push('reads like a job description'); type = 'job_description'; }
   else if (jd >= 2) { s += 15; reasons.push('job-description wording'); }
   if ((text.match(COVER) ?? []).length >= 2 && extra.jobs === 0) { s += 30; reasons.push('reads like a cover letter'); type = 'cover_letter'; }
+  // templates, invoices, offer letters, policies, timesheets, company decks: strong when the wording is there and the resume signs are not
+  const kinds: [RegExp, string, string, number][] = [[TEMPLATE, 'template', 'a resume template or sample', 2], [INVOICE, 'invoice', 'an invoice', 3], [OFFER, 'offer_letter', 'an offer, appointment or experience letter', 2],
+    [POLICY, 'policy', 'a policy or agreement', 3], [TIMESHEET, 'timesheet', 'a timesheet', 3], [DECK, 'company_document', 'a company profile or deck', 4]];
+  // the strongest kind decides the type; each kind found adds to the score
+  let bestKind: { t: string; r: number } | null = null;
+  for (const [re, t, label, need] of kinds) {
+    const n = count(text, re);
+    if (n >= need && (extra.jobs <= 1 || n >= need * 2)) {
+      s += n >= need * 2 ? 45 : 30; reasons.push(`reads like ${label}`);
+      if (!bestKind || n / need > bestKind.r) bestKind = { t, r: n / need };
+    }
+  }
+  if (bestKind && type === 'resume') type = bestKind.t;
   if (!extra.jobs && !extra.skills) { s += 25; reasons.push('no jobs or skills found'); }
   else if (!extra.jobs) { s += 8; reasons.push('no work history found'); }
   if (resumeSigns <= 1 && letters >= 250) { s += 15; reasons.push('few resume sections'); }
@@ -81,6 +105,16 @@ export async function checkQuality(ids?: number[], force = false) {
     const chunk = people.slice(i, i + 500);
     const ex = await extras(chunk.map((p) => p.id));
     for (const p of chunk) {
+      // a heading or file name stored as the name of a real resume: take the person's name from the text (what the AI review did)
+      if (p.resume_text && !isPlausibleName(tidyName(p.full_name ?? ''))) {
+        const files = ex(p.id).filenames;
+        const b = bestName({ text: p.resume_text, filename: files[0], email: p.email });
+        if (b && b.score >= 55 && b.name !== p.full_name) {
+          await q('UPDATE persons SET full_name = $2, updated_at = now() WHERE id = $1', [p.id, b.name]);
+          await q(`INSERT INTO audit_log (entity, entity_id, action, diff) VALUES ('person', $1, 'rename', $2)`, [p.id, JSON.stringify({ from: p.full_name, to: b.name, source: 'rules' })]).catch(() => undefined);
+          p.full_name = b.name;
+        }
+      }
       const r = ruleCheck(p, ex(p.id));
       counts[r.verdict]++;
       await q(`UPDATE persons SET quality = $2, quality_score = $3, quality_reasons = $4, quality_type = $5, quality_source = 'rules', quality_checked_at = now() WHERE id = $1`,

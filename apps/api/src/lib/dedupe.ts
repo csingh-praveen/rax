@@ -4,7 +4,8 @@
  * 1. Blocking: cheap SQL finds candidate pairs that share an email, phone, LinkedIn, PAN or a similar name.
  * 2. Scoring: each pair is compared on identifiers, name, employers (with dates), titles, skills, education
  *    and location; conflicting identifiers (different PAN / LinkedIn) pull the score down hard.
- * 3. AI review (optional): an LLM reads both profiles for pairs in the grey zone and says same / different.
+ * 3. Review: built-in rules read both careers and say same / different / unsure for every pair (free);
+ *    AI can give a second opinion on request.
  * 4. Clusters: pairs join into groups so three copies of one person merge in one step.
  * 5. Merge: a field-by-field plan (newest resume wins, nothing is thrown away: extra emails and phones are
  *    kept, jobs are de-duplicated, skills keep the longest experience) that can be previewed and adjusted.
@@ -125,13 +126,13 @@ export function scorePair(a: Profile, b: Profile): PairScore {
   const orgsA = new Set(a.jobs.map((j) => j.org).filter(Boolean)), orgsB = new Set(b.jobs.map((j) => j.org).filter(Boolean));
   if (a.current_org) orgsA.add(normOrg(a.current_org));
   if (b.current_org) orgsB.add(normOrg(b.current_org));
-  const commonOrgs = [...orgsA].filter((o) => o && orgsB.has(o));
+  const commonOrgs = [...orgsA].filter((o) => o && (orgsB.has(o) || [...orgsB].some((p) => sameCompany(o, p))));
   if (commonOrgs.length >= 3) { s += 30; reasons.push(`${commonOrgs.length} same employers`); }
   else if (commonOrgs.length === 2) { s += 24; reasons.push('2 same employers'); }
   else if (commonOrgs.length === 1) { s += 12; reasons.push('same employer'); }
   let overlapJobs = 0;
   for (const ja of a.jobs) for (const jb of b.jobs) {
-    if (!ja.org || ja.org !== jb.org || ja.start == null || jb.start == null) continue;
+    if (!ja.org || !jb.org || ja.start == null || jb.start == null || !(ja.org === jb.org || sameCompany(ja.org, jb.org))) continue;
     if (Math.abs(ja.start - jb.start) <= 2) overlapJobs++;
   }
   if (overlapJobs) { s += Math.min(24, overlapJobs * 10); reasons.push(overlapJobs > 1 ? `${overlapJobs} jobs with the same joining dates` : 'same joining dates'); }
@@ -175,7 +176,7 @@ async function candidatePairs(onlyIds?: number[]): Promise<[number, number][]> {
 
 export async function scanDuplicates(onlyIds?: number[], opts: { reconsiderDismissed?: boolean; redoAi?: boolean } = {}) {
   if (opts.reconsiderDismissed) await q(`UPDATE dedupe_pairs SET status = 'open', updated_at = now() WHERE status = 'dismissed'`);
-  if (opts.redoAi) await q(`UPDATE dedupe_pairs SET ai_verdict = NULL, ai_confidence = NULL, ai_reason = NULL WHERE status = 'open'`);
+  if (opts.redoAi) await q(`UPDATE dedupe_pairs SET ai_verdict = NULL, ai_confidence = NULL, ai_reason = NULL, verdict_by = NULL WHERE status = 'open'`);
   const started = (await one('SELECT now() AS t'))!.t;
   const pairs = await candidatePairs(onlyIds);
   let stored = 0;
@@ -192,17 +193,111 @@ export async function scanDuplicates(onlyIds?: number[], opts: { reconsiderDismi
     }
     for (const v of values) {
       await q(`INSERT INTO dedupe_pairs (a, b, score, reasons, conflicts) VALUES ($1,$2,$3,$4,$5)
-        ON CONFLICT (a, b) DO UPDATE SET score = EXCLUDED.score, reasons = EXCLUDED.reasons, conflicts = EXCLUDED.conflicts, updated_at = now()
+        ON CONFLICT (a, b) DO UPDATE SET score = EXCLUDED.score, reasons = EXCLUDED.reasons, conflicts = EXCLUDED.conflicts, updated_at = now(),
+          ai_verdict = CASE WHEN dedupe_pairs.verdict_by = 'rules' THEN NULL ELSE dedupe_pairs.ai_verdict END,
+          verdict_by = CASE WHEN dedupe_pairs.verdict_by = 'rules' THEN NULL ELSE dedupe_pairs.verdict_by END
         WHERE dedupe_pairs.status = 'open'`, v);
       stored++;
     }
   }
   // pairs whose people changed so they no longer look alike drop out
-  if (!onlyIds) await q(`DELETE FROM dedupe_pairs WHERE status = 'open' AND updated_at < $1 AND ai_verdict IS NULL`, [started]);
+  if (!onlyIds) await q(`DELETE FROM dedupe_pairs WHERE status = 'open' AND updated_at < $1 AND (ai_verdict IS NULL OR verdict_by = 'rules')`, [started]);
   return { candidates: pairs.length, flagged: stored };
 }
 
-// ---------------------------------------------------------------- AI review
+// ---------------------------------------------------------------- built-in review (the rules the AI review used)
+/**
+ * Same or different person, from the facts on both records:
+ *  - identical email / phone / LinkedIn / PAN = same (unless another identifier clearly conflicts or the names differ);
+ *  - the same run of employers with matching joining dates = same;
+ *  - different PAN or LinkedIn, no employer in common across the whole career, or two careers that cannot both be
+ *    true (full-time at different companies over the same long stretch) = different;
+ *  - a name alone is never enough: unsure.
+ */
+export function ruleVerdict(a: Profile, b: Profile): { verdict: 'same' | 'different' | 'unsure'; confidence: number; reason: string } {
+  const ns = nameSimilarity(a.full_name, b.full_name);
+  const shared = (x: string[], y: string[]) => x.some((v) => y.includes(v));
+  const sameEmail = shared(a.emails, b.emails), samePhone = shared(a.phones, b.phones);
+  const samePan = !!a.pan && a.pan === b.pan, diffPan = !!a.pan && !!b.pan && a.pan !== b.pan;
+  const sameLi = !!a.linkedin && a.linkedin === b.linkedin, diffLi = !!a.linkedin && !!b.linkedin && a.linkedin !== b.linkedin;
+  if (diffPan) return { verdict: 'different', confidence: 0.95, reason: 'Different PAN numbers.' };
+  const ids = [samePan && 'PAN', sameLi && 'LinkedIn', sameEmail && 'email', samePhone && 'phone'].filter(Boolean) as string[];
+  // employers and joining dates
+  const orgsA = new Set(a.jobs.map((j) => j.org).filter(Boolean)), orgsB = new Set(b.jobs.map((j) => j.org).filter(Boolean));
+  const common = [...orgsA].filter((o) => orgsB.has(o) || [...orgsB].some((p) => sameCompany(o, p)));
+  let sameDates = 0;
+  for (const ja of a.jobs) for (const jb of b.jobs) {
+    if (!ja.org || !jb.org || ja.start == null || jb.start == null) continue;
+    if ((ja.org === jb.org || sameCompany(ja.org, jb.org)) && Math.abs(ja.start - jb.start) <= 2) sameDates++;
+  }
+  // two careers that cannot both be true: long stretches at different employers at the same time, neither in the other's history
+  let clash = 0;
+  for (const ja of a.jobs) for (const jb of b.jobs) {
+    if (!ja.org || !jb.org || ja.start == null || jb.start == null || ja.end == null || jb.end == null) continue;
+    if (ja.org === jb.org || sameCompany(ja.org, jb.org) || orgsB.has(ja.org) || orgsA.has(jb.org)) continue;
+    const overlap = Math.min(ja.end, jb.end) - Math.max(ja.start, jb.start);
+    if (overlap >= 18) clash++;
+  }
+  if (ids.length) {
+    if (diffLi && !sameEmail && !samePhone) return { verdict: 'unsure', confidence: 0.5, reason: `Same ${ids.join(' and ')} but different LinkedIn profiles.` };
+    if (ns < 0.5 && !samePan && !sameLi) return { verdict: 'unsure', confidence: 0.5, reason: `Same ${ids.join(' and ')} but different names (a shared or agency contact?).` };
+    return { verdict: 'same', confidence: ids.length > 1 || samePan || sameLi ? 0.95 : 0.85, reason: `Same ${ids.join(' and ')}${ns >= 0.8 ? ' and name' : ''}.` };
+  }
+  if (diffLi) return { verdict: 'different', confidence: 0.85, reason: 'Different LinkedIn profiles.' };
+  if (sameDates >= 2 && ns >= 0.65) return { verdict: 'same', confidence: sameDates >= 3 ? 0.9 : 0.8, reason: `${sameDates} jobs at the same employers with the same joining dates.` };
+  if (common.length >= 3 && ns >= 0.8 && !clash) return { verdict: 'same', confidence: 0.75, reason: `The same run of ${common.length} employers and the same name.` };
+  if (sameDates === 1 && common.length >= 2 && ns >= 0.8) return { verdict: 'same', confidence: 0.75, reason: `Same employers (${common.length}) and a matching joining date.` };
+  if (clash >= 1 && !sameDates) return { verdict: 'different', confidence: clash >= 2 ? 0.9 : 0.75, reason: 'The two careers overlap at different employers over the same years.' };
+  if (orgsA.size >= 2 && orgsB.size >= 2 && !common.length) return { verdict: 'different', confidence: 0.8, reason: 'No employer in common across the whole career.' };
+  if (ns < 0.5) return { verdict: 'different', confidence: 0.7, reason: 'Different names and nothing else in common.' };
+  return { verdict: 'unsure', confidence: 0.5, reason: common.length ? `Similar name and ${common.length === 1 ? 'one employer' : `${common.length} employers`} in common, but no matching dates or contact details.` : 'Only the name is similar: a name alone is not enough.' };
+}
+
+/** Review every open pair the rules or AI have not judged yet. Free; runs after each duplicate scan. */
+export async function ruleReviewPairs(redo = false) {
+  const pairs = await q(`SELECT a, b FROM dedupe_pairs WHERE status = 'open' AND ${redo ? "coalesce(verdict_by, 'rules') = 'rules'" : 'ai_verdict IS NULL'}`);
+  let same = 0, different = 0, unsure = 0;
+  for (let i = 0; i < pairs.length; i += 400) {
+    const chunk = pairs.slice(i, i + 400);
+    const profiles = await loadProfiles([...new Set(chunk.flatMap((p) => [p.a, p.b]))]);
+    for (const p of chunk) {
+      const A = profiles.get(p.a), B = profiles.get(p.b);
+      if (!A || !B) continue;
+      const v = ruleVerdict(A, B);
+      if (v.verdict === 'same') same++; else if (v.verdict === 'different') different++; else unsure++;
+      await q(`UPDATE dedupe_pairs SET ai_verdict = $3, ai_confidence = $4, ai_reason = $5, verdict_by = 'rules', updated_at = now() WHERE a = $1 AND b = $2`, [p.a, p.b, v.verdict, v.confidence, v.reason]);
+    }
+  }
+  return { reviewed: pairs.length, same, different, unsure };
+}
+
+// ---------------------------------------------------------------- company names: the same company written differently
+/** Short forms people use for big employers (normalised with normOrg). */
+const COMPANY_ALIASES: string[][] = [
+  ['tata consultancy', 'tcs'], ['cognizant', 'cts', 'cognizant solutions'], ['infosys', 'infy'], ['wipro'], ['hcl', 'hcltech'],
+  ['tech mahindra', 'techm', 'mahindra satyam', 'satyam computer'], ['larsen toubro infotech', 'l t infotech', 'lti', 'ltimindtree', 'mindtree', 'lt infotech'],
+  ['accenture'], ['capgemini', 'igate'], ['ibm', 'international business machines'], ['deloitte'], ['ernst young', 'ey', 'e y'], ['pricewaterhousecoopers', 'pwc'],
+  ['kpmg'], ['hewlett packard', 'hp', 'hpe', 'hewlett packard enterprise'], ['dxc', 'csc', 'computer sciences'], ['mphasis'], ['hexaware'], ['persistent'],
+  ['zensar'], ['cybage'], ['ust', 'ust global'], ['ntt data', 'ntt'], ['virtusa'], ['birlasoft'], ['coforge', 'niit'], ['sonata'], ['kpit'],
+  ['oracle'], ['microsoft', 'msft'], ['amazon', 'aws', 'amazon web services'], ['google'], ['sap labs', 'sap'], ['jp morgan', 'jpmorgan chase', 'jpmc', 'j p morgan'],
+  ['goldman sachs', 'gs'], ['morgan stanley'], ['hdfc bank', 'hdfc'], ['icici bank', 'icici'], ['state bank', 'sbi'],
+];
+const aliasOf = new Map<string, number>();
+COMPANY_ALIASES.forEach((g, i) => g.forEach((n) => aliasOf.set(normOrg(n) || n, i)));
+const initials = (o: string) => o.split(' ').filter((w) => w.length > 1 || /\d/.test(w)).map((w) => w[0]).join('');
+/** "TCS" ~ "Tata Consultancy Services", "Infosys" ~ "Infosys BPO", "L&T Infotech" ~ "LTI". Inputs are normOrg()ed. */
+export function sameCompany(a: string, b: string): boolean {
+  if (!a || !b) return false;
+  if (a === b) return true;
+  const ga = aliasOf.get(a), gb = aliasOf.get(b);
+  if (ga != null && ga === gb) return true;
+  const [s, l] = a.length <= b.length ? [a, b] : [b, a];
+  if (!s.includes(' ') && s.length >= 3 && s.length <= 5 && l.includes(' ') && initials(l) === s) return true; // acronym
+  if (s.length >= 5 && (l.startsWith(s + ' ') || l === s)) return true;                                       // "infosys" ~ "infosys bpo"
+  return false;
+}
+
+// ---------------------------------------------------------------- AI review (second opinion, on request)
 function brief(p: Profile, extra: any) {
   return {
     name: p.full_name, emails: p.emails, phones: p.phones.map((x) => `xxxxxx${x.slice(-4)}`), linkedin: p.linkedin, city: p.city,
@@ -212,7 +307,8 @@ function brief(p: Profile, extra: any) {
 }
 export async function aiReviewPairs(limit = 40, minScore = 50, maxScore = 92) {
   if (!llmEnabled()) throw new Error('AI is not configured (ANTHROPIC_API_KEY)');
-  const pairs = await q(`SELECT a, b, score FROM dedupe_pairs WHERE status = 'open' AND ai_verdict IS NULL AND score BETWEEN $1 AND $2 ORDER BY score DESC LIMIT $3`, [minScore, maxScore, limit]);
+  // only what the built-in rules could not decide
+  const pairs = await q(`SELECT a, b, score FROM dedupe_pairs WHERE status = 'open' AND (ai_verdict IS NULL OR (verdict_by = 'rules' AND ai_verdict = 'unsure')) AND score BETWEEN $1 AND $2 ORDER BY score DESC LIMIT $3`, [minScore, maxScore, limit]);
   if (!pairs.length) return { reviewed: 0 };
   const ids = [...new Set(pairs.flatMap((p) => [p.a, p.b]))];
   const profiles = await loadProfiles(ids);
@@ -233,7 +329,7 @@ ${JSON.stringify(batch.map((p, k) => ({ pair: k, A: brief(profiles.get(p.a)!, ex
     for (const r of res.results ?? []) {
       const p = batch[r.pair];
       if (!p || !['same', 'different', 'unsure'].includes(r.verdict)) continue;
-      await q(`UPDATE dedupe_pairs SET ai_verdict = $3, ai_confidence = $4, ai_reason = $5, updated_at = now() WHERE a = $1 AND b = $2`,
+      await q(`UPDATE dedupe_pairs SET ai_verdict = $3, ai_confidence = $4, ai_reason = $5, verdict_by = 'ai', updated_at = now() WHERE a = $1 AND b = $2`,
         [p.a, p.b, r.verdict, Math.max(0, Math.min(1, Number(r.confidence) || 0)), String(r.reason ?? '').slice(0, 300)]);
       reviewed++;
     }
@@ -244,6 +340,7 @@ ${JSON.stringify(batch.map((p, k) => ({ pair: k, A: brief(profiles.get(p.a)!, ex
 // ---------------------------------------------------------------- clusters
 /** Effective confidence: rules score adjusted by the AI verdict. */
 const effective = (p: any) => {
+  if (p.ai_verdict === 'same' && p.verdict_by === 'rules') return Math.max(p.score, Math.round(55 + 40 * Number(p.ai_confidence)));
   if (p.ai_verdict === 'same') return Math.max(p.score, Math.round(70 + 30 * Number(p.ai_confidence)));
   if (p.ai_verdict === 'different') return Math.min(p.score, Math.round(40 * (1 - Number(p.ai_confidence))));
   return p.score;
@@ -279,7 +376,7 @@ export async function clusters(opts: { minConfidence?: number; filter?: 'all' | 
     return {
       key: [...g.ids].sort((x, y) => x - y).join('-'), members, primary: suggestPrimary(members), confidence, safe, conflicts,
       reasons: [...new Set(g.pairs.flatMap((p) => p.reasons))],
-      ai: g.pairs.filter((p) => p.ai_verdict).map((p) => ({ a: p.a, b: p.b, verdict: p.ai_verdict, confidence: Number(p.ai_confidence), reason: p.ai_reason })),
+      ai: g.pairs.filter((p) => p.ai_verdict).map((p) => ({ a: p.a, b: p.b, verdict: p.ai_verdict, confidence: Number(p.ai_confidence), reason: p.ai_reason, by: p.verdict_by ?? 'ai' })),
       pairs: g.pairs.map((p) => ({ a: p.a, b: p.b, score: p.score, confidence: p.confidence })),
     };
   });
@@ -289,7 +386,9 @@ export async function clusters(opts: { minConfidence?: number; filter?: 'all' | 
   out.sort((x, y) => Number(y.safe) - Number(x.safe) || y.confidence - x.confidence);
   const stats = {
     open_pairs: pairs.length, clusters: out.length, safe: out.filter((c) => c.safe).length,
-    ai_checked: pairs.filter((p) => p.ai_verdict).length, ai_pending: pairs.filter((p) => !p.ai_verdict && p.score >= 50 && p.score <= 92).length,
+    ai_checked: pairs.filter((p) => p.ai_verdict).length,
+    rules_checked: pairs.filter((p) => p.verdict_by === 'rules').length, rules_unsure: pairs.filter((p) => p.verdict_by === 'rules' && p.ai_verdict === 'unsure').length,
+    ai_pending: pairs.filter((p) => (!p.ai_verdict || (p.verdict_by === 'rules' && p.ai_verdict === 'unsure')) && p.score >= 50 && p.score <= 92).length,
     ai_different: pairs.filter((p) => p.ai_verdict === 'different').length, ai_enabled: llmEnabled(),
   };
   return { stats, clusters: out };
@@ -386,13 +485,14 @@ export function collapseJobs(jobs: any[]) {
   for (const j of jobs) {
     const org = normOrg(j.employer);
     const hit = out.find((o) => {
-      if (!org || normOrg(o.employer) !== org) return false;
+      if (!org || !sameCompany(normOrg(o.employer), org)) return false;
       const [s1, e1, s2, e2] = [mi(o.start_date), mi(o.end_date) ?? Date.now(), mi(j.start_date), mi(j.end_date) ?? Date.now()];
       if (s1 == null || s2 == null) return nameSimilarity(o.title ?? '', j.title ?? '') > 0.6 || !o.title || !j.title;
       const overlap = Math.min(e1, e2) - Math.max(s1, s2);
       return overlap > 0.5 * Math.min(e1 - s1, e2 - s2) || Math.abs(s1 - s2) < 62 * 864e5;
     });
     if (!hit) { out.push({ ...j }); continue; }
+    if (String(j.employer ?? '').length > String(hit.employer ?? '').length) hit.employer = j.employer; // "Tata Consultancy Services" over "TCS"
     if (String(j.description ?? '').length > String(hit.description ?? '').length) hit.description = j.description;
     if (j.start_date && (!hit.start_date || new Date(j.start_date) < new Date(hit.start_date))) hit.start_date = j.start_date;
     if (!j.end_date) hit.end_date = null; else if (hit.end_date && new Date(j.end_date) > new Date(hit.end_date)) hit.end_date = j.end_date;

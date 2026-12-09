@@ -1,9 +1,9 @@
 import type { FastifyInstance } from 'fastify';
 import { q, one } from '../db/index.js';
 import { roles } from '../lib/auth.js';
-import { llmEnabled } from '../lib/llm.js';
-import { roleTree, allRoles, reclassifyAll, aiClassify, rawCustomRoles, saveCustomRoles, ROLES } from '../lib/roles.js';
-import { scanDuplicates, aiReviewPairs, clusters, mergePlan, mergeCluster, mergeAllSafe, dismissPairs } from '../lib/dedupe.js';
+import { llmEnabled, aiOnImport, clearAiCache } from '../lib/llm.js';
+import { roleTree, allRoles, reclassifyAll, placeUnplaced, aiClassify, rawCustomRoles, saveCustomRoles, ROLES } from '../lib/roles.js';
+import { scanDuplicates, aiReviewPairs, ruleReviewPairs, clusters, mergePlan, mergeCluster, mergeAllSafe, dismissPairs } from '../lib/dedupe.js';
 import { refreshProfile, aiProfile, groupExperience, buildResumeProfile, buildAllResumeProfiles, experienceWithDetails } from '../lib/profile.js';
 import { searchPersons } from '../lib/search.js';
 import { defineTask, startTask, runTaskNow, taskStatus } from '../lib/tasks.js';
@@ -25,12 +25,16 @@ defineTask('dedupe_scan', async (args) => {
   if (args?.importJobId) ids = (await q('SELECT DISTINCT person_id FROM documents WHERE import_job_id = $1 AND person_id IS NOT NULL', [args.importJobId])).map((r) => r.person_id);
   const r: any = await scanDuplicates(ids?.length ? ids : undefined, { reconsiderDismissed: !!args?.reconsiderDismissed, redoAi: !!args?.redoAi });
   r.role_folders = folders;
-  if (llmEnabled() && args?.ai !== false) Object.assign(r, await aiReviewPairs(Number(args?.aiLimit ?? 60)).catch((e) => ({ ai_error: e.message })));
+  // built-in review of every look-alike pair (free); AI only when asked from the Duplicates page, or after an import when switched on in Settings
+  Object.assign(r, { rules_review: await ruleReviewPairs() });
+  const useAi = args?.ai === true || (args?.importJobId && args?.ai !== false && (await aiOnImport()));
+  if (llmEnabled() && useAi) Object.assign(r, await aiReviewPairs(Number(args?.aiLimit ?? 60)).catch((e) => ({ ai_error: e.message })));
   return r;
 });
 defineTask('dedupe_ai', async (args) => aiReviewPairs(Number(args?.limit ?? 200)));
 defineTask('dedupe_merge_safe', async (args) => mergeAllSafe(args?.userId));
 defineTask('roles_reclassify', async (args) => reclassifyAll(!!args?.force));
+defineTask('roles_place_rules', async () => placeUnplaced());
 defineTask('roles_ai', async (args) => {
   const ids = (await q(`SELECT id FROM persons WHERE status <> 'do_not_engage' ${args?.all ? '' : "AND tech_roles = '{}'"} ORDER BY id LIMIT $1`, [Number(args?.limit ?? 2000)])).map((r) => r.id);
   return aiClassify(ids);
@@ -81,7 +85,7 @@ defineTask('folders_relink', async () => {
 });
 defineTask('quality_ai', async (args) => aiQuality({ all: !!args?.all, limit: Number(args?.limit ?? 2000) }));
 defineTask('quality_archive_junk', async (args) => archiveAllJunk(args?.userId));
-const TASKS = ['resume_profiles', 'names_fix', 'folders_relink', 'linkedin_find', 'linkedin_scan_files', 'quality_scan', 'quality_ai', 'quality_archive_junk', 'dedupe_scan', 'dedupe_ai', 'dedupe_merge_safe', 'roles_reclassify', 'roles_ai', 'profiles_refresh', 'profiles_ai'];
+const TASKS = ['roles_place_rules', 'resume_profiles', 'names_fix', 'folders_relink', 'linkedin_find', 'linkedin_scan_files', 'quality_scan', 'quality_ai', 'quality_archive_junk', 'dedupe_scan', 'dedupe_ai', 'dedupe_merge_safe', 'roles_reclassify', 'roles_ai', 'profiles_refresh', 'profiles_ai'];
 
 export default async function talentRoutes(app: FastifyInstance) {
   app.get('/tasks/:name', async (req) => taskStatus((req.params as any).name));
@@ -134,6 +138,24 @@ export default async function talentRoutes(app: FastifyInstance) {
     if (b.reset) { await refreshProfile(id, true); return one('SELECT profile_headline, profile_about, profile_source FROM persons WHERE id = $1', [id]); }
     return one(`UPDATE persons SET profile_headline = $2, profile_about = $3, profile_source = 'edited' WHERE id = $1 RETURNING profile_headline, profile_about, profile_source`,
       [id, String(b.headline ?? '').slice(0, 220), String(b.about ?? '').slice(0, 2600)]);
+  });
+  // rewrite headline and About with the built-in writer (free), replacing an AI or edited version
+  // ---------------- AI use: off during imports unless switched on (built-in rules do the same work for free)
+  app.get('/settings/ai', async () => {
+    const v = (await q(`SELECT value FROM settings WHERE key = 'ai'`))[0]?.value ?? {};
+    return { key_configured: llmEnabled(), on_import: v.on_import === true };
+  });
+  app.put('/settings/ai', { preHandler: roles('admin') }, async (req) => {
+    const b = (req.body ?? {}) as any;
+    const value = { on_import: b.on_import === true };
+    await q(`INSERT INTO settings (key, value) VALUES ('ai', $1) ON CONFLICT (key) DO UPDATE SET value = $1`, [JSON.stringify(value)]);
+    clearAiCache();
+    return { key_configured: llmEnabled(), ...value };
+  });
+  app.post('/persons/:id/profile/rewrite', { preHandler: canRecruit }, async (req) => {
+    const id = Number((req.params as any).id);
+    await refreshProfile(id, true);
+    return one('SELECT profile_headline AS headline, profile_about AS about FROM persons WHERE id = $1', [id]);
   });
   app.post('/persons/:id/profile/ai', { preHandler: canRecruit }, async (req, reply) => {
     try { return await aiProfile(Number((req.params as any).id)); } catch (e: any) { return reply.code(400).send({ error: e.message }); }

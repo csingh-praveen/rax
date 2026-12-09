@@ -29,7 +29,7 @@ export function SearchStrings({ requirementId }: { requirementId: number }) {
   return (
     <Card title="LinkedIn search strings" actions={<>
       <Button small onClick={() => setEdit(!edit)}>{edit ? 'Hide inputs' : 'Adjust titles & skills'}</Button>
-      {data?.ai_enabled && <Button small busy={a.busy} onClick={() => load({ ai: true })}>Improve with AI</Button>}
+      {data?.ai_enabled && <Button small kind="ghost" busy={a.busy} onClick={() => load({ ai: true })}>Improve with AI (credits)</Button>}
     </>}>
       <Alert>{a.error}</Alert>
       <p className="small muted" style={{ marginTop: 0 }}>Built from this JD: job titles people actually use, each must-have skill with the spellings found on profiles, and words that pull in the wrong people (recruiters, interns). Start with <b>Best match</b>; if it returns too few people, use <b>Skills only</b> or <b>Broad</b>.</p>

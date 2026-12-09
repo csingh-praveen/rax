@@ -86,10 +86,12 @@ export default function LinkedInPage() {
                 <input style={{ maxWidth: 380 }} placeholder="Paste their linkedin.com/in/… link" value={typed[x.id] ?? ''} onChange={(e) => setTyped({ ...typed, [x.id]: e.target.value })}
                   onKeyDown={(e) => e.key === 'Enter' && typed[x.id] && save(x.id, { url: typed[x.id] }, `Saved LinkedIn for ${x.full_name}.`)} />
                 <Button small disabled={!typed[x.id]} onClick={() => save(x.id, { url: typed[x.id] }, `Saved LinkedIn for ${x.full_name}.`)}>Save</Button>
+                <a className="btn small ghost" target="_blank" rel="noreferrer" href={liSearch(x)}>Search on LinkedIn (free)</a>
+                <a className="btn small ghost" target="_blank" rel="noreferrer" href={googleSearch(x)}>Google</a>
               </div>}
             </div>
             <div className="li-act">
-              {!x.linkedin_url && ai && <Button small onClick={() => a.run(async () => { const r = await api(`/persons/${x.id}/linkedin/find`, { body: {} }); setInfo(`${x.full_name}: ${r.status === 'from_resume' ? 'link found in their resume (no lookup needed)' : r.status === 'found' ? 'LinkedIn found and saved' : r.status === 'suggested' ? 'possible match, please confirm' : 'no confident match'}`); reload(); })}>Look up</Button>}
+              {!x.linkedin_url && ai && <Button small kind="ghost" onClick={() => a.run(async () => { const r = await api(`/persons/${x.id}/linkedin/find`, { body: {} }); setInfo(`${x.full_name}: ${r.status === 'from_resume' ? 'link found in their resume (no lookup needed)' : r.status === 'found' ? 'LinkedIn found and saved' : r.status === 'suggested' ? 'possible match, please confirm' : 'no confident match'}`); reload(); })}>AI look-up (credits)</Button>}
               {!x.linkedin_url && x.linkedin_status === 'suggested' && <Button small kind="ghost" onClick={() => save(x.id, { reject: true }, `Marked: no LinkedIn match for ${x.full_name}.`)}>None of these</Button>}
               {x.linkedin_url && x.linkedin_status === 'found' && <Button small kind="ghost" onClick={() => save(x.id, { reject: true }, `Removed the looked-up link for ${x.full_name}.`)}>Wrong person</Button>}
               {x.linkedin_url && <Button small kind="ghost" onClick={() => { const u = prompt('Correct LinkedIn link (linkedin.com/in/…)', x.linkedin_url); if (u) save(x.id, { url: u }, 'Link updated.'); }}>Edit</Button>}
@@ -105,3 +107,7 @@ export default function LinkedInPage() {
     </Page>
   );
 }
+
+/** Free alternative to the AI look-up: open LinkedIn's own people search (or Google) with the name and current company filled in. */
+const liSearch = (x: any) => `https://www.linkedin.com/search/results/people/?keywords=${encodeURIComponent([x.full_name, x.current_org].filter(Boolean).join(' '))}&origin=GLOBAL_SEARCH_HEADER`;
+const googleSearch = (x: any) => `https://www.google.com/search?q=${encodeURIComponent(`site:linkedin.com/in "${x.full_name}" ${[x.current_org, x.city].filter(Boolean).map((v: string) => `"${v}"`).join(' ')}`)}`;

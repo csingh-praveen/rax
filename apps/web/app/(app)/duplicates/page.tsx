@@ -6,7 +6,7 @@ import { Alert, Badge, Button, Card, Empty, Loading, Modal, Page, Stat, Tabs, da
 import { Avatar } from '@/components/Profile';
 import { TaskButton } from '@/components/TaskButton';
 
-const FILTERS = [{ id: 'all', label: 'All' }, { id: 'safe', label: 'Safe to merge' }, { id: 'review', label: 'Needs a look' }, { id: 'ai_same', label: 'AI: same person' }, { id: 'ai_different', label: 'AI: different people' }];
+const FILTERS = [{ id: 'all', label: 'All' }, { id: 'safe', label: 'Safe to merge' }, { id: 'review', label: 'Needs a look' }, { id: 'ai_same', label: 'Judged: same person' }, { id: 'ai_different', label: 'Judged: different people' }];
 const confClass = (c: number) => (c >= 90 ? 'hi' : c >= 70 ? 'mid' : 'lo');
 const FIELD_LABEL: Record<string, string> = { full_name: 'Name', email: 'Email', phone: 'Phone', linkedin_url: 'LinkedIn', pan: 'PAN', city: 'City', state: 'State', country: 'Country', headline: 'Headline', summary: 'Summary',
   current_org: 'Current company', current_designation: 'Current title', current_start: 'In role since', employment_type: 'Employment type', work_mode: 'Work mode', total_exp_months: 'Experience',
@@ -17,29 +17,30 @@ export default function DuplicatesPage() {
   const { data, error, reload } = useApi(`/duplicates?filter=${filter}`, [filter]);
   const [merge, setMerge] = useState<any>(null);
   const [info, setInfo] = useState<string | null>(null);
-  const [opt, setOpt] = useState({ reconsiderDismissed: false, redoAi: false, ai: true });
+  const [opt, setOpt] = useState({ reconsiderDismissed: false, redoAi: false, ai: false });
   const a = useAction();
   const s = data?.stats;
   return (
-    <Page title="Duplicates" subtitle="Records that look like the same person: matched on email, phone, LinkedIn, PAN, name, employers with joining dates, education and skills, and checked by AI when it is set up."
+    <Page title="Duplicates" subtitle="Records that look like the same person: matched on email, phone, LinkedIn, PAN, name, employers with joining dates, education and skills. Built-in rules judge every pair same / different / unsure for free; AI is an optional second opinion."
       actions={<>
-        {s?.ai_enabled && <TaskButton task="dedupe_ai" label={`AI check${s.ai_pending ? ` (${s.ai_pending})` : ''}`} done={() => reload()} />}
+        {s?.ai_enabled && <TaskButton task="dedupe_ai" kind="ghost" label={`AI second opinion on unsure${s.ai_pending ? ` (${s.ai_pending})` : ''}`} confirmText="Ask AI about the pairs the built-in rules could not decide? This uses Anthropic credits." done={() => reload()} />}
         <TaskButton task="dedupe_merge_safe" label={`Merge all safe${s ? ` (${s.safe})` : ''}`} confirmText="Merge every group marked safe? Each merge keeps all documents, jobs, skills, emails and phone numbers on one profile." done={() => reload()} />
       </>}>
       <Alert>{error ?? a.error}</Alert><Alert tone="good">{info}</Alert>
-      {s && !s.ai_enabled && <Alert tone="info">AI checking is off. Add ANTHROPIC_API_KEY to the .env file and restart RAX to have AI confirm or reject look-alike pairs and merge job histories written differently across resumes.</Alert>}
+      {s && <Alert tone="info">Every look-alike pair is checked by the built-in rules: same email, phone, LinkedIn or PAN; the same employers with the same joining dates (TCS and Tata Consultancy Services count as one); careers that cannot both be true. {s.rules_checked ?? 0} pairs judged{s.rules_unsure ? `, ${s.rules_unsure} left as unsure for you` : ''}.</Alert>}
       <div className="card" style={{ padding: '12px 16px', marginBottom: 14 }}>
         <div className="spread" style={{ alignItems: 'center' }}>
           <div>
             <b>Re-run deduplication on every profile already in the system</b>
-            <div className="small muted">Compares all profiles again with the current rules{s?.ai_enabled ? ' and sends look-alikes to AI' : ''}. Runs in the background; you can keep working.
+            <div className="small muted">Compares all profiles again and judges every pair with the built-in rules (free). Runs in the background; you can keep working.
               {data?.scan?.finished && <> Last run {new Date(data.scan.finished).toLocaleString('en-IN', { day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' })}{data.scan.result ? ` · ${data.scan.result.candidates ?? 0} pairs compared, ${data.scan.result.flagged ?? 0} flagged` : ''}.</>}</div>
             <div className="row small" style={{ marginTop: 6, gap: 14 }}>
               <label className="row" style={{ gap: 4 }}><input type="checkbox" style={{ width: 'auto' }} checked={opt.reconsiderDismissed} onChange={(e) => setOpt({ ...opt, reconsiderDismissed: e.target.checked })} />Also re-check pairs marked “Not the same”</label>
-              {s?.ai_enabled && <label className="row" style={{ gap: 4 }}><input type="checkbox" style={{ width: 'auto' }} checked={opt.redoAi} onChange={(e) => setOpt({ ...opt, redoAi: e.target.checked })} />Ask AI again on pairs it already judged</label>}
+              <label className="row" style={{ gap: 4 }}><input type="checkbox" style={{ width: 'auto' }} checked={opt.redoAi} onChange={(e) => setOpt({ ...opt, redoAi: e.target.checked })} />Judge every pair again (also clears earlier AI verdicts)</label>
+              {s?.ai_enabled && <label className="row" style={{ gap: 4 }}><input type="checkbox" style={{ width: 'auto' }} checked={opt.ai} onChange={(e) => setOpt({ ...opt, ai: e.target.checked })} />Also ask AI about unsure pairs (uses credits)</label>}
             </div>
           </div>
-          <TaskButton task="dedupe_scan" kind="primary" label="Re-run deduplication" args={{ ...opt, ai: !!s?.ai_enabled }} done={() => reload()} />
+          <TaskButton task="dedupe_scan" kind="primary" label="Re-run deduplication" args={opt} done={() => reload()} />
         </div>
       </div>
       {s && <div className="grid g4" style={{ marginBottom: 14 }}>
@@ -58,7 +59,7 @@ export default function DuplicatesPage() {
         </span>} actions={<>
           <Button small onClick={() => a.run(async () => { await api('/duplicates/dismiss', { body: { ids: c.members.map((m: any) => m.id) } }); setInfo('Marked as different people. They will not be suggested again.'); reload(); })}>Not the same</Button>
           <Button small kind="primary" onClick={() => setMerge(c)}>Review & merge</Button></>}>
-          {c.ai.length > 0 && <div className="small" style={{ marginBottom: 8 }}>{c.ai.map((x: any, i: number) => <div key={i}><b>AI:</b> {x.verdict === 'same' ? 'same person' : x.verdict === 'different' ? 'different people' : 'unsure'} ({Math.round(x.confidence * 100)}%) · {x.reason}</div>)}</div>}
+          {c.ai.length > 0 && <div className="small" style={{ marginBottom: 8 }}>{c.ai.map((x: any, i: number) => <div key={i}><b>{x.by === 'rules' ? 'Rules' : 'AI'}:</b> {x.verdict === 'same' ? 'same person' : x.verdict === 'different' ? 'different people' : 'unsure'} ({Math.round(x.confidence * 100)}%) · {x.reason}</div>)}</div>}
           <div className="dup-members">{c.members.map((m: any) => <Member key={m.id} m={m} primary={m.id === c.primary} />)}</div>
         </Card>))}
       {merge && <MergeModal cluster={merge} ai={!!s?.ai_enabled} onClose={() => setMerge(null)} onDone={(r: any) => { setMerge(null); setInfo(`Merged ${r.merged.length + 1} records into one profile.`); reload(); }} />}
@@ -101,7 +102,7 @@ function MergeModal({ cluster, ai, onClose, onDone }: any) {
       <div className="row" style={{ marginBottom: 10 }}>
         <b className="small">Keep as the main record:</b>
         {cluster.members.map((m: any) => <label key={m.id} className="row small" style={{ gap: 4 }}><input type="radio" style={{ width: 'auto' }} checked={primary === m.id} onChange={() => setPrimary(m.id)} />{m.full_name} <span className="muted">#{m.id}</span></label>)}
-        {ai && <label className="row small" style={{ gap: 4, marginLeft: 'auto' }}><input type="checkbox" style={{ width: 'auto' }} checked={useAi} onChange={(e) => setUseAi(e.target.checked)} />Use AI to combine job histories</label>}
+        {ai && <label className="row small" style={{ gap: 4, marginLeft: 'auto' }}><input type="checkbox" style={{ width: 'auto' }} checked={useAi} onChange={(e) => setUseAi(e.target.checked)} />Use AI to combine job histories (credits)</label>}
       </div>
       {!plan ? <Loading /> : <>
         {plan.warnings.map((w: string) => <Alert key={w} tone="warn">{w}</Alert>)}

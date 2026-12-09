@@ -12,6 +12,7 @@ import { getSettings } from './settings.js';
 import { renderFromTemplate } from './resumeDocx.js';
 import { resumeProfileOf, experienceWithDetails } from './profile.js';
 import { RANGE_RE, toDate } from './resumeProfile.js';
+import { polishLines } from './polish.js';
 
 export type Template = 'standard' | 'anonymised' | 'client_minimal';
 export const TEMPLATES: { id: Template; label: string; description: string }[] = [
@@ -217,6 +218,15 @@ export async function buildResumeContent(personId: number, requirementId: number
   if (certs.length) summary.push(`Certified: ${listText(certs.slice(0, 3))}.`);
   const sumDedup = summary.filter((s, i) => summary.findIndex((x) => x.toLowerCase() === s.toLowerCase()) === i);
   changes.push({ section: 'summary', change: 'Summary written from the profile to lead with the JD skills the candidate has' });
+
+  // ---- wording tidied by the built-in rules (free): action verbs, no first person, punctuation, no repeats
+  for (const e of experience) {
+    if (e.role_summary) e.role_summary = polishLines([e.role_summary])[0] ?? e.role_summary;
+    e.responsibilities = polishLines(e.responsibilities);
+    for (const p of e.projects) { p.description = polishLines(p.description); p.responsibilities = polishLines(p.responsibilities); }
+  }
+  sumDedup.splice(0, sumDedup.length, ...polishLines(sumDedup));
+  changes.push({ section: 'wording', change: 'Wording tidied by the built-in rules: action verbs, no first person, consistent punctuation, repeated lines removed' });
 
   // ---- optional AI rephrasing, rejected if it adds skills, employers or numbers that are not in the source
   if (opts.useAi && llmEnabled() && req) {

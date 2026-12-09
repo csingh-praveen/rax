@@ -1,5 +1,5 @@
 import { findSkills, canonicalSkill, practiceFromSkills, seniorityFromMonths } from './skills.js';
-import { llmJson, llmEnabled } from './llm.js';
+import { llmJson, aiOnImport } from './llm.js';
 import { structureResume } from './resumeProfile.js';
 
 // ---------------------------------------------------------------- document classification
@@ -322,9 +322,9 @@ const LLM_SCHEMA = `{
 }`;
 
 /** Parse with the LLM when configured, validated against and merged with the heuristic result. */
-export async function parseResume(text: string, today = new Date()): Promise<ParsedResume> {
+export async function parseResume(text: string, today = new Date(), useAi?: boolean): Promise<ParsedResume> {
   const base = parseResumeHeuristic(text, today);
-  if (!llmEnabled() || text.length < 80) return base;
+  if (!(useAi ?? (await aiOnImport())) || text.length < 80) return base;
   try {
     const j: any = await llmJson(
       `Extract structured data from this resume. Use only facts written in it; use null when absent. Return JSON exactly matching:\n${LLM_SCHEMA}\n\nRESUME:\n${text.slice(0, 24000)}`,

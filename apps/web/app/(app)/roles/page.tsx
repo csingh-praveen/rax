@@ -56,7 +56,8 @@ export default function RolesPage() {
     <Page title="Browse by role" subtitle="Every profile is placed under the technical roles it fits, from job titles and hands-on skills. Pick a role to see its people."
       actions={<>
         <TaskButton task="roles_reclassify" label="Re-run placement" done={() => tree.reload()} />
-        {tree.data?.ai_enabled && <TaskButton task="roles_ai" label={`AI: place unplaced (${tree.data?.unplaced ?? 0})`} done={() => tree.reload()} />}
+        <TaskButton task="roles_place_rules" label={`Place unplaced (${tree.data?.unplaced ?? 0}, free)`} done={() => tree.reload()} />
+        {tree.data?.ai_enabled && <TaskButton task="roles_ai" kind="ghost" label="AI placement (credits)" confirmText="Ask AI to place the people the rules could not? This uses Anthropic credits." done={() => tree.reload()} />}
         <Button onClick={() => setAddRole(true)}>Add a role</Button>
       </>}>
       <Alert>{a.error ?? tree.error}</Alert>

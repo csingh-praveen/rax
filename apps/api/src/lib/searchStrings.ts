@@ -52,6 +52,38 @@ export function titleVariants(title: string, skills: string[]) {
   return [...out].filter((t) => t.length >= 3).slice(0, 4);
 }
 
+/**
+ * What the AI sourcer added, as built-in knowledge: the job titles people really use for each kind of role, and
+ * words that pull in the wrong profiles for it.
+ */
+const TITLE_SYNONYMS: [RegExp, string[], string[]][] = [
+  [/\bdata engineer/i, ['Data Engineer', 'Big Data Engineer', 'ETL Developer', 'Data Platform Engineer', 'Azure Data Engineer'], ['data entry']],
+  [/\b(java|j2ee)\b.*(developer|engineer|lead|architect)/i, ['Java Developer', 'Java Engineer', 'Backend Developer', 'J2EE Developer', 'Software Engineer'], []],
+  [/\b(python)\b.*(developer|engineer)/i, ['Python Developer', 'Python Engineer', 'Backend Developer', 'Django Developer'], []],
+  [/\b(\.net|dotnet|c#)\b/i, ['.NET Developer', 'C# Developer', 'ASP.NET Developer', 'Dot Net Developer'], []],
+  [/\b(react|angular|front ?end|ui) (developer|engineer)/i, ['Frontend Developer', 'UI Developer', 'React Developer', 'Front End Engineer'], []],
+  [/\bfull ?stack/i, ['Full Stack Developer', 'Full Stack Engineer', 'MERN Stack Developer', 'Software Engineer'], []],
+  [/\b(devops|site reliability|sre)\b/i, ['DevOps Engineer', 'Site Reliability Engineer', 'Cloud Engineer', 'Platform Engineer', 'Build and Release Engineer'], ['helpdesk']],
+  [/\bcloud (engineer|architect)/i, ['Cloud Engineer', 'Cloud Architect', 'DevOps Engineer', 'Infrastructure Engineer'], ['helpdesk']],
+  [/\b(qa|test|sdet|quality)\b/i, ['QA Engineer', 'SDET', 'Test Automation Engineer', 'Automation Tester', 'Quality Engineer'], ['manufacturing']],
+  [/\bsap\b.*\b(fico|fi\/co|finance)/i, ['SAP FICO Consultant', 'SAP FI/CO Consultant', 'SAP Finance Consultant', 'SAP S/4HANA Finance Consultant'], []],
+  [/\bsap\b.*\babap/i, ['SAP ABAP Consultant', 'SAP ABAP Developer', 'ABAP Developer', 'SAP Technical Consultant'], []],
+  [/\bsap\b/i, ['SAP Consultant', 'SAP Functional Consultant', 'SAP Technical Consultant'], []],
+  [/\boracle (fusion|ebs|erp|hcm|scm|cloud)/i, ['Oracle Fusion Consultant', 'Oracle Cloud Consultant', 'Oracle EBS Consultant', 'Oracle Functional Consultant'], []],
+  [/\b(machine learning|ml|ai|genai|data scientist)\b/i, ['Machine Learning Engineer', 'Data Scientist', 'AI Engineer', 'ML Engineer', 'GenAI Engineer'], ['data entry', 'annotator']],
+  [/\bsalesforce/i, ['Salesforce Developer', 'Salesforce Consultant', 'Salesforce Administrator', 'SFDC Developer'], ['sales executive', 'sales manager']],
+  [/\b(security|soc|cyber)\b/i, ['Security Engineer', 'Cyber Security Analyst', 'SOC Analyst', 'Cloud Security Engineer', 'Information Security Analyst'], ['security guard', 'security officer']],
+  [/\b(power bi|bi developer|tableau)\b/i, ['Power BI Developer', 'BI Developer', 'Business Intelligence Developer', 'Tableau Developer'], []],
+  [/\b(adobe experience|aep|ajo|adobe journey)/i, ['Adobe Experience Platform Developer', 'AEP Consultant', 'Adobe Journey Optimizer Consultant', 'Adobe Campaign Developer'], ['graphic designer', 'photoshop']],
+  [/\b(android|ios|mobile|flutter|react native)\b/i, ['Mobile Developer', 'Android Developer', 'iOS Developer', 'Flutter Developer'], ['mobile sales']],
+  [/\b(business analyst)\b/i, ['Business Analyst', 'Business Systems Analyst', 'Functional Analyst'], ['data entry']],
+  [/\b(project manager|scrum master|delivery manager)\b/i, ['Project Manager', 'Delivery Manager', 'Scrum Master', 'Program Manager'], ['construction', 'civil']],
+];
+export function synonymsFor(title: string) {
+  const hit = TITLE_SYNONYMS.find(([re]) => re.test(title));
+  return hit ? { titles: hit[1], exclude: hit[2] } : { titles: [], exclude: [] };
+}
+
 const GENERIC = new Set(['SQL', 'Python', 'Java', 'Azure', 'AWS', 'GCP', 'Git', 'Agile', 'Linux', 'JavaScript', 'HTML/CSS', 'REST APIs', 'Jira', 'Excel', 'Communication']);
 
 /** Most telling skills first: drop broad ones covered by a specific one (Azure < Azure Data Factory, Apache Spark < PySpark),
@@ -65,12 +97,14 @@ export function rankSkills(skills: string[], jd = '') {
 
 export function defaultInputs(r: any): SearchInputs {
   const must: string[] = rankSkills(r.must_skills ?? [], r.jd_text ?? '');
+  const syn = synonymsFor(`${r.title ?? ''}`);
+  const titles = [...titleVariants(r.title ?? '', must), ...syn.titles].filter((t, i, a) => a.findIndex((x) => x.toLowerCase() === t.toLowerCase()) === i).slice(0, 5);
   return {
-    titles: titleVariants(r.title ?? '', must),
+    titles,
     skills: must.slice(0, 4).map((s) => skillTerms(s)),
     optional: (r.nice_skills ?? []).slice(0, 4),
     locations: (r.locations ?? []).map((l: any) => l.city).filter(Boolean).slice(0, 3),
-    exclude: DEFAULT_EXCLUDE, expMin: r.exp_min, expMax: r.exp_max,
+    exclude: [...new Set([...DEFAULT_EXCLUDE, ...syn.exclude])].slice(0, 7), expMin: r.exp_min, expMax: r.exp_max,
   };
 }
 

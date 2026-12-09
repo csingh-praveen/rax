@@ -54,8 +54,16 @@ export async function autoProfile(personId: number) {
   const deep = skills.filter((s) => s.months >= 12).slice(0, 6).map((s) => `${s.skill} (${years(s.months)})`);
   if (deep.length) lines.push(`Hands-on with ${listJoin(deep)}.`);
   else if (skills.length) lines.push(`Skills include ${listJoin(skills.slice(0, 8).map((s) => s.skill))}.`);
+  // what the AI writer added, from the resume itself: recent projects and clients, the degree
+  const rp = resumeProfileOf(p);
+  const projects = (rp?.experience ?? []).flatMap((r) => r.projects.map((x) => ({ ...x, employer: r.employer }))).concat((rp?.projects ?? []) as any[])
+    .filter((x: any) => x.name && x.name.length < 70).slice(0, 3);
+  const clients = [...new Set(projects.map((x: any) => x.client).filter(Boolean))] as string[];
+  if (projects.length) lines.push(`Recent projects include ${listJoin(projects.map((x: any) => x.name))}${clients.length ? ` for ${listJoin(clients)}` : ''}.`);
   if ((p.certifications ?? []).length) lines.push(`Certified: ${listJoin(p.certifications.slice(0, 4))}.`);
-  if (p.work_mode || p.city) lines.push(`Based in ${[p.city, p.state].filter(Boolean).join(', ') || 'India'}${p.work_mode ? `, open to ${p.work_mode} work` : ''}.`);
+  const degree = (rp?.education ?? (p.education ?? []).map((e: any) => e.text))[0];
+  if (degree && lines.length < 5) lines.push(`Education: ${String(degree).replace(/\s+/g, ' ').replace(/[.\s]+$/, '')}.`);
+  if ((p.work_mode || p.city) && lines.length < 6) lines.push(`Based in ${[p.city, p.state].filter(Boolean).join(', ') || 'India'}${p.work_mode ? `, open to ${p.work_mode} work` : ''}.`);
   return { headline, about: lines.join(' ') };
 }
 const listJoin = (a: string[]) => (a.length <= 1 ? a.join('') : `${a.slice(0, -1).join(', ')} and ${a[a.length - 1]}`);

@@ -78,8 +78,8 @@ export function LinkedInProfile({ data, onChanged, canEdit, finance, compact, hi
             </div>
             {canEdit && <div className="row" style={{ marginTop: 12 }}>
               <Button small onClick={() => setEdit(true)}>Edit headline & About</Button>
-              {x?.ai_enabled && <Button small busy={a.busy} onClick={() => a.run(async () => { await api(`/persons/${p.id}/profile/ai`, { body: {} }); reload(); })}>Write with AI</Button>}
-              {x?.profile_source && x.profile_source !== 'auto' && <Button small kind="ghost" onClick={() => a.run(async () => { await api(`/persons/${p.id}/profile`, { method: 'PATCH', body: { reset: true } }); reload(); })}>Reset to generated</Button>}
+              {x?.ai_enabled && <Button small busy={a.busy} onClick={() => a.run(async () => { await api(`/persons/${p.id}/profile/ai`, { body: {} }); reload(); })}>Write with AI (uses credits)</Button>}
+              {x?.profile_source && x.profile_source !== 'auto' && <Button small kind="ghost" onClick={() => a.run(async () => { await api(`/persons/${p.id}/profile`, { method: 'PATCH', body: { reset: true } }); reload(); })}>Rewrite from resume (free)</Button>}
               {x?.profile_source && <span className="small muted">{x.profile_source === 'ai' ? 'Written by AI from the resume' : x.profile_source === 'edited' ? 'Edited by your team' : 'Generated from the imported resume'}</span>}
             </div>}
           </div>
