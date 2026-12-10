@@ -164,10 +164,10 @@ export default async function crmRoutes(app: FastifyInstance) {
   app.delete('/rate-cards/:id', { preHandler: roles('account_manager', 'finance') }, async (req) => { await q('DELETE FROM rate_cards WHERE id = $1', [Number((req.params as any).id)]); return { ok: true }; });
 }
 
-/** Client code: 3 letters, unique. Starting invoice number: a positive whole number. */
+/** Client code: 2 to 10 letters, unique. Starting invoice number: a positive whole number. */
 async function clientCodeProblem(b: any, id?: number): Promise<string | null> {
   if (b.code !== undefined && b.code !== null) {
-    if (!/^[A-Z]{3}$/.test(b.code)) return 'Client code must be exactly 3 letters, e.g. IBS';
+    if (!/^[A-Z]{2,10}$/.test(b.code)) return 'Client code must be letters only, 2 or more (up to 10), e.g. IB or IBS';
     const other = await one('SELECT name FROM clients WHERE upper(code) = $1 AND id <> $2', [b.code, id ?? 0]);
     if (other) return `Client code ${b.code} is already used by ${other.name}`;
   }

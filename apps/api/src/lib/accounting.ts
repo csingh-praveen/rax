@@ -41,7 +41,7 @@ export function formatInvoiceNumber(format: string, prefix: string, fy: string, 
 }
 
 /**
- * Next invoice number. A client with a 3-letter code gets its own series, CODE/FY/running number (IBS/26-27/221).
+ * Next invoice number. A client with a code (2 or more letters) gets its own series, CODE/FY/running number (IBS/26-27/221).
  * The client's starting number applies in the financial year it was set (and to the client's first invoices in RAX);
  * every later financial year starts again at 1. Raising the starting number jumps the series ahead.
  * Clients without a code use the company number format from Settings.

@@ -803,7 +803,11 @@ test('client codes: invoices numbered CODE/FY/running number from the client\'s 
   const cl = (await call('POST', '/clients', { name: 'Ibis Systems', legal_name: 'Ibis Systems Pvt Ltd', gstin: '29AAACI1234F1Z1', code: 'ibs', invoice_start_seq: 221, payment_terms_days: 30 })).body;
   assert.equal(cl.code, 'IBS'); assert.ok(cl.invoice_start_fy);
   assert.match((await call('POST', '/clients', { name: 'Other', code: 'IBS' })).body.error, /already used by Ibis Systems/);
-  assert.match((await call('PATCH', `/clients/${cl.id}`, { code: 'IB' })).body.error, /exactly 3 letters/);
+  assert.match((await call('PATCH', `/clients/${cl.id}`, { code: 'I' })).body.error, /2 or more/);
+  assert.match((await call('PATCH', `/clients/${cl.id}`, { code: 'IB1' })).body.error, /letters only/);
+  assert.equal((await call('PATCH', `/clients/${cl.id}`, { code: 'ib' })).body.code, 'IB');
+  assert.equal((await call('PATCH', `/clients/${cl.id}`, { code: 'IBSX' })).body.code, 'IBSX');
+  await call('PATCH', `/clients/${cl.id}`, { code: 'IBS' });
   // two contracts, two contractors with approved timesheets for October
   const mk = async (name: string, contract: string, po: string) => {
     const k = (await call('POST', '/contracts', { client_id: cl.id, name: contract, billing_model: 'monthly', po_number: po })).body;

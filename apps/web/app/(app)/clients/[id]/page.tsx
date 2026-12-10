@@ -16,7 +16,7 @@ export default function ClientDetail({ params }: { params: Promise<{ id: string 
   return (
     <Page title={c.name} subtitle={<>{c.code && <Badge tone="blue">{c.code}</Badge>} {c.legal_name ?? ''} {c.gstin && <span className="mono">· GSTIN {c.gstin}</span>} · {c.payment_terms_days}-day terms{c.code && <> · invoices numbered {c.code}/FY/number</>}</>}
       actions={<><Button onClick={() => setModal('edit')}>Edit</Button><Link className="btn primary" href={`/requirements?new=1&client=${c.id}`}>New requirement</Link></>}>
-      {!c.code && <Alert tone="warn">No client code yet: invoices use the company number format from Settings. <a href="#" onClick={(e) => { e.preventDefault(); setModal('edit'); }}>Add a 3-letter code and starting number</a> to number them like {suggestCode(c.name)}/26-27/1.</Alert>}
+      {!c.code && <Alert tone="warn">No client code yet: invoices use the company number format from Settings. <a href="#" onClick={(e) => { e.preventDefault(); setModal('edit'); }}>Add a client code (2 or more letters) and starting number</a> to number them like {suggestCode(c.name)}/26-27/1.</Alert>}
       <div className="grid g2">
         <Card title="Contacts & SPOCs" actions={<Button small onClick={() => setModal('contact')}>Add contact</Button>} pad={false}>
           {data.contacts.length ? <table className="t"><tbody>{data.contacts.map((ct: any) => (
