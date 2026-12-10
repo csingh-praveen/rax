@@ -223,6 +223,48 @@ function pagesOfWords(html: string): Word[][] {
       .map((m) => ({ x: +m[1], y: +m[2], x2: +m[3], y2: +m[4], t: unesc(m[5]), cy })); }));
 }
 
+/**
+ * Without pdftotext (poppler): words and their positions from pdf.js, which the app already bundles.
+ * Lines of the same cell (same left edge, stacked closely) are grouped so a cell keeps one vertical centre, like pdftotext's blocks.
+ */
+async function pdfjsPages(buf: Buffer): Promise<{ pages: Word[][]; text: string }> {
+  const { getDocumentProxy } = await import('unpdf');
+  const pdf = await getDocumentProxy(new Uint8Array(buf));
+  const pages: Word[][] = []; const textLines: string[] = [];
+  for (let n = 1; n <= pdf.numPages; n++) {
+    const page = await pdf.getPage(n);
+    const H = page.getViewport({ scale: 1 }).height;
+    const items = ((await page.getTextContent()).items as any[]).filter((it) => it.str && it.str.trim())
+      .map((it) => { const h = Math.abs(it.transform[3]) || it.height || 8; const x = it.transform[4]; const y = H - it.transform[5] - h; return { str: String(it.str), x, y, x2: x + (it.width || 0), y2: y + h, h }; });
+    // cells: items sharing a left edge, each starting just below the previous one
+    const sorted = [...items].sort((a, b) => a.x - b.x || a.y - b.y);
+    const cellOf = new Map<any, number>(); const cells: { y: number; y2: number }[] = [];
+    for (const it of sorted) {
+      const prev = cells.length ? sorted.filter((o) => cellOf.has(o) && Math.abs(o.x - it.x) < 1.5 && it.y - o.y2 < o.h * 0.9 && it.y >= o.y).pop() : undefined;
+      if (prev) { const c = cellOf.get(prev)!; cellOf.set(it, c); cells[c].y2 = Math.max(cells[c].y2, it.y2); }
+      else { cellOf.set(it, cells.length); cells.push({ y: it.y, y2: it.y2 }); }
+    }
+    const words: Word[] = [];
+    for (const it of items) {
+      const c = cells[cellOf.get(it)!]; const cy = (c.y + c.y2) / 2;
+      let off = 0;
+      for (const part of it.str.split(/(\s+)/)) {
+        if (part.trim()) { const w = (it.x2 - it.x) * (part.length / Math.max(1, it.str.length)); const x = it.x + (it.x2 - it.x) * (off / Math.max(1, it.str.length)); words.push({ x, y: it.y, x2: x + w, y2: it.y2, t: part, cy }); }
+        off += part.length;
+      }
+    }
+    pages.push(words);
+    // a text version with wide gaps as double spaces, enough for the header fields
+    const lines = new Map<number, typeof items>();
+    for (const it of items) { const k = [...lines.keys()].find((y) => Math.abs(y - it.y) < 2.5) ?? it.y; lines.set(k, [...(lines.get(k) ?? []), it]); }
+    for (const [, ls] of [...lines.entries()].sort((a, b) => a[0] - b[0])) {
+      ls.sort((a, b) => a.x - b.x);
+      textLines.push(ls.reduce((acc, it, i) => acc + (i === 0 ? '' : it.x - ls[i - 1].x2 > 12 ? '    ' : ' ') + it.str, ''));
+    }
+  }
+  return { pages, text: textLines.join('\n') };
+}
+
 /** Header totals and fields from the report text. */
 function bookingHeader(text: string) {
   const field = (re: RegExp) => re.exec(text)?.[1]?.trim() ?? null;
@@ -294,7 +336,8 @@ async function readBookingReport(buf: Buffer | null, textIn?: string): Promise<P
   const h = bookingHeader(text);
   const year = (h.start ?? h.end ?? '').slice(0, 4) || String(new Date().getUTCFullYear());
   let rows: { days: Day[]; project: string | null } = { days: [], project: null };
-  if (buf) { try { rows = bookingRows(pagesOfWords(await pdftotext(buf, ['-bbox-layout'])), year); } catch { /* fall back below */ } }
+  if (buf) { try { rows = bookingRows(pagesOfWords(await pdftotext(buf, ['-bbox-layout'])), year); } catch { /* no pdftotext: pdf.js below */ } }
+  if (buf && rows.days.length < 5) { try { rows = bookingRows((await pdfjsPages(buf)).pages, year); } catch { /* fall back below */ } }
   if (rows.days.length < 5) { // no word positions (or another layout): dates and hours line by line
     const re = new RegExp(`(\\d{1,2})\\s+(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]*\\s+(\\d{4})?[^\\n]*?(?:(\\d+\\.\\d{2})\\s+(\\d+\\.\\d{2})\\s+(Approved|Pending|Rejected))?`, 'g');
     rows.days = [...text.matchAll(re)].map((m) => {
@@ -334,7 +377,7 @@ export async function readTimesheetFile(buf: Buffer, filename: string, fallbackP
     if (!parsed) throw new Error('No dates found: expected a row per date (Date | Working/Billed day | Hours) or dates across the top with hours under them');
   } else if (ext === 'pdf') {
     let text = '';
-    try { text = await pdftotext(buf, ['-layout']); } catch { text = (await extractTextFrom(buf, 'application/pdf', filename)).text; }
+    try { text = await pdftotext(buf, ['-layout']); } catch { try { text = (await pdfjsPages(buf)).text; } catch { text = (await extractTextFrom(buf, 'application/pdf', filename)).text; } }
     parsed = await readBookingReport(buf, text);
     if (!parsed) throw new Error(text.trim().length < 40 ? 'This PDF has no readable text (a scan?): enter the days in the form and attach the file as proof' : 'No dated bookings found in this PDF');
   } else if (['docx', 'doc', 'txt'].includes(ext)) {
