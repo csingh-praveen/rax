@@ -2,7 +2,7 @@
 import { useState } from 'react';
 import Link from 'next/link';
 import { api, fileUrl, getUser } from '@/lib/api';
-import { Alert, Badge, Button, Card, Empty, Field, Loading, Modal, Page, Stat, date, inr, useAction, useApi } from '@/lib/ui';
+import { Alert, Badge, Button, Card, Empty, Field, Loading, Modal, Page, Stat, date, inr, useAction, useApi, CheckAll } from '@/lib/ui';
 import { useTable, QuickSearch } from '@/lib/table';
 
 const lastMonth = () => { const d = new Date(); d.setDate(1); d.setMonth(d.getMonth() - 1); return d.toISOString().slice(0, 7); };
@@ -33,7 +33,7 @@ export default function PayoutsPage() {
       <Card pad={false} title={sel.length ? `${sel.length} selected` : undefined} actions={sel.length && isFinance ? <Button small kind="primary" onClick={() => a.run(async () => { await api('/payouts/approve', { body: { ids: sel } }); setSel([]); reload(); })}>Approve selected</Button> : undefined}>
         {!data ? <Loading /> : !data.length ? <Empty>No payouts yet. Approve timesheets, then calculate payouts for the month.</Empty> : (
           <div className="table-wrap"><table className="t">
-            <thead><tr><th></th><t.Th k="name">Contractor</t.Th><t.Th k="period">Client · period</t.Th><t.Th k="gross" className="n">Gross</t.Th><t.Th k="tds" className="n">TDS</t.Th><t.Th k="net" className="n">Net</t.Th><t.Th k="invoice">Client invoice</t.Th><t.Th k="bank">Bank</t.Th><t.Th k="status">Status</t.Th><th></th></tr></thead>
+            <thead><tr><th style={{ width: 28 }}><CheckAll ids={t.rows.filter((p: any) => p.status === 'pending').map((p: any) => p.id)} selected={sel} onChange={setSel} label="Tick all pending" /></th><t.Th k="name">Contractor</t.Th><t.Th k="period">Client · period</t.Th><t.Th k="gross" className="n">Gross</t.Th><t.Th k="tds" className="n">TDS</t.Th><t.Th k="net" className="n">Net</t.Th><t.Th k="invoice">Client invoice</t.Th><t.Th k="bank">Bank</t.Th><t.Th k="status">Status</t.Th><th></th></tr></thead>
             <tbody>{t.rows.map((p) => (
               <tr key={p.id}>
                 <td>{p.status === 'pending' && <input type="checkbox" checked={sel.includes(p.id)} onChange={() => setSel(sel.includes(p.id) ? sel.filter((x) => x !== p.id) : [...sel, p.id])} />}</td>

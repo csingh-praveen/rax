@@ -1,5 +1,7 @@
 import type { FastifyInstance } from 'fastify';
-import { q, one, update } from '../db/index.js';
+import { q, one, update, tx } from '../db/index.js';
+import { gstSplit } from '../lib/invoiceData.js';
+import { refreshLaterMonths } from '../lib/timesheetForm.js';
 import { roles, FINANCE, DELIVERY } from '../lib/auth.js';
 import { createPlacement, ensureTimesheet, submitTimesheet, decideTimesheet, timesheetLink, runTimesheetChasers, adminApproveTimesheet } from '../lib/hr.js';
 import { deleteDraftInvoice, runInvoices, recordPayment, runPayouts, markPayoutPaid, payoutBankCsv, ageing, invoiceHtml, sendInvoiceReminder } from '../lib/accounting.js';
@@ -56,10 +58,10 @@ export default async function deliveryRoutes(app: FastifyInstance) {
     const p: any[] = []; const w: string[] = [];
     if (status) { p.push(status); w.push(`ts.status = $${p.length}`); }
     if (period) { p.push(`${period}-01`); w.push(`ts.period_start = $${p.length}::date`); }
-    return q(`SELECT ts.*, pl.rate_unit, pl.role_title, pl.bill_rate, pl.client_id, p.full_name, p.id AS person_id, c.name AS client, ac.name AS client_approver
+    return q(`SELECT ts.*, pl.rate_unit, pl.role_title, pl.bill_rate, pl.client_id, p.full_name, p.id AS person_id, c.name AS client, ac.name AS client_approver, inv.status AS invoice_status, inv.number AS invoice_number
       FROM timesheets ts
       JOIN placements pl ON pl.id = ts.placement_id JOIN persons p ON p.id = pl.person_id JOIN clients c ON c.id = pl.client_id
-      LEFT JOIN contacts ac ON ac.id = pl.approver_contact_id
+      LEFT JOIN contacts ac ON ac.id = pl.approver_contact_id LEFT JOIN invoices inv ON inv.id = ts.invoice_id
       ${w.length ? 'WHERE ' + w.join(' AND ') : ''} ORDER BY ts.period_start DESC, p.full_name`, p);
   });
   // Open timesheets for every active placement for a month
@@ -147,6 +149,15 @@ export default async function deliveryRoutes(app: FastifyInstance) {
       WHERE ts.period_start = $1 ORDER BY (pl.client_id = $2) DESC, c.name, p.full_name`, [ts.period_start, ts.client_id]);
     return { placement_id: ts.placement_id, months, others };
   });
+  /**
+   * Delete a timesheet (admin), even an approved one, as long as no issued invoice is based on it.
+   * A draft invoice loses the timesheet's lines (and is deleted if nothing is left); a payout not yet paid goes too.
+   */
+  app.delete('/timesheets/:id', { preHandler: roles() }, async (req, reply) => {
+    const id = Number((req.params as any).id);
+    try { return await deleteTimesheet(id); } catch (e: any) { return reply.code(400).send({ error: e.message }); }
+  });
+
   /** Contractors on assignment in a month, and whether they have a timesheet yet. */
   app.get('/timesheets/missing', { preHandler: roles(...DELIVERY) }, async (req) => {
     const period = String((req.query as any).period ?? '');
@@ -362,4 +373,35 @@ export default async function deliveryRoutes(app: FastifyInstance) {
     return reply.header('content-type', 'text/csv').header('content-disposition', `attachment; filename="payouts-${new Date().toISOString().slice(0, 10)}.csv"`).send(csv);
   });
   app.get('/payouts/bank-file/check', { preHandler: roles('finance') }, async () => { const r = await payoutBankCsv(); return { count: r.count, missingBank: r.missingBank }; });
+}
+
+async function deleteTimesheet(id: number) {
+  const ts = await one(`SELECT ts.*, p.full_name, to_char(ts.period_start, 'Mon YYYY') AS month, i.number AS invoice_number, i.status AS invoice_status, i.einv_status
+    FROM timesheets ts JOIN placements pl ON pl.id = ts.placement_id JOIN persons p ON p.id = pl.person_id LEFT JOIN invoices i ON i.id = ts.invoice_id WHERE ts.id = $1`, [id]);
+  if (!ts) throw new Error('Timesheet not found');
+  const lineInv = await q(`SELECT DISTINCT i.id, i.number, i.status, i.einv_status FROM invoice_lines l JOIN invoices i ON i.id = l.invoice_id WHERE l.timesheet_id = $1`, [id]);
+  const invoices = [...new Map([...lineInv, ...(ts.invoice_id ? [{ id: ts.invoice_id, number: ts.invoice_number, status: ts.invoice_status, einv_status: ts.einv_status }] : [])].map((x: any) => [x.id, x])).values()];
+  const issued = invoices.find((x: any) => x.status !== 'draft' && x.status !== 'cancelled' || x.einv_status === 'registered');
+  if (issued) throw new Error(`Invoice ${issued.number} (${issued.status}) is based on this timesheet: cancel it or raise a credit note first`);
+  const payout = ts.payout_id ? await one('SELECT * FROM payouts WHERE id = $1', [ts.payout_id]) : await one('SELECT * FROM payouts WHERE timesheet_id = $1', [id]);
+  if (payout?.status === 'paid') throw new Error(`${ts.full_name} was already paid for ${ts.month} from this timesheet`);
+  const s = await getSettings();
+  const out = await tx(async (c) => {
+    if (payout) await c.query('DELETE FROM payouts WHERE id = $1', [payout.id]);
+    const touched: string[] = [], removed: string[] = [];
+    for (const inv of invoices as any[]) {
+      if (inv.status === 'cancelled') { await c.query('UPDATE invoice_lines SET timesheet_id = NULL WHERE invoice_id = $1 AND timesheet_id = $2', [inv.id, id]); continue; }
+      await c.query('DELETE FROM invoice_lines WHERE invoice_id = $1 AND timesheet_id = $2', [inv.id, id]);
+      const left = (await c.query('SELECT coalesce(sum(amount), 0)::float AS sub, count(*)::int AS n FROM invoice_lines WHERE invoice_id = $1', [inv.id])).rows[0];
+      if (!left.n) { await c.query('UPDATE timesheets SET invoice_id = NULL WHERE invoice_id = $1', [inv.id]); await c.query('UPDATE payouts SET invoice_id = NULL WHERE invoice_id = $1', [inv.id]); await c.query('DELETE FROM invoices WHERE id = $1', [inv.id]); removed.push(inv.number); continue; }
+      const full = (await c.query('SELECT i.*, cl.state_code, cl.gstin, cl.gst_supply_type FROM invoices i JOIN clients cl ON cl.id = i.client_id WHERE i.id = $1', [inv.id])).rows[0];
+      const g = gstSplit(left.sub, full.state_code ?? (full.gstin ? String(full.gstin).slice(0, 2) : null), s.company_state_code, s.gst_rate, full.gst_supply_type ?? 'B2B');
+      await c.query('UPDATE invoices SET subtotal = $2, cgst = $3, sgst = $4, igst = $5, total = $6 WHERE id = $1', [inv.id, left.sub, g.cgst, g.sgst, g.igst, Math.round((left.sub + g.cgst + g.sgst + g.igst) * 100) / 100]);
+      touched.push(inv.number);
+    }
+    await c.query('DELETE FROM timesheets WHERE id = $1', [id]);
+    return { deleted: `${ts.full_name} · ${ts.month}`, invoices_updated: touched, invoices_deleted: removed, payout_removed: !!payout };
+  });
+  await refreshLaterMonths(ts.placement_id, '0000-00'); // the leave balance carried into later months
+  return out;
 }

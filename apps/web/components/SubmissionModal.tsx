@@ -24,14 +24,16 @@ export function SubmissionModal({ sub, requirement, onClose, onChanged, onAssign
 }
 
 function StageTab({ sub, requirement, onChanged, onAssign }: any) {
-  const f = useForm({ stage: sub.stage, offered_pay: sub.offered_pay ?? '', pay_unit: sub.pay_unit ?? requirement.rate_unit ?? 'month', expected_ctc: sub.expected_ctc ?? '', notice_days: sub.notice_days ?? '', available_from: sub.available_from ?? '', notes: sub.notes ?? '' });
+  const f = useForm({ stage: sub.stage, bill_rate: sub.bill_rate ?? requirement.bill_rate ?? '', offered_pay: sub.offered_pay ?? '', pay_unit: sub.pay_unit ?? requirement.rate_unit ?? 'month', expected_ctc: sub.expected_ctc ?? '', notice_days: sub.notice_days ?? '', available_from: sub.available_from ?? '', notes: sub.notes ?? '' });
   const a = useAction();
   const [result, setResult] = useState<any>(null);
   const n = (v: any) => (v === '' || v == null ? null : Number(v));
   const toMonth = (v: number, u: string) => (u === 'hour' ? v * 168 : v);
-  const preview = requirement.bill_rate && f.v.offered_pay ? Math.round(((toMonth(requirement.bill_rate, requirement.rate_unit) - toMonth(Number(f.v.offered_pay), f.v.pay_unit)) / toMonth(requirement.bill_rate, requirement.rate_unit)) * 1000) / 10 : null;
+  const bill = Number(f.v.bill_rate) || 0;
+  const preview = bill && f.v.offered_pay ? Math.round(((toMonth(bill, requirement.rate_unit) - toMonth(Number(f.v.offered_pay), f.v.pay_unit)) / toMonth(bill, requirement.rate_unit)) * 1000) / 10 : null;
+  const diff = requirement.bill_rate && bill ? Math.round(((bill - Number(requirement.bill_rate)) / Number(requirement.bill_rate)) * 1000) / 10 : 0;
   const save = () => a.run(async () => {
-    const r = await api(`/submissions/${sub.id}`, { method: 'PATCH', body: { ...f.v, offered_pay: n(f.v.offered_pay), expected_ctc: n(f.v.expected_ctc), notice_days: n(f.v.notice_days), available_from: f.v.available_from || null } });
+    const r = await api(`/submissions/${sub.id}`, { method: 'PATCH', body: { ...f.v, bill_rate: n(f.v.bill_rate), offered_pay: n(f.v.offered_pay), expected_ctc: n(f.v.expected_ctc), notice_days: n(f.v.notice_days), available_from: f.v.available_from || null } });
     setResult(r); onChanged();
   });
   return (
@@ -41,7 +43,8 @@ function StageTab({ sub, requirement, onChanged, onAssign }: any) {
       {result && !result.margin_warning && <Alert tone="good">Saved</Alert>}
       <div className="form three">
         <Field label="Stage"><select value={f.v.stage} onChange={f.set('stage')}>{STAGES.map((s) => <option key={s} value={s}>{s.replace('_', ' ')}</option>)}</select></Field>
-        <Field label="Client bill rate"><input disabled value={rate(requirement.bill_rate, requirement.rate_unit)} /></Field>
+        <Field label={`Bill rate for this candidate (₹/${requirement.rate_unit === 'hour' ? 'hr' : 'mo'})`} hint={requirement.bill_rate ? <>Requirement: {rate(requirement.bill_rate, requirement.rate_unit)}{diff ? <span style={{ color: diff > 0 ? 'var(--good)' : 'var(--warn)' }}> · bidding {diff > 0 ? '+' : ''}{diff}%</span> : ''}{Number(f.v.bill_rate) !== Number(requirement.bill_rate) && <> · <button type="button" className="linklike" onClick={() => f.patch({ bill_rate: requirement.bill_rate })}>use it</button></>}</> : 'Bid higher or lower than the requirement for this candidate'}>
+          <input type="number" min={0} value={f.v.bill_rate} onChange={f.set('bill_rate')} /></Field>
         <Field label="Margin" hint="Hourly ↔ monthly at 168 h/month"><input disabled value={preview == null ? '—' : `${preview}%`} style={{ color: preview != null && preview < 15 ? 'var(--bad)' : undefined, fontWeight: 600 }} /></Field>
         <Field label="Salary / pay offered (₹)"><input type="number" value={f.v.offered_pay} onChange={f.set('offered_pay')} /></Field>
         <Field label="Pay unit"><select value={f.v.pay_unit} onChange={f.set('pay_unit')}><option value="month">per month</option><option value="hour">per hour</option></select></Field>

@@ -2,7 +2,7 @@
 import { useEffect, useState } from 'react';
 import Link from 'next/link';
 import { api } from '@/lib/api';
-import { Alert, Badge, Button, Card, Empty, Loading, label, useAction } from '@/lib/ui';
+import { Alert, Badge, Button, Card, Empty, Loading, label, useAction, CheckAll } from '@/lib/ui';
 import { Avatar, LinkedInLink } from '@/components/Profile';
 import { ProfileDrawer } from '@/components/ProfileDrawer';
 import { KeywordsFound } from '@/components/Highlight';
@@ -37,8 +37,8 @@ export function SuggestedCandidates({ requirement, onShortlisted }: { requiremen
   return (
     <>
       <Alert>{a.error}</Alert><Alert tone="good">{info}</Alert>
-      <Card pad={false} title={<span>{res ? `${res.total} suggested candidate${res.total === 1 ? '' : 's'}` : 'Finding the best matches…'}
-          <span className="small muted" style={{ fontWeight: 400 }}> · matched on {(requirement.must_skills ?? []).length ? requirement.must_skills.join(', ') : 'the JD'}{res?.role ? `, role ${res.role}` : ''}, experience, location and work mode</span></span>}
+      <Card pad={false} title={<span className="row" style={{ gap: 8, flexWrap: 'nowrap' }}>{rows.length > 0 && <CheckAll ids={rows.filter((r: any) => !r.in_pipeline).map((r: any) => r.id)} selected={sel} onChange={(ids) => setSel(new Set(ids))} label="Tick all" />}<span>{res ? `${res.total} suggested candidate${res.total === 1 ? '' : 's'}` : 'Finding the best matches…'}
+          <span className="small muted" style={{ fontWeight: 400 }}> · matched on {(requirement.must_skills ?? []).length ? requirement.must_skills.join(', ') : 'the JD'}{res?.role ? `, role ${res.role}` : ''}, experience, location and work mode</span></span></span>}
         actions={<>
           <label className="row small" style={{ gap: 4 }}><input type="checkbox" style={{ width: 'auto' }} checked={opts.hide_active} onChange={(e) => setOpts({ ...opts, hide_active: e.target.checked })} />Hide people on assignment</label>
           <label className="row small" style={{ gap: 4 }}><input type="checkbox" style={{ width: 'auto' }} checked={opts.include_pipeline} onChange={(e) => setOpts({ ...opts, include_pipeline: e.target.checked })} />Show those already in the pipeline</label>

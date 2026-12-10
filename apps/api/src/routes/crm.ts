@@ -32,7 +32,7 @@ const canEdit = roles('account_manager');
 /** Candidates the client has selected (selected / offered) in its requirements who are not assigned yet. */
 async function selectedPool(clientId: number, requirementId?: number) {
   return q(`SELECT s.id AS submission_id, s.person_id, s.stage, s.offered_pay, s.pay_unit, s.margin_pct, s.margin_approved_by IS NOT NULL AS margin_approved,
-      s.available_from, s.notice_days, r.id AS requirement_id, r.title AS requirement, r.bill_rate, r.rate_unit, r.contract_id, r.start_date AS requirement_start, r.duration_months, r.contact_id,
+      s.available_from, s.notice_days, r.id AS requirement_id, r.title AS requirement, coalesce(s.bill_rate, r.bill_rate) AS bill_rate, r.bill_rate AS requirement_bill_rate, r.rate_unit, r.contract_id, r.start_date AS requirement_start, r.duration_months, r.contact_id,
       p.full_name, p.email, p.phone, p.current_designation, p.current_org
     FROM submissions s JOIN requirements r ON r.id = s.requirement_id JOIN persons p ON p.id = s.person_id
     WHERE r.client_id = $1 AND s.stage IN ('selected','offered') AND NOT EXISTS (SELECT 1 FROM placements pl WHERE pl.submission_id = s.id)
@@ -135,13 +135,14 @@ export default async function crmRoutes(app: FastifyInstance) {
       for (const a of add) {
         // from the requirement pipeline: the person the client selected, on that client's requirement, not yet placed
         if (a.submission_id) {
-          const sub = await one(`SELECT s.*, r.client_id, r.title, p.full_name FROM submissions s JOIN requirements r ON r.id = s.requirement_id JOIN persons p ON p.id = s.person_id WHERE s.id = $1`, [Number(a.submission_id)]);
+          const sub = await one(`SELECT s.*, coalesce(s.bill_rate, r.bill_rate) AS bid_rate, r.client_id, r.title, p.full_name FROM submissions s JOIN requirements r ON r.id = s.requirement_id JOIN persons p ON p.id = s.person_id WHERE s.id = $1`, [Number(a.submission_id)]);
           if (!sub) throw new Error('One of the selected candidates no longer exists: reload the page');
           if (sub.client_id !== clientId) throw new Error(`${sub.full_name} was selected by another client`);
           if (!['selected', 'offered'].includes(sub.stage)) throw new Error(`${sub.full_name} is at "${String(sub.stage).replace('_', ' ')}" for ${sub.title}: only selected candidates can be assigned`);
           if (await one('SELECT 1 FROM placements WHERE submission_id = $1', [sub.id])) throw new Error(`${sub.full_name} is already assigned for ${sub.title}`);
           a.person_id = sub.person_id;
           a.margin_approved = !!sub.margin_approved_by;
+          if (a.bill_rate == null || a.bill_rate === '' || Number.isNaN(Number(a.bill_rate))) a.bill_rate = sub.bid_rate; // the rate bid for this candidate
         }
         const person = await checkDirectPlacement({ rate_unit: billing === 'hourly' ? 'hour' : 'month', ...a }, clientId, id ?? null);
         if (seen.has(person.id)) throw new Error(`${person.full_name} is in the list twice`);

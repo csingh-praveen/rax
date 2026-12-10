@@ -80,7 +80,7 @@ export function cleanDays(input: any[], periodStart: string, periodEnd: string):
 /** The form: header, days (made up from the month when none are saved yet) and the totals. */
 export async function loadForm(id: number) {
   const ts = await one(`SELECT ts.*, pl.rate_unit, pl.role_title, pl.bill_rate, pl.pay_rate, pl.start_date AS pl_start, pl.end_date AS pl_end, pl.client_employee_ref AS pl_employee_ref,
-      p.id AS person_id, p.full_name, p.email, c.id AS client_id, c.name AS client, ac.name AS client_approver, i.number AS invoice_number
+      p.id AS person_id, p.full_name, p.email, c.id AS client_id, c.name AS client, ac.name AS client_approver, i.number AS invoice_number, i.status AS invoice_status
     FROM timesheets ts JOIN placements pl ON pl.id = ts.placement_id JOIN persons p ON p.id = pl.person_id JOIN clients c ON c.id = pl.client_id
     LEFT JOIN contacts ac ON ac.id = pl.approver_contact_id LEFT JOIN invoices i ON i.id = ts.invoice_id WHERE ts.id = $1`, [id]);
   if (!ts) return null;

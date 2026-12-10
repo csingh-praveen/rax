@@ -42,6 +42,19 @@ export function useOpenFromUrl(param: string, open: () => void) {
   }, []);
 }
 
+/**
+ * The box at the top of a column of row checkboxes: ticks or clears every row that can be ticked.
+ * Shows a dash when only some are ticked. Works with an array or a Set of ids.
+ */
+export function CheckAll<T>({ ids, selected, onChange, label = 'Select all' }: { ids: T[]; selected: T[] | Set<T>; onChange: (next: T[]) => void; label?: string }) {
+  const sel = Array.isArray(selected) ? selected : [...selected];
+  const on = ids.filter((i) => sel.includes(i)).length;
+  const ref = (el: HTMLInputElement | null) => { if (el) el.indeterminate = on > 0 && on < ids.length; };
+  if (!ids.length) return null;
+  return <input ref={ref} type="checkbox" className="check-all" aria-label={`${label} (${ids.length})`} title={on === ids.length ? 'Clear all' : `${label} (${ids.length})`}
+    checked={on === ids.length} onChange={(e) => onChange(e.target.checked ? [...new Set([...sel, ...ids])] : sel.filter((x) => !ids.includes(x)))} />;
+}
+
 // ------------------------------------------------------------------ formatting
 export const inr = (n?: number | null, digits = 0) => n == null ? '—' : `₹${Number(n).toLocaleString('en-IN', { maximumFractionDigits: digits, minimumFractionDigits: digits })}`;
 export const num = (n?: number | null) => n == null ? '—' : Number(n).toLocaleString('en-IN');

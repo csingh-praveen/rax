@@ -44,7 +44,7 @@ export async function createPlacement(data: any) {
     await checkDirectPlacement(data, clientId, data.contract_id ? Number(data.contract_id) : null);
     data = { ...data, client_id: clientId };
   }
-  const sub = data.submission_id ? await one('SELECT s.*, r.client_id, r.contract_id, r.title, r.bill_rate, r.rate_unit FROM submissions s JOIN requirements r ON r.id = s.requirement_id WHERE s.id = $1', [data.submission_id]) : null;
+  const sub = data.submission_id ? await one('SELECT s.*, r.client_id, r.contract_id, r.title, coalesce(s.bill_rate, r.bill_rate) AS bill_rate, r.rate_unit FROM submissions s JOIN requirements r ON r.id = s.requirement_id WHERE s.id = $1', [data.submission_id]) : null;
   const contract = (data.contract_id ?? sub?.contract_id) ? await one('SELECT * FROM contracts WHERE id = $1', [data.contract_id ?? sub?.contract_id]) : null;
   const s = await getSettings();
   const pl = await insert('placements', {

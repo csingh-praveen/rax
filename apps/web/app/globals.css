@@ -596,3 +596,4 @@ table.t td.mono { white-space: nowrap; }
 .leave-acct span { display: block; font-size: 12px; color: var(--ink-3); }
 .leave-acct b { font-size: 18px; font-variant-numeric: tabular-nums; }
 .leave-acct .lop b { color: var(--bad); } .leave-acct .paid b { color: var(--good); }
+input.check-all { width: 15px; height: 15px; cursor: pointer; vertical-align: middle; }

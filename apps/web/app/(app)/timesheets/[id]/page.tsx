@@ -101,6 +101,10 @@ export default function TimesheetFormPage({ params }: { params: Promise<{ id: st
     <Page title={`${data.full_name} · ${month}`} subtitle={<>{data.client} · {data.role_title} · billed {hourly ? 'by the hour' : 'by the month'}{data.invoice_number && <> · invoiced on <Link href={`/invoices/${data.invoice_id}`}>{data.invoice_number}</Link></>}</>}
       actions={<>
         <a className="btn" href={fileUrl(`/timesheets/${data.id}/form.xlsx`)} title="Download in the daily layout, to print and sign">Excel</a>
+        {role === 'admin' && !(data.invoice_id && data.invoice_status && !['draft', 'cancelled'].includes(data.invoice_status)) && <Button kind="danger" busy={a.busy} onClick={() => {
+          if (!confirm(`Delete ${data.full_name}'s timesheet for ${month}${data.status === 'approved' ? ' (approved)' : ''}?${data.invoice_id ? ` It is taken off draft invoice ${data.invoice_number ?? ''}.` : ''} This cannot be undone.`)) return;
+          a.run(async () => { await api(`/timesheets/${data.id}`, { method: 'DELETE' }); router.push(`/timesheets?period=${data.period_start.slice(0, 7)}`); });
+        }}>Delete</Button>}
         {can && <><input ref={fileRef} type="file" hidden accept=".xlsx,.xls,.csv,.pdf" onChange={(e) => { const f = e.target.files?.[0]; if (f) readFile(f); e.target.value = ''; }} /></>}
       </>}>
       <Alert>{a.error}</Alert><Alert tone="good">{info}</Alert>

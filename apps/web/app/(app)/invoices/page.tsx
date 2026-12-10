@@ -2,7 +2,7 @@
 import { useState } from 'react';
 import { useRouter } from 'next/navigation';
 import { api } from '@/lib/api';
-import { Alert, Badge, Button, Card, Empty, Field, Loading, Modal, Page, Stat, date, inr, useAction, useApi, useOpenFromUrl } from '@/lib/ui';
+import { Alert, Badge, Button, Card, Empty, Field, Loading, Modal, Page, Stat, date, inr, useAction, useApi, useOpenFromUrl, CheckAll } from '@/lib/ui';
 import { useTable, QuickSearch } from '@/lib/table';
 import { EINV_BADGE, ProblemList, RecordIrnModal, downloadEInvoiceJson } from '@/components/EInvoice';
 import { InvoicePreview } from '@/components/InvoicePreview';
@@ -57,16 +57,14 @@ export default function InvoicesPage() {
         <Button kind="primary" onClick={() => { setMade(null); setPlanned(null); setRun(true); }}>Run invoicing</Button></>}>
       <Alert>{error}</Alert><Alert>{ex.error}</Alert><Alert>{del.error}</Alert><Alert tone="good">{note}</Alert>
       {draftRows.length > 0 && <Alert tone="info"><div className="spread" style={{ gap: 12 }}>
-        <span><b>{draftRows.length}</b> draft invoice{draftRows.length === 1 ? '' : 's'}. Preview them, issue them from the invoice page, or tick and delete ones made by mistake (their timesheets can then be invoiced again).</span>
+        <span><b>{draftRows.length}</b> draft invoice{draftRows.length === 1 ? '' : 's'}. Preview them, issue them from the invoice page, or tick and delete ones made by mistake (their timesheets can then be invoiced again). The box at the top of the first column ticks them all.</span>
         <span className="row" style={{ gap: 6 }}>
-          <Button small onClick={() => setDrafts(drafts.length === draftRows.length ? [] : draftRows.map((i) => i.id))}>{drafts.length === draftRows.length ? 'Clear' : `Tick all ${draftRows.length} drafts`}</Button>
           <Button small kind="danger" disabled={!drafts.length} busy={del.busy} onClick={() => deleteDrafts(drafts)}>Delete drafts{drafts.length ? ` (${drafts.length})` : ''}</Button>
         </span></div></Alert>}
       {einvOn && pending.length > 0 && <Alert tone="info">
         <div className="spread" style={{ gap: 12 }}>
-          <span><b>{pending.length}</b> issued invoice{pending.length > 1 ? 's are' : ' is'} not registered for GST e-invoicing yet. Tick them below and download one JSON for the IRP bulk upload.</span>
+          <span><b>{pending.length}</b> issued invoice{pending.length > 1 ? 's are' : ' is'} not registered for GST e-invoicing yet. Tick them below (the box at the top of the e-invoice column ticks them all) and download one JSON for the IRP bulk upload.</span>
           <span className="row" style={{ gap: 6 }}>
-            <Button small onClick={() => setSel(pending.map((i) => i.id))}>Select all {pending.length}</Button>
             <Button small kind="primary" disabled={!sel.length} busy={ex.busy} onClick={() => ex.run(async () => {
               setProblems(null); setNote(null);
               const r = await downloadEInvoiceJson(sel);
@@ -85,7 +83,7 @@ export default function InvoicesPage() {
       <Card pad={false}>
         {!data ? <Loading /> : !data.length ? <Empty>No invoices yet. Approve timesheets, then run invoicing for the month.</Empty> : (
           <div className="table-wrap"><table className="t">
-            <thead><tr>{draftRows.length > 0 && <th style={{ width: 28 }} title="Tick drafts to delete"></th>}{einvOn && <th style={{ width: 28 }}></th>}<t.Th k="number">Number</t.Th><t.Th k="client">Client</t.Th><t.Th k="period">Period</t.Th><t.Th k="issued">Issued</t.Th><t.Th k="due">Due</t.Th><t.Th k="subtotal" className="n">Subtotal</t.Th><t.Th k="gst" className="n">GST</t.Th><t.Th k="total" className="n">Total</t.Th><t.Th k="outstanding" className="n">Outstanding</t.Th><t.Th k="status">Status</t.Th>{einvOn && <t.Th k="einv">e-Invoice</t.Th>}<th></th></tr></thead>
+            <thead><tr>{draftRows.length > 0 && <th style={{ width: 28 }} title="Drafts to delete"><CheckAll ids={t.rows.filter((i) => i.status === 'draft' && !i.einv_status).map((i) => i.id)} selected={drafts} onChange={setDrafts} label="Tick all drafts" /></th>}{einvOn && <th style={{ width: 28 }} title="For the e-invoice JSON"><CheckAll ids={t.rows.filter(registrable).map((i) => i.id)} selected={sel} onChange={setSel} label="Tick all not yet e-invoiced" /></th>}<t.Th k="number">Number</t.Th><t.Th k="client">Client</t.Th><t.Th k="period">Period</t.Th><t.Th k="issued">Issued</t.Th><t.Th k="due">Due</t.Th><t.Th k="subtotal" className="n">Subtotal</t.Th><t.Th k="gst" className="n">GST</t.Th><t.Th k="total" className="n">Total</t.Th><t.Th k="outstanding" className="n">Outstanding</t.Th><t.Th k="status">Status</t.Th>{einvOn && <t.Th k="einv">e-Invoice</t.Th>}<th></th></tr></thead>
             <tbody>{t.rows.map((i) => (
               <tr key={i.id} className="click" onClick={() => router.push(`/invoices/${i.id}`)}>
                 {draftRows.length > 0 && <td onClick={(ev) => ev.stopPropagation()}>{i.status === 'draft' && !i.einv_status && <input type="checkbox" checked={drafts.includes(i.id)} onChange={() => toggleDraft(i.id)} aria-label={`Tick draft ${i.number} to delete`} />}</td>}

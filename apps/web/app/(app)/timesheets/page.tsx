@@ -2,7 +2,7 @@
 import { useRef, useState } from 'react';
 import Link from 'next/link';
 import { api, fileUrl, getUser } from '@/lib/api';
-import { Alert, Badge, Button, Card, Empty, Field, Loading, Modal, Page, dateTime, inr, useAction, useApi, useForm, useOpenFromUrl } from '@/lib/ui';
+import { Alert, Badge, Button, Card, Empty, Field, Loading, Modal, Page, dateTime, inr, useAction, useApi, useForm, useOpenFromUrl, CheckAll } from '@/lib/ui';
 import { useTable, QuickSearch } from '@/lib/table';
 import { ImportTimesheets } from '@/components/TimesheetImport';
 
@@ -37,6 +37,10 @@ export default function TimesheetsPage() {
     setInfo(made.length ? `${made.length} draft invoice(s) created: ${made.map((m: any) => m.number).join(', ')}. Open Invoices to check and issue them.` : 'No approved, un-invoiced timesheets in this month.');
     reload();
   });
+  const deleteTs = (t: any) => {
+    if (!confirm(`Delete ${t.full_name}'s timesheet for this month${t.status === 'approved' ? ' (approved)' : ''}?${t.invoice_id ? ' It is taken off its draft invoice (the draft is deleted if nothing else is on it).' : ''}${t.payout_id ? ' Its unpaid payout is removed.' : ''} This cannot be undone.`)) return;
+    a.run(async () => { const r = await api<any>(`/timesheets/${t.id}`, { method: 'DELETE' }); setInfo(`Deleted ${r.deleted}${r.invoices_updated.length ? `; draft ${r.invoices_updated.join(', ')} updated` : ''}${r.invoices_deleted.length ? `; empty draft ${r.invoices_deleted.join(', ')} deleted` : ''}.`); reload(); });
+  };
   return (
     <Page title="Timesheets" subtitle="Monthly timesheets per contractor. Contractors submit through a WhatsApp/email link; client approvers approve by link."
       actions={<>
@@ -52,7 +56,6 @@ export default function TimesheetsPage() {
       {(toInvoice.length > 0 || (isAdmin && submitted.length > 0)) && <Alert tone="info"><div className="spread" style={{ gap: 12 }}>
         <span>{toInvoice.length > 0 && <><b>{toInvoice.length}</b> approved timesheet{toInvoice.length > 1 ? 's are' : ' is'} ready to invoice. </>}{isAdmin && submitted.length > 0 && <><b>{submitted.length}</b> waiting for approval{sel.length ? ` · ${sel.length} ticked` : ''}.</>}</span>
         <span className="row" style={{ gap: 6 }}>
-          {isAdmin && submitted.length > 0 && <Button small onClick={() => setSel(sel.length === submitted.length ? [] : submitted.map((x) => x.id))}>{sel.length === submitted.length ? 'Untick all' : `Tick all ${submitted.length} waiting`}</Button>}
           {isAdmin && sel.length > 0 && <Button small kind="primary" busy={a.busy} onClick={() => confirm(`Approve ${sel.length} timesheet(s) as entered? Use this when the client approved them outside RAX.`) && a.run(async () => {
             const r = await api('/timesheets/admin-approve-bulk', { body: { ids: sel } }); setSel([]);
             setInfo(`${r.approved} approved${r.skipped.length ? `; skipped ${r.skipped.map((x: any) => `${x.name} (${x.why})`).join(', ')}` : ''}`); reload(); })}>Approve {sel.length} ticked</Button>}
@@ -62,7 +65,7 @@ export default function TimesheetsPage() {
       <Card pad={false}>
         {!data ? <Loading /> : !data.length ? <Empty>No timesheets for this period. Click “Open period”.</Empty> : (
           <div className="table-wrap"><table className="t">
-            <thead><tr>{isAdmin && submitted.length > 0 && <th style={{ width: 28 }}></th>}<tbl.Th k="name">Contractor</tbl.Th><tbl.Th k="client">Client</tbl.Th><tbl.Th k="qty" className="n">Hours / days</tbl.Th><th>Proof</th><tbl.Th k="status">Status</tbl.Th><tbl.Th k="invoiced">Invoice / payout</tbl.Th><th></th></tr></thead>
+            <thead><tr>{isAdmin && submitted.length > 0 && <th style={{ width: 28 }}><CheckAll ids={tbl.rows.filter((x) => x.status === 'submitted').map((x) => x.id)} selected={sel} onChange={setSel} label="Tick all waiting for approval" /></th>}<tbl.Th k="name">Contractor</tbl.Th><tbl.Th k="client">Client</tbl.Th><tbl.Th k="qty" className="n">Hours / days</tbl.Th><th>Proof</th><tbl.Th k="status">Status</tbl.Th><tbl.Th k="invoiced">Invoice / payout</tbl.Th><th></th></tr></thead>
             <tbody>{tbl.rows.map((t) => (
               <tr key={t.id}>
                 {isAdmin && submitted.length > 0 && <td>{t.status === 'submitted' && <input type="checkbox" checked={sel.includes(t.id)} onChange={() => setSel((v) => (v.includes(t.id) ? v.filter((x) => x !== t.id) : [...v, t.id]))} aria-label={`Tick ${t.full_name}`} />}</td>}
@@ -81,6 +84,7 @@ export default function TimesheetsPage() {
                   <Link className="btn small" href={`/timesheets/${t.id}`} title="Day by day: edit, fill from a client file, approve">Open</Link>
                   {isAdmin && !t.invoice_id && t.status !== 'approved' && <Button small kind="primary" onClick={() => setApproveFor(t)} title="Quick: enter the month's totals the client approved, and approve">Quick approve</Button>}
                   <Button small kind="ghost" onClick={() => { setUploadFor(t.id); fileInput.current?.click(); }}>Upload</Button>
+                  {isAdmin && !(t.invoice_id && t.invoice_status && t.invoice_status !== 'draft' && t.invoice_status !== 'cancelled') && <Button small kind="ghost" title={t.invoice_id ? 'Delete: it is taken off its draft invoice' : 'Delete this timesheet'} onClick={() => deleteTs(t)}>Delete</Button>}
                 </div></td>
               </tr>))}</tbody>
           </table></div>

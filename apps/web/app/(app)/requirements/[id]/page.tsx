@@ -2,7 +2,8 @@
 import { use, useEffect, useState } from 'react';
 import Link from 'next/link';
 import { api } from '@/lib/api';
-import { Alert, Badge, Button, Card, Loading, Page, Tabs, inr, rate, years, useApi } from '@/lib/ui';
+import { Alert, Badge, Button, Card, Loading, Page, Tabs, inr, rate, years, useAction, useApi } from '@/lib/ui';
+import { useRouter } from 'next/navigation';
 import { RequirementForm } from '@/components/RequirementForm';
 import { SubmissionModal, STAGES } from '@/components/SubmissionModal';
 import { ExportResumes } from '@/components/ExportResumes';
@@ -25,6 +26,8 @@ export default function RequirementDetail({ params }: { params: Promise<{ id: st
   const [exporting, setExporting] = useState(false);
   const [assign, setAssign] = useState<number[] | null>(null);
   const [pq, setPq] = useState('');
+  const router = useRouter();
+  const act = useAction();
   if (error) return <Page title="Requirement"><Alert>{error}</Alert></Page>;
   if (!data) return <Page title="Requirement"><Loading /></Page>;
   const r = data.requirement;
@@ -34,9 +37,20 @@ export default function RequirementDetail({ params }: { params: Promise<{ id: st
   const pwords = pq.toLowerCase().split(/\s+/).filter(Boolean);
   const pmatch = (s: any) => !pwords.length || pwords.every((w) => [s.full_name, s.headline, s.current_org, s.city, s.email, s.phone, s.stage].join(' ').toLowerCase().includes(w));
   const waiting = data.pipeline.filter((s: any) => ['selected', 'offered'].includes(s.stage) && !s.placement_id);
+  // on hold / delete: only while nobody is placed, no contract is attached and it is not filled
+  const locked = r.status === 'filled' ? 'it is filled' : r.contract_id ? 'a contract is assigned to it' : data.pipeline.some((s: any) => s.placement_id) ? 'a contractor is placed on it' : null;
+  const hold = (on: boolean) => act.run(async () => { await api(`/requirements/${id}/hold`, { body: { on } }); reload(); });
+  const remove = () => {
+    if (!confirm(`Delete "${r.title}"? Its pipeline (${data.pipeline.length} candidate${data.pipeline.length === 1 ? '' : 's'}) and any interviews go with it; the candidates' profiles stay. This cannot be undone.`)) return;
+    act.run(async () => { await api(`/requirements/${id}`, { method: 'DELETE' }); router.push('/requirements'); });
+  };
   return (
     <Page title={r.title} subtitle={<><Link href={`/clients/${r.client_id}`}>{r.client}</Link> · SPOC {r.spoc ?? '—'} · {r.positions} position(s) · {rate(r.bill_rate, r.rate_unit)}{timing && <> · 🕒 {timing}</>}</>}
-      actions={<><Badge>{r.priority}</Badge><Badge>{r.status}</Badge>{waiting.length > 0 && <Button kind="primary" onClick={() => setAssign([])} title="Put the candidates the client selected on a contract">Assign {waiting.length} selected to contract</Button>}<Button onClick={() => setExporting(true)}>Export resumes (Word)</Button><Button onClick={() => setUpload(true)}>Upload resumes</Button><Button onClick={() => setEdit(true)}>Edit</Button></>}>
+      actions={<><Badge>{r.priority}</Badge><Badge>{r.status}</Badge>{waiting.length > 0 && <Button kind="primary" onClick={() => setAssign([])} title="Put the candidates the client selected on a contract">Assign {waiting.length} selected to contract</Button>}<Button onClick={() => setExporting(true)}>Export resumes (Word)</Button><Button onClick={() => setUpload(true)}>Upload resumes</Button><Button onClick={() => setEdit(true)}>Edit</Button>
+        {r.status === 'on_hold' ? <Button onClick={() => hold(false)} busy={act.busy}>Resume</Button> : <Button onClick={() => hold(true)} disabled={!!locked} title={locked ? `Cannot be put on hold: ${locked}` : 'Pause the search; resume any time'}>Put on hold</Button>}
+        <Button kind="danger" onClick={remove} disabled={!!locked} title={locked ? `Cannot be deleted: ${locked}` : 'Delete this requirement'}>Delete</Button></>}>
+      <Alert>{act.error}</Alert>
+      {r.status === 'on_hold' && <Alert tone="warn">On hold. It stays out of the open requirements until you resume it.</Alert>}
       <Tabs value={tab} onChange={setTab} tabs={[{ id: 'pipeline', label: `Pipeline (${data.pipeline.length})` }, { id: 'suggested', label: 'Suggested candidates' }, { id: 'search', label: 'Find candidates' }, { id: 'jd', label: 'Job description' }]} />
       {tab === 'pipeline' && data.pipeline.length > 4 && <div className="quick-search row"><input type="search" value={pq} onChange={(e) => setPq(e.target.value)} placeholder="Find a candidate in the pipeline: name, company, city…" style={{ width: 340 }} aria-label="Search the pipeline" />{pq && <span className="small muted">{data.pipeline.filter((s: any) => pmatch(s)).length} of {data.pipeline.length}</span>}</div>}
       {tab === 'pipeline' && (
@@ -52,6 +66,7 @@ export default function RequirementDetail({ params }: { params: Promise<{ id: st
                     <div className="spread"><b>{s.full_name}</b><span className={`score ${s.match_score >= 75 ? 'hi' : s.match_score >= 50 ? 'mid' : 'lo'}`}>{s.match_score ?? '—'}</span></div>
                     <div className="small muted">{s.headline ?? s.current_org}</div>
                     <div className="small muted">{years(s.total_exp_months)} · {s.city ?? '—'} · {s.work_mode ?? 'mode ?'}</div>
+                    {s.bill_rate != null && Number(s.bill_rate) !== Number(r.bill_rate) && <div className="small">Bid {rate(s.bill_rate, r.rate_unit)}</div>}
                     {s.offered_pay && <div className="small">Offer {inr(s.offered_pay)}/{s.pay_unit === 'hour' ? 'hr' : 'mo'} · <b style={{ color: s.margin_pct < 15 ? 'var(--bad)' : 'var(--good)' }}>{s.margin_pct}%</b></div>}
                     {s.interviews?.length > 0 && <div className="small"><Badge tone="violet">{s.interviews.length} interview(s)</Badge></div>}
                     {s.contract_name && <div className="small"><Badge tone="green">{`on ${s.contract_name}`}</Badge></div>}

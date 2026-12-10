@@ -99,6 +99,40 @@ export default async function recruitingRoutes(app: FastifyInstance) {
     return update('requirements', Number((req.params as any).id), b);
   });
 
+  /** Requirements can be put on hold or deleted while nobody is placed on them and no contract is attached. */
+  const holdProblem = async (id: number) => {
+    const r = await one(`SELECT r.*, (SELECT count(*) FROM placements pl WHERE pl.requirement_id = r.id) AS placed FROM requirements r WHERE r.id = $1`, [id]);
+    if (!r) return { r: null, problem: 'Requirement not found' };
+    if (r.status === 'filled') return { r, problem: 'This requirement is filled' };
+    if (Number(r.placed) > 0) return { r, problem: `${r.placed} contractor${Number(r.placed) === 1 ? ' is' : 's are'} placed on this requirement` };
+    if (r.contract_id) return { r, problem: 'A contract is assigned to this requirement' };
+    return { r, problem: null };
+  };
+  app.post('/requirements/:id/hold', { preHandler: roles('recruiter', 'account_manager') }, async (req, reply) => {
+    const id = Number((req.params as any).id);
+    const on = (req.body as any)?.on !== false;
+    const { r, problem } = await holdProblem(id);
+    if (!r) return reply.code(404).send({ error: problem });
+    if (on) {
+      if (problem) return reply.code(400).send({ error: `${problem}, so it cannot be put on hold` });
+      if (r.status === 'on_hold') return r;
+      return update('requirements', id, { status: 'on_hold', status_before_hold: r.status });
+    }
+    if (r.status !== 'on_hold') return r;
+    const back = r.status_before_hold && !['on_hold', 'filled', 'cancelled'].includes(r.status_before_hold) ? r.status_before_hold : 'open';
+    return update('requirements', id, { status: back, status_before_hold: null });
+  });
+  app.delete('/requirements/:id', { preHandler: roles('recruiter', 'account_manager') }, async (req, reply) => {
+    const id = Number((req.params as any).id);
+    const { r, problem } = await holdProblem(id);
+    if (!r) return reply.code(404).send({ error: problem });
+    if (problem) return reply.code(400).send({ error: `${problem}, so it cannot be deleted` });
+    const n = await one('SELECT count(*)::int AS subs, (SELECT count(*)::int FROM interviews i JOIN submissions s ON s.id = i.submission_id WHERE s.requirement_id = $1) AS interviews FROM submissions WHERE requirement_id = $1', [id]);
+    // the pipeline and its interviews go with it; the candidates' profiles stay
+    await q('DELETE FROM requirements WHERE id = $1', [id]);
+    return { deleted: r.title, submissions: n?.subs ?? 0, interviews: n?.interviews ?? 0 };
+  });
+
   // Suggested candidates: an automatic search of the whole database against the JD, best matches first
   app.get('/requirements/:id/suggestions', async (req, reply) => {
     const id = Number((req.params as any).id);
@@ -426,7 +460,7 @@ export default async function recruitingRoutes(app: FastifyInstance) {
     const b = req.body as any;
     await addToRequirement(Number(b.requirement_id), Number(b.person_id), req.user!.id);
     const sub = await one('SELECT * FROM submissions WHERE requirement_id = $1 AND person_id = $2', [b.requirement_id, b.person_id]);
-    if (b.stage || b.offered_pay) return patchSubmission(sub!.id, b, req.user!);
+    if (b.stage || b.offered_pay || b.bill_rate) return patchSubmission(sub!.id, b, req.user!);
     return sub;
   });
   app.patch('/submissions/:id', { preHandler: canRecruit }, async (req, reply) => {
@@ -549,12 +583,19 @@ export default async function recruitingRoutes(app: FastifyInstance) {
 }
 
 async function patchSubmission(id: number, b: any, user: { id: number; role: string }) {
-  const s = await one(`SELECT s.*, r.bill_rate, r.rate_unit FROM submissions s JOIN requirements r ON r.id = s.requirement_id WHERE s.id = $1`, [id]);
+  const s = await one(`SELECT s.*, r.bill_rate AS requirement_bill_rate, r.rate_unit FROM submissions s JOIN requirements r ON r.id = s.requirement_id WHERE s.id = $1`, [id]);
   if (!s) return { error: 'Submission not found' };
   const settings = await getSettings();
-  const patch: any = pick(b, ['stage', 'expected_ctc', 'offered_pay', 'pay_unit', 'notice_days', 'available_from', 'notes', 'resume_version_id']);
+  const patch: any = pick(b, ['stage', 'expected_ctc', 'offered_pay', 'pay_unit', 'notice_days', 'available_from', 'notes', 'resume_version_id', 'bill_rate']);
+  // the rate bid to the client for this candidate; the requirement's rate when not set (or set back to it)
+  if ('bill_rate' in patch) {
+    const v = patch.bill_rate === '' || patch.bill_rate == null ? null : Number(patch.bill_rate);
+    if (v !== null && (!Number.isFinite(v) || v <= 0)) return { error: 'The bill rate must be more than 0' };
+    patch.bill_rate = v !== null && s.requirement_bill_rate != null && v === Number(s.requirement_bill_rate) ? null : v;
+  }
+  const billRate = 'bill_rate' in patch ? patch.bill_rate ?? s.requirement_bill_rate : s.bill_rate ?? s.requirement_bill_rate;
   const pay = patch.offered_pay ?? s.offered_pay, unit = patch.pay_unit ?? s.pay_unit ?? s.rate_unit;
-  const margin = marginPct(s.bill_rate, s.rate_unit, pay, unit);
+  const margin = marginPct(billRate, s.rate_unit, pay, unit);
   if (margin !== null) patch.margin_pct = margin;
   // Guardrail: an offer below the minimum margin needs an account manager's approval
   if (patch.stage === 'offered' && margin !== null && margin < settings.min_margin_pct && !s.margin_approved_by && !['admin', 'account_manager'].includes(user.role)) {

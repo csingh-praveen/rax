@@ -958,3 +958,50 @@ test('paid leave per contract: accumulates, opening balance, comp-off for weeken
   assert.equal(dl.body, '%PDF-1.4 sow');
   assert.equal((await call('DELETE', `/contracts/${k.id}/documents/${doc.id}`)).body.ok, true);
 });
+
+test('delete timesheets (admin, not on an issued invoice), requirements on hold or deleted, bill rate bid per candidate', async () => {
+  // a client, requirement, candidate with a higher bid than the requirement rate
+  const cl = (await call('POST', '/clients', { name: 'Hold Co', gstin: '29AAACH1234F1Z1' })).body;
+  const req1 = (await call('POST', '/requirements', { client_id: cl.id, title: 'Data Analyst', jd_text: 'SQL, Python', bill_rate: 150000, rate_unit: 'month', positions: 1 })).body;
+  const person = (await call('POST', '/persons', { full_name: 'Bid Person', email: 'bid@hc.test' })).body;
+  const sub = (await call('POST', '/submissions', { requirement_id: req1.id, person_id: person.id })).body;
+  const s2 = (await call('PATCH', `/submissions/${sub.id}`, { bill_rate: 170000, offered_pay: 119000 })).body;
+  assert.equal(Number(s2.bill_rate), 170000); assert.equal(Number(s2.margin_pct), 30);
+  assert.equal((await call('PATCH', `/submissions/${sub.id}`, { bill_rate: 150000 })).body.bill_rate, null); // back to the requirement's rate
+  await call('PATCH', `/submissions/${sub.id}`, { bill_rate: 160000, stage: 'selected' });
+  const pool = (await call('GET', `/clients/${cl.id}`)).body.selected;
+  assert.equal(Number(pool[0].bill_rate), 160000); assert.equal(Number(pool[0].requirement_bill_rate), 150000);
+
+  // hold and resume, then delete (pipeline goes with it)
+  const h = (await call('POST', `/requirements/${req1.id}/hold`, {})).body;
+  assert.equal(h.status, 'on_hold');
+  assert.notEqual((await call('POST', `/requirements/${req1.id}/hold`, { on: false })).body.status, 'on_hold');
+  const req2 = (await call('POST', '/requirements', { client_id: cl.id, title: 'To delete', jd_text: 'Java', positions: 1 })).body;
+  await call('POST', '/submissions', { requirement_id: req2.id, person_id: person.id });
+  const del = (await call('DELETE', `/requirements/${req2.id}`)).body;
+  assert.equal(del.deleted, 'To delete'); assert.equal(del.submissions, 1);
+  assert.equal((await call('GET', `/requirements/${req2.id}`)).status, 404);
+
+  // placed on the requirement through a contract: cannot hold or delete
+  const k = (await call('POST', '/contracts', { client_id: cl.id, name: 'HC', billing_model: 'monthly', contractors: { add: [{ submission_id: sub.id, role_title: 'Data Analyst', start_date: '2026-11-01', pay_rate: 112000 }] } })).body;
+  assert.ok(k.id, JSON.stringify(k));
+  const pl = (await db.one('SELECT * FROM placements WHERE submission_id = $1', [sub.id]))!;
+  assert.equal(Number(pl.bill_rate), 160000); // the bid, not the requirement's rate
+  assert.match((await call('DELETE', `/requirements/${req1.id}`)).body.error, /placed|contract|filled/);
+  assert.match((await call('POST', `/requirements/${req1.id}/hold`, {})).body.error, /cannot be put on hold/);
+
+  // timesheet approved and on a draft invoice: delete removes it from the draft (draft deleted when empty)
+  const ts = (await call('POST', '/timesheets/add', { placement_id: pl.id, period: '2026-11' })).body;
+  await call('POST', `/timesheets/${ts.id}/form/approve`, { client_approver: 'PM' });
+  const inv = (await call('POST', '/invoices/run', { period_start: '2026-11-01', period_end: '2026-11-30', client_id: cl.id })).body[0];
+  assert.equal((await call('DELETE', `/timesheets/${ts.id}`, undefined, recruiterToken)).status, 403);
+  const d1 = (await call('DELETE', `/timesheets/${ts.id}`)).body;
+  assert.deepEqual(d1.invoices_deleted, [inv.number]);
+  assert.equal((await db.q('SELECT 1 FROM invoices WHERE id = $1', [inv.id])).length, 0);
+  // on an issued invoice: refused
+  const ts2 = (await call('POST', '/timesheets/add', { placement_id: pl.id, period: '2026-11' })).body;
+  await call('POST', `/timesheets/${ts2.id}/form/approve`, { client_approver: 'PM' });
+  const inv2 = (await call('POST', '/invoices/run', { period_start: '2026-11-01', period_end: '2026-11-30', client_id: cl.id })).body[0];
+  await call('POST', `/invoices/${inv2.id}/issue`);
+  assert.match((await call('DELETE', `/timesheets/${ts2.id}`)).body.error, /issued/);
+});
