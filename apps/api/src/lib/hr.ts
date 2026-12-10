@@ -54,6 +54,9 @@ export async function createPlacement(data: any) {
     rate_unit: data.rate_unit ?? sub?.rate_unit ?? sub?.pay_unit ?? 'month', start_date: data.start_date, end_date: data.end_date,
     approver_contact_id: data.approver_contact_id, payout_policy: data.payout_policy ?? contract?.payout_policy ?? 'fixed_date',
     tds_pct: data.tds_pct ?? s.default_tds_pct, status: new Date(data.start_date) > new Date() ? 'upcoming' : 'active',
+    client_employee_ref: data.client_employee_ref ? String(data.client_employee_ref).trim().slice(0, 60) : undefined,
+    leave_opening_balance: data.leave_opening_balance != null && data.leave_opening_balance !== '' ? Number(data.leave_opening_balance) : undefined,
+    leave_opening_month: data.leave_opening_month ? `${String(data.leave_opening_month).slice(0, 7)}-01` : undefined,
   });
   if (sub) await q(`UPDATE submissions SET stage = 'joined' WHERE id = $1`, [sub.id]);
   await update('persons', pl.person_id, { status: 'active', availability: 'on_assignment' });

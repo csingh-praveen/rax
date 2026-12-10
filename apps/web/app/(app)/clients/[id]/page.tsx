@@ -1,7 +1,7 @@
 'use client';
 import { use, useState } from 'react';
 import Link from 'next/link';
-import { api } from '@/lib/api';
+import { api, fileUrl } from '@/lib/api';
 import { Alert, Badge, Button, Card, Empty, Field, Loading, Modal, Page, date, inr, rate, useAction, useApi, useForm } from '@/lib/ui';
 import { ClientForm } from '@/components/ClientForm';
 import { ContractForm } from '@/components/ContractForm';
@@ -9,7 +9,7 @@ import { ContractForm } from '@/components/ContractForm';
 export default function ClientDetail({ params }: { params: Promise<{ id: string }> }) {
   const { id } = use(params);
   const { data, error, reload } = useApi(`/clients/${id}`);
-  const [modal, setModal] = useState<null | 'edit' | 'contact' | 'contract' | 'order' | { rate: number } | { contract: any }>(null);
+  const [modal, setModal] = useState<null | 'edit' | 'contact' | 'contract' | 'order' | { extend: any } | { docs: any } | { rate: number } | { contract: any }>(null);
   if (error) return <Page title="Client"><Alert>{error}</Alert></Page>;
   if (!data) return <Page title="Client"><Loading /></Page>;
   const c = data.client;
@@ -28,7 +28,13 @@ export default function ClientDetail({ params }: { params: Promise<{ id: string 
           {data.contracts.length ? data.contracts.map((ct: any) => (
             <div key={ct.id} style={{ marginBottom: 14 }}>
               <div className="spread"><b>{data.contracts.length > 1 && <span className="muted">{data.contracts.indexOf(ct) + 1}. </span>}{ct.name}</b><span className="row"><Badge tone="blue">{ct.billing_model}</Badge><Badge tone={ct.payout_policy === 'pay_when_paid' ? 'amber' : 'gray'}>{ct.payout_policy}</Badge><Button small onClick={() => setModal({ contract: ct })}>Edit</Button></span></div>
-              <div className="small muted">PO {ct.po_number ?? '—'} · {date(ct.start_date)} – {date(ct.end_date)} · OT ×{ct.ot_multiplier}</div>
+              <div className="small muted">PO {ct.po_number ?? '—'} · {date(ct.start_date)} – {date(ct.end_date)} · OT ×{ct.ot_multiplier}
+                {' · '}{ct.paid_leave_per_month != null ? <>{Number(ct.paid_leave_per_month)} paid leave/month{ct.leave_carry_forward ? `, accumulates${ct.leave_carry_max != null ? ` (max ${Number(ct.leave_carry_max)})` : ''}` : ', lapses monthly'}</> : 'no paid leave set'}</div>
+              <div className="row" style={{ gap: 6, margin: '6px 0' }}>
+                <Button small onClick={() => setModal({ extend: ct })}>Extend</Button>
+                <Button small kind="ghost" onClick={() => setModal({ docs: ct })}>SoW &amp; documents ({ct.documents.length})</Button>
+              </div>
+              {ct.extensions.length > 0 && <div className="small muted">Extended {ct.extensions.map((e: any) => `${date(e.previous_end)} → ${date(e.new_end)}${e.po_number ? ` (PO ${e.po_number})` : ''}`).join('; ')}</div>}
               <table className="t" style={{ marginTop: 6 }}><tbody>{ct.rate_cards.map((r: any) => (
                 <tr key={r.id}><td>{r.role}</td><td className="small muted">{r.exp_band}</td><td className="n">{rate(r.bill_rate, r.unit)}</td></tr>
               ))}</tbody></table>
@@ -54,6 +60,8 @@ export default function ClientDetail({ params }: { params: Promise<{ id: string 
         </Card>
       </div>
       {modal === 'edit' && <ClientForm initial={c} onClose={() => setModal(null)} onSaved={() => { setModal(null); reload(); }} />}
+      {modal && typeof modal === 'object' && 'extend' in modal && <ExtendContract contract={modal.extend} placements={data.placements} onClose={() => setModal(null)} onSaved={() => { setModal(null); reload(); }} />}
+      {modal && typeof modal === 'object' && 'docs' in modal && <ContractDocs contract={data.contracts.find((x: any) => x.id === modal.docs.id) ?? modal.docs} onChanged={reload} onClose={() => setModal(null)} />}
       {modal === 'order' && <ContractOrder clientId={c.id} contracts={data.contracts} placements={data.placements} onClose={() => setModal(null)} onSaved={() => { setModal(null); reload(); }} />}
       {modal === 'contact' && <ContactForm clientId={c.id} onClose={() => setModal(null)} onSaved={() => { setModal(null); reload(); }} />}
       {modal === 'contract' && <ContractForm clientId={c.id} clientName={c.name} placements={data.placements} contacts={data.contacts} selected={data.selected} onClose={() => setModal(null)} onSaved={() => { setModal(null); reload(); }} />}
@@ -107,6 +115,82 @@ function ContractOrder({ clientId, contracts, placements, onClose, onSaved }: an
         );
       })}</div>
       <div className="modal-foot"><Button onClick={onClose}>Cancel</Button><Button kind="primary" busy={a.busy} onClick={() => a.run(async () => { await api(`/clients/${clientId}/contract-order`, { method: 'PUT', body: { ids: list.map((c) => c.id) } }); onSaved(); })}>Save order</Button></div>
+    </Modal>
+  );
+}
+
+/** Extend a contract: new end date, optionally a new PO and the SoW; contractors ending with the contract move with it. */
+function ExtendContract({ contract, placements, onClose, onSaved }: any) {
+  const cur = contract.end_date ? String(contract.end_date).slice(0, 10) : '';
+  const plus = (d: string, m: number) => { const x = new Date((d || new Date().toISOString().slice(0, 10)) + 'T00:00:00Z'); x.setUTCMonth(x.getUTCMonth() + m); return x.toISOString().slice(0, 10); };
+  const [end, setEnd] = useState(cur ? plus(cur, 6) : '');
+  const [po, setPo] = useState('');
+  const [note, setNote] = useState('');
+  const [withPeople, setWithPeople] = useState(true);
+  const [file, setFile] = useState<File | null>(null);
+  const a = useAction();
+  const ending = placements.filter((p: any) => p.contract_id === contract.id && cur && String(p.end_date ?? '').slice(0, 10) === cur);
+  const save = () => a.run(async () => {
+    const ext = await api(`/contracts/${contract.id}/extend`, { body: { new_end: end, po_number: po || null, note: note || null, extend_contractors: withPeople } });
+    if (file) {
+      const fd = new FormData(); fd.append('kind', 'sow'); fd.append('title', `SoW ${date(cur || contract.start_date)} – ${date(end)}`); fd.append('extension_id', String(ext.id));
+      if (cur) fd.append('valid_from', plus(cur, 0)); fd.append('valid_to', end); fd.append('file', file, file.name);
+      await api(`/contracts/${contract.id}/documents`, { form: fd });
+    }
+    onSaved();
+  });
+  return (
+    <Modal title={`Extend ${contract.name}`} onClose={onClose}>
+      <Alert>{a.error}</Alert>
+      <p className="small" style={{ marginTop: 0 }}>Now ends <b>{cur ? date(cur) : 'not set'}</b>{contract.po_number ? <> · PO {contract.po_number}</> : null}. The previous end date and PO are kept in the contract&apos;s history.</p>
+      <div className="form">
+        <Field label="New end date"><input type="date" value={end} min={cur || undefined} onChange={(e) => setEnd(e.target.value)} /></Field>
+        <Field label="New PO number (optional)" hint="Leave empty to keep the current PO"><input value={po} onChange={(e) => setPo(e.target.value)} /></Field>
+        <Field label="Note" span={2}><input value={note} onChange={(e) => setNote(e.target.value)} placeholder="e.g. renewed for H1 2027, same rates" /></Field>
+        <Field label="SoW for the extension (optional)" span={2} hint="PDF, Word or a scan; you can add more documents later"><input type="file" onChange={(e) => setFile(e.target.files?.[0] ?? null)} /></Field>
+      </div>
+      {cur && <label className="check-line" style={{ marginTop: 10 }}><input type="checkbox" checked={withPeople} onChange={(e) => setWithPeople(e.target.checked)} />
+        <span>Also extend the {ending.length} contractor{ending.length === 1 ? '' : 's'} whose assignment ends with the contract{ending.length ? ` (${ending.map((p: any) => p.full_name).join(', ')})` : ''}</span></label>}
+      <div className="modal-foot"><Button onClick={onClose}>Cancel</Button><Button kind="primary" busy={a.busy} disabled={!end || (!!cur && end <= cur)} onClick={save}>Extend to {end ? date(end) : '…'}</Button></div>
+    </Modal>
+  );
+}
+
+const KIND_LABEL: Record<string, string> = { sow: 'SoW', msa: 'MSA', po: 'PO', amendment: 'Amendment', other: 'Other' };
+/** SoWs and other documents kept with a contract. */
+function ContractDocs({ contract, onChanged, onClose }: any) {
+  const [kind, setKind] = useState('sow');
+  const [title, setTitle] = useState('');
+  const [from, setFrom] = useState(''); const [to, setTo] = useState('');
+  const [file, setFile] = useState<File | null>(null);
+  const a = useAction();
+  const upload = () => a.run(async () => {
+    const fd = new FormData(); fd.append('kind', kind); if (title) fd.append('title', title); if (from) fd.append('valid_from', from); if (to) fd.append('valid_to', to); fd.append('file', file!, file!.name);
+    await api(`/contracts/${contract.id}/documents`, { form: fd }); setFile(null); setTitle(''); onChanged();
+  });
+  return (
+    <Modal title={`${contract.name}: SoW & documents`} onClose={onClose} wide>
+      <Alert>{a.error}</Alert>
+      {contract.documents.length ? <table className="t"><thead><tr><th>Document</th><th>Type</th><th>Valid</th><th>Added</th><th></th></tr></thead><tbody>
+        {contract.documents.map((d: any) => <tr key={d.id}>
+          <td><a href={fileUrl(`/contracts/${contract.id}/documents/${d.id}/file`)} target="_blank" rel="noreferrer"><b>{d.title || d.filename}</b></a>{d.title && <div className="small muted">{d.filename}</div>}</td>
+          <td><Badge tone="blue">{KIND_LABEL[d.kind] ?? d.kind}</Badge>{d.extension_id && <div className="small muted">with an extension</div>}</td>
+          <td className="small">{d.valid_from || d.valid_to ? `${date(d.valid_from)} – ${date(d.valid_to)}` : '—'}</td>
+          <td className="small">{date(d.created_at)}</td>
+          <td style={{ whiteSpace: 'nowrap' }}><a className="btn small" href={fileUrl(`/contracts/${contract.id}/documents/${d.id}/file?download=1`)}>Download</a> <Button small kind="ghost" onClick={() => confirm(`Delete ${d.title || d.filename}?`) && a.run(async () => { await api(`/contracts/${contract.id}/documents/${d.id}`, { method: 'DELETE' }); onChanged(); })}>Delete</Button></td>
+        </tr>)}</tbody></table> : <Empty>No documents yet. Add the SoW below.</Empty>}
+      <div className="card" style={{ marginTop: 14, boxShadow: 'none' }}><div className="card-body">
+        <b className="small">Add a document</b>
+        <div className="form" style={{ gridTemplateColumns: 'repeat(4, minmax(0, 1fr))', marginTop: 8 }}>
+          <Field label="Type"><select value={kind} onChange={(e) => setKind(e.target.value)}>{Object.entries(KIND_LABEL).map(([k, l]) => <option key={k} value={k}>{l}</option>)}</select></Field>
+          <Field label="Title (optional)"><input value={title} onChange={(e) => setTitle(e.target.value)} placeholder="e.g. SoW Jan–Jun 2027" /></Field>
+          <Field label="Valid from"><input type="date" value={from} onChange={(e) => setFrom(e.target.value)} /></Field>
+          <Field label="Valid to"><input type="date" value={to} onChange={(e) => setTo(e.target.value)} /></Field>
+          <Field label="File" span={3}><input type="file" onChange={(e) => setFile(e.target.files?.[0] ?? null)} /></Field>
+          <div style={{ alignSelf: 'end' }}><Button kind="primary" busy={a.busy} disabled={!file} onClick={upload}>Upload</Button></div>
+        </div>
+      </div></div>
+      <div className="modal-foot"><Button onClick={onClose}>Done</Button></div>
     </Modal>
   );
 }

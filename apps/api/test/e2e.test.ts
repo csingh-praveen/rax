@@ -884,3 +884,77 @@ test('search box: clients, people, contractors with their latest timesheet, requ
   // invoices only for roles that see invoices
   assert.ok(!(await call('GET', '/search?q=globex', undefined, recruiterToken)).body.results.some((x: any) => x.kind === 'Invoice'));
 });
+
+test('paid leave per contract: accumulates, opening balance, comp-off for weekend work, LOP, manual override, later months follow; DOJ and employee ID on assignment; particulars; extension and SoW', async () => {
+  const cl = (await call('POST', '/clients', { name: 'Leave Co', gstin: '29AAACL1234F1Z1', code: 'LVC', invoice_start_seq: 1 })).body;
+  const person = (await call('POST', '/persons', { full_name: 'Lata Verma', email: 'lata@lv.test' })).body;
+  const k = (await call('POST', '/contracts', { client_id: cl.id, name: 'LV SOW', billing_model: 'monthly', start_date: '2026-10-01', end_date: '2026-12-31', paid_leave_per_month: 1, leave_carry_forward: true,
+    contractors: { add: [{ person_id: person.id, role_title: 'Analyst', start_date: '2026-10-01', end_date: '2026-12-31', bill_rate: 220000, pay_rate: 150000, client_employee_ref: 'E77', leave_opening_balance: 2, leave_opening_month: '2026-11' }] } })).body;
+  assert.equal(k.paid_leave_per_month, 1);
+  const pl = (await db.one('SELECT * FROM placements WHERE person_id = $1', [person.id]))!;
+  assert.equal(pl.client_employee_ref, 'E77'); assert.equal(Number(pl.leave_opening_balance), 2);
+
+  const open = async (period: string) => (await call('POST', '/timesheets/add', { placement_id: pl.id, period })).body.id;
+  const nov = await open('2026-11'), dec = await open('2026-12');
+  const mark = (days: any[], changes: Record<string, any>) => days.map((d) => (changes[d.day] ? { ...d, ...changes[d.day] } : d));
+  // November (20 working days): leave 3rd and 4th, comp-off 5th, worked Saturday 7th earning comp-off
+  let f = (await call('GET', `/timesheets/${nov}/form`)).body;
+  assert.equal(f.leave.month.carry_in, 2); assert.equal(f.leave.month.allowed, 1);
+  let r = await call('PUT', `/timesheets/${nov}/form`, { days: mark(f.days, { '2026-11-03': { kind: 'leave' }, '2026-11-04': { kind: 'leave' }, '2026-11-05': { kind: 'compoff' }, '2026-11-07': { kind: 'weekend', hours: 8, comp_earned: 1 } }) });
+  assert.equal(r.status, 200, JSON.stringify(r.body));
+  let m = r.body.leave.month;
+  assert.deepEqual([m.carry_in, m.allowed, m.comp_earned, m.available, m.taken, m.paid, m.lop, m.carry_out], [2, 1, 1, 4, 3, 3, 0, 1]);
+  assert.equal(Number(r.body.days_worked), Number(r.body.billable_days)); // paid leave is billed
+
+  // December: 3 leave days, 1 carried in + 1 allowed = 2 paid, 1 LOP
+  f = (await call('GET', `/timesheets/${dec}/form`)).body;
+  assert.equal(f.leave.month.carry_in, 1);
+  r = await call('PUT', `/timesheets/${dec}/form`, { days: mark(f.days, { '2026-12-08': { kind: 'leave' }, '2026-12-09': { kind: 'leave' }, '2026-12-10': { kind: 'leave' } }) });
+  m = r.body.leave.month;
+  assert.deepEqual([m.carry_in, m.available, m.taken, m.paid, m.lop, m.carry_out], [1, 2, 3, 2, 1, 0]);
+  const decWorking = Number(r.body.billable_days);
+  assert.equal(Number(r.body.days_worked), decWorking - 1);
+  assert.equal(r.body.days.find((d: any) => d.day === '2026-12-10').billed, 0); // the last leave day is LOP
+
+  // one more leave in November: December's balance follows
+  f = (await call('GET', `/timesheets/${nov}/form`)).body;
+  await call('PUT', `/timesheets/${nov}/form`, { days: mark(f.days, { '2026-11-06': { kind: 'leave' } }) });
+  m = (await call('GET', `/timesheets/${dec}/form`)).body.leave.month;
+  assert.deepEqual([m.carry_in, m.paid, m.lop], [0, 1, 2]);
+  assert.equal(Number((await db.one('SELECT days_worked FROM timesheets WHERE id = $1', [dec]))!.days_worked), decWorking - 2);
+
+  // accumulated balance typed in for December
+  f = (await call('GET', `/timesheets/${dec}/form`)).body;
+  r = await call('PUT', `/timesheets/${dec}/form`, { days: f.days, header: { leave_manual: { carry_in: true }, leave_carry_in: 5 } });
+  m = r.body.leave.month;
+  assert.deepEqual([m.carry_in, m.paid, m.lop, m.carry_out, !!m.manual.carry_in], [5, 3, 0, 3, true]);
+
+  // invoice: particulars with employee ID, DOJ, month, paid leave and LOP
+  await call('POST', `/timesheets/${dec}/form/approve`, { client_approver: 'PM' });
+  const inv = (await call('POST', '/invoices/run', { period_start: '2026-12-01', period_end: '2026-12-31', client_id: cl.id })).body[0];
+  const sheet = await (await JSZip.loadAsync((await app.inject({ method: 'GET', url: `/invoices/${inv.id}/xlsx`, headers: H() })).rawPayload)).file('xl/worksheets/sheet1.xml')!.async('string');
+  assert.match(sheet, /Resource on Contract - Lata Verma \(EMPID: E77, DOJ: 01-Oct-2026\) - Billing for the month of Dec 2026\. \(3 - Paid Leave\(s\), 0 - LOP\)/);
+  // without an employee ID the EMPID part goes
+  const ed = (await call('GET', `/invoices/${inv.id}/editor`)).body;
+  assert.equal(ed.lines[0].values.emp_id, 'E77');
+  await call('PUT', `/invoices/${inv.id}/editor`, { lines: [{ id: ed.lines[0].id, values: { ...ed.lines[0].values, emp_id: '' } }] });
+  const sheet2 = await (await JSZip.loadAsync((await app.inject({ method: 'GET', url: `/invoices/${inv.id}/xlsx`, headers: H() })).rawPayload)).file('xl/worksheets/sheet1.xml')!.async('string');
+  assert.match(sheet2, /Lata Verma \(DOJ: 01-Oct-2026\) - Billing for the month of Dec 2026\./);
+  // invoiced months keep their leave figures
+  assert.match((await call('PUT', `/timesheets/${dec}/form`, { days: f.days })).body.error, /invoiced/);
+
+  // extend the contract with a new PO; the contractor ending with it is extended; SoW attached to the extension
+  assert.match((await call('POST', `/contracts/${k.id}/extend`, { new_end: '2026-11-30' })).body.error, /after the current one/);
+  const ext = (await call('POST', `/contracts/${k.id}/extend`, { new_end: '2027-06-30', po_number: 'PO-LV-2', note: 'Renewed for H1' })).body;
+  assert.equal(ext.placements_extended, 1); assert.equal(ext.previous_end, '2026-12-31');
+  assert.equal((await db.one('SELECT end_date FROM placements WHERE id = $1', [pl.id]))!.end_date, '2027-06-30');
+  assert.equal((await db.one('SELECT po_number, end_date FROM contracts WHERE id = $1', [k.id]))!.po_number, 'PO-LV-2');
+  const up = multipart({ kind: 'sow', title: 'SoW H1 2027', extension_id: String(ext.id), valid_from: '2027-01-01', valid_to: '2027-06-30' }, [{ name: 'SoW H1.pdf', data: Buffer.from('%PDF-1.4 sow'), type: 'application/pdf' }]);
+  const doc = (await app.inject({ method: 'POST', url: `/contracts/${k.id}/documents`, payload: up.payload, headers: { ...H(), ...up.headers } })).json();
+  assert.equal(doc.kind, 'sow'); assert.equal(doc.extension_id, ext.id);
+  const detail = (await call('GET', `/clients/${cl.id}`)).body.contracts[0];
+  assert.equal(detail.extensions.length, 1); assert.equal(detail.documents[0].title, 'SoW H1 2027');
+  const dl = await app.inject({ method: 'GET', url: `/contracts/${k.id}/documents/${doc.id}/file`, headers: H() });
+  assert.equal(dl.body, '%PDF-1.4 sow');
+  assert.equal((await call('DELETE', `/contracts/${k.id}/documents/${doc.id}`)).body.ok, true);
+});

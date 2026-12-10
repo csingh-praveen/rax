@@ -103,7 +103,12 @@ function InvoiceEditor({ id, ed, onSaved, result, setResult }: { id: string; ed:
     if (line === null) return calc.f[key];
     const l = calc.ls[line];
     if (!l) return null;
-    return key === 'doj' ? dmy(l.doj) : l[key];
+    if (key === 'doj') return dmy(l.doj);
+    if (key === 'emp_id_part' || key === 'billing_text') {
+      const emp = str(l.emp_id).trim(), note = str(l.billing_note).trim().replace(/\.$/, ''), n = (x: any) => String(Number(x) || 0);
+      return key === 'emp_id_part' ? (emp ? `EMPID: ${emp}, ` : '') : l.leave_line ? `${note}. (${n(l.paid_leaves)} - Paid Leave(s), ${n(l.lop)} - LOP)` : `${note}.`;
+    }
+    return l[key];
   }, [calc]);
   const typed = (key: string, line: number | null): Val => {
     const v = phValue(key, line);
@@ -254,6 +259,9 @@ function InvoiceEditor({ id, ed, onSaved, result, setResult }: { id: string; ed:
   const reset = () => { setFields(initFields()); setLines(initLines()); };
   const used = new Set(ed.template.placeholders.fields);
   const usedLine = new Set(ed.template.placeholders.lineFields.map((k) => k.replace(/^line\./, '')));
+  // fields printed through the combined wording: "EMPID: …, " and "Billing for the month of … (n - Paid Leave(s), n - LOP)"
+  if (usedLine.has('emp_id_part')) usedLine.add('emp_id');
+  if (usedLine.has('billing_text')) ['billing_note', 'paid_leaves', 'lop'].forEach((k) => usedLine.add(k));
   const i = ed.invoice;
   const scale = zoom === 'fit' ? Math.min(1, Math.max(0.3, boxW / layout.width)) : zoom;
 
@@ -359,7 +367,8 @@ function InvoiceEditor({ id, ed, onSaved, result, setResult }: { id: string; ed:
                     <span className="field-hint">{own ? <>Printed exactly as typed. <button type="button" className="linklike" onClick={() => setLineVal(n, 'particulars', '')}>Use the template wording</button> (it follows the contractor, joining date and billing note below).</> : 'From the template, filled with the contractor, joining date and billing note below. Type here to change the wording.'}</span>
                   </label>
                   <div className="form ie-grid" style={{ marginTop: 10 }}>
-                    {L({ k: "contractor", n: n })}{L({ k: "role", n: n })}{L({ k: "doj", n: n })}{L({ k: "billing_note", n: n })}
+                    {L({ k: "contractor", n: n })}{L({ k: "emp_id", n: n })}{L({ k: "doj", n: n })}{L({ k: "role", n: n })}{L({ k: "billing_note", n: n })}
+                    {l.values.leave_line && <>{L({ k: "paid_leaves", n: n })}{L({ k: "lop", n: n })}</>}
                     {L({ k: "uom", n: n })}{L({ k: "base", n: n, label: l.values.uom === 'Working Days' ? 'Working days in the month' : 'Billing unit (1 for hourly)' })}
                     {L({ k: "rate", n: n, label: l.values.uom === 'Working Days' ? 'Monthly rate (₹)' : 'Rate (₹)' })}{L({ k: "qty", n: n, label: l.values.uom === 'Working Days' ? 'Days billed' : 'Hours / quantity billed' })}
                     <label className="field"><span className="field-label">Value</span><input value={inr(amount, 2)} disabled /><span className="field-hint">Rate ÷ {l.values.uom === 'Working Days' ? 'working days' : 'unit'} × billed</span></label>

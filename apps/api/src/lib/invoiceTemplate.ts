@@ -10,7 +10,7 @@ import { getSettings } from './settings.js';
 import { saveFile, readFile } from './storage.js';
 import { qrPng } from './einvoice.js';
 import { fillTemplate, sanitizeTemplate, listPlaceholders, inrInWords, type Value } from './xlsxTemplate.js';
-import { loadInvoiceState, dmy, type InvoiceState } from './invoiceData.js';
+import { loadInvoiceState, dmy, lineTexts, type InvoiceState } from './invoiceData.js';
 
 const run = promisify(execFile);
 export const BUILTIN_TEMPLATE = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../templates/invoice-master.xlsx');
@@ -45,6 +45,10 @@ export const PLACEHOLDER_HELP: { key: string; label: string }[] = [
   { key: 'line.no', label: 'Line number (line row)' },
   { key: 'line.contractor / line.role / line.doj', label: 'Contractor, role, date of joining (line row)' },
   { key: 'line.billing_note', label: 'Billing for the month of Nov 2026 / Overtime … (line row)' },
+  { key: 'line.billing_text', label: 'Billing for the month of Nov 2026. (1 - Paid Leave(s), 0 - LOP) — or "Overtime for the month of Nov 2026." (line row)' },
+  { key: 'line.emp_id / line.emp_id_part', label: "Client's employee ID, and \"EMPID: 70153, \" (empty when there is none) (line row)" },
+  { key: 'line.month', label: 'Billing month, e.g. Nov 2026 (line row)' },
+  { key: 'line.paid_leaves / line.lop', label: 'Paid leave days and loss-of-pay days in the month (line row)' },
   { key: 'line.description', label: 'Full line description (line row)' },
   { key: 'line.uom', label: 'Working Days / Hours / OT Hours (line row)' },
   { key: 'line.base', label: 'Working days in the month; 1 for hourly (line row)' },
@@ -62,7 +66,7 @@ export function templateValues(st: InvoiceState) {
   const DATE_KEYS = ['invoice_date', 'due_date', 'period_start', 'period_end'];
   const fields: Record<string, Value> = {};
   for (const [k, v] of Object.entries(st.fields)) fields[k] = DATE_KEYS.includes(k) ? toDate(v) : v;
-  const lines = st.lines.map((l, i) => ({ ...l.values, no: i + 1, doj: dmy(l.values.doj), __particulars: l.values.particulars || undefined }));
+  const lines = st.lines.map((l, i) => ({ ...l.values, ...lineTexts(l.values), no: i + 1, doj: dmy(l.values.doj), __particulars: l.values.particulars || undefined }));
   return { fields, lines };
 }
 
@@ -177,6 +181,6 @@ export async function previewTemplate(id: number) {
     tax1_label: 'IGST 18%', tax1_rate: 18, tax2_label: '', tax2_rate: null, subtotal: 270750, igst: 48735, cgst: 0, sgst: 0, total: 319485, total_in_words: inrInWords(319485),
     col_base: `No. of working days - ${monYear(new Date())}`, col_rate: 'Monthly Rate \n(in INR)', col_unit_rate: 'Per Day Rate \n(in INR)', col_qty: 'No. of Days Billed',
   };
-  const lines = [{ no: 1, contractor: 'Sample Contractor', role: 'Developer', doj: '17-Mar-2026', billing_note: `Billing for the month of ${monYear(new Date())}`, description: 'Sample line', uom: 'Working Days', base: 20, rate: 285000, qty: 19, amount: 270750 }];
+  const lines = [{ no: 1, contractor: 'Sample Contractor', role: 'Developer', doj: '17-Mar-2026', emp_id: '212509', emp_id_part: 'EMPID: 212509, ', month: monYear(new Date()), paid_leaves: 1, lop: 0, billing_note: `Billing for the month of ${monYear(new Date())}`, billing_text: `Billing for the month of ${monYear(new Date())}. (1 - Paid Leave(s), 0 - LOP)`, description: 'Sample line', uom: 'Working Days', base: 20, rate: 285000, qty: 19, amount: 270750 }];
   return { buf: await fillTemplate(await templateBytes(t), { fields, lines }), filename: `Sample - ${t.name}.xlsx` };
 }

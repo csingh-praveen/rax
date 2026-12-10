@@ -41,7 +41,7 @@ export function PersonPicker({ onPick, exclude = [], placeholder = 'Type a name,
   );
 }
 
-type Row = { key: number; person: any; role_title: string; start_date: string; end_date: string; bill_rate: string; pay_rate: string; rate_unit: string; approver_contact_id: string; submission_id?: number; requirement?: string; margin_approved?: boolean };
+type Row = { key: number; person: any; role_title: string; start_date: string; client_employee_ref?: string; leave_opening_balance?: string; leave_opening_month?: string; end_date: string; bill_rate: string; pay_rate: string; rate_unit: string; approver_contact_id: string; submission_id?: number; requirement?: string; margin_approved?: boolean };
 
 const today = () => new Date().toISOString().slice(0, 10);
 const addMonths = (d: string, n: number) => { const x = new Date(d + 'T00:00:00Z'); x.setUTCMonth(x.getUTCMonth() + n); x.setUTCDate(x.getUTCDate() - 1); return x.toISOString().slice(0, 10); };
@@ -66,7 +66,9 @@ function rowFromPool(item: any, key: number, contractStart: string, approver: st
 export function ContractForm({ clientId, clientName, contract, defaults, placements = [], contacts = [], selected = [], preselect = [], onClose, onSaved }: {
   clientId: number; clientName?: string; contract?: any; defaults?: any; placements?: any[]; contacts?: any[]; selected?: any[]; preselect?: number[]; onClose: () => void; onSaved: (c: any) => void;
 }) {
-  const f = useForm<any>({ name: '', billing_model: 'monthly', po_number: '', ot_multiplier: '1.5', start_date: '', end_date: '', msa_expiry: '', payout_policy: 'fixed_date', ...(contract ?? defaults ?? {}) });
+  const f = useForm<any>({ name: '', billing_model: 'monthly', po_number: '', ot_multiplier: '1.5', start_date: '', end_date: '', msa_expiry: '', payout_policy: 'fixed_date', paid_leave_per_month: '', leave_carry_forward: true, leave_carry_max: '', ...(contract ?? defaults ?? {}) });
+  const [edits, setEdits] = useState<Record<number, any>>({});
+  const setEdit = (id: number, patch: any) => setEdits((e) => ({ ...e, [id]: { ...(e[id] ?? {}), ...patch } }));
   const a = useAction();
   const approverDefault = String(contacts.find((c) => c.role === 'approver')?.id ?? '');
   const [rows, setRows] = useState<Row[]>(() => selected.filter((x) => preselect.includes(x.submission_id)).map((x, i) => rowFromPool(x, 1000 + i, f.v.start_date ?? '', approverDefault)));
@@ -85,8 +87,11 @@ export function ContractForm({ clientId, clientName, contract, defaults, placeme
   const setRow = (key: number, patch: Partial<Row>) => setRows((rs) => rs.map((r) => (r.key === key ? { ...r, ...patch } : r)));
   const margin = (r: Row) => (Number(r.bill_rate) > 0 && Number(r.pay_rate) > 0 ? Math.round(((Number(r.bill_rate) - Number(r.pay_rate)) / Number(r.bill_rate)) * 1000) / 10 : null);
   const save = () => a.run(async () => {
-    const body = { ...f.v, ot_multiplier: Number(f.v.ot_multiplier), client_id: clientId, rate_cards: undefined, id: undefined, created_at: undefined,
-      contractors: { add: rows.map(({ key, person, requirement, margin_approved, ...r }) => ({ ...r, person_id: person.id, bill_rate: Number(r.bill_rate), pay_rate: Number(r.pay_rate) })), link, unlink } };
+    const num = (v: any) => (v === '' || v == null ? null : Number(v));
+    const body = { ...f.v, ot_multiplier: Number(f.v.ot_multiplier), client_id: clientId, rate_cards: undefined, id: undefined, created_at: undefined, extensions: undefined, documents: undefined, sort_order: undefined,
+      paid_leave_per_month: num(f.v.paid_leave_per_month), leave_carry_max: num(f.v.leave_carry_max), leave_carry_forward: f.v.leave_carry_forward !== false && f.v.leave_carry_forward !== 'false',
+      contractors: { add: rows.map(({ key, person, requirement, margin_approved, ...r }) => ({ ...r, person_id: person.id, bill_rate: Number(r.bill_rate), pay_rate: Number(r.pay_rate) })), link, unlink,
+        update: Object.entries(edits).map(([id, e]) => ({ id: Number(id), ...e })) } };
     onSaved(contract ? await api(`/contracts/${contract.id}`, { method: 'PATCH', body }) : await api('/contracts', { body }));
   });
   const count = onThis.length - unlink.length + link.length + rows.length;
@@ -102,6 +107,12 @@ export function ContractForm({ clientId, clientName, contract, defaults, placeme
         <Field label="Overtime multiplier"><input type="number" step="0.1" value={f.v.ot_multiplier} onChange={f.set('ot_multiplier')} /></Field>
         <Field label="Contractor payout policy"><select value={f.v.payout_policy} onChange={f.set('payout_policy')}><option value="fixed_date">Fixed date</option><option value="pay_when_paid">Pay when client pays</option></select></Field>
         <Field label="MSA expiry"><input type="date" value={f.v.msa_expiry ?? ''} onChange={f.set('msa_expiry')} /></Field>
+        <Field label="Paid leave per month" hint="Days each contractor may take as paid leave. Leave empty if the contract has no paid leave."><input type="number" min={0} max={31} step="0.5" value={f.v.paid_leave_per_month ?? ''} onChange={f.set('paid_leave_per_month')} placeholder="e.g. 1" /></Field>
+        <Field label="Unused paid leave" hint="Accumulated leave pays for leave in later months">
+          <select value={String(f.v.leave_carry_forward !== false && f.v.leave_carry_forward !== 'false')} onChange={(e) => f.patch({ leave_carry_forward: e.target.value === 'true' })} disabled={f.v.paid_leave_per_month === '' || f.v.paid_leave_per_month == null}>
+            <option value="true">Accumulates month to month</option><option value="false">Lapses at month end</option></select></Field>
+        {(f.v.leave_carry_forward !== false && f.v.leave_carry_forward !== 'false') && f.v.paid_leave_per_month !== '' && f.v.paid_leave_per_month != null &&
+          <Field label="Maximum accumulated (optional)" hint="Leave above this is not carried forward"><input type="number" min={0} step="0.5" value={f.v.leave_carry_max ?? ''} onChange={f.set('leave_carry_max')} placeholder="no limit" /></Field>}
       </div>
 
       <div className="contract-people">
@@ -109,9 +120,17 @@ export function ContractForm({ clientId, clientName, contract, defaults, placeme
 
         {onThis.map((p) => {
           const off = unlink.includes(p.id);
-          return <div key={p.id} className={`cp-row${off ? ' off' : ''}`}>
-            <div><Link href={`/talent/${p.person_id}`} target="_blank"><b>{p.full_name}</b></Link> <span className="small muted">{p.role_title} · {rate(p.bill_rate, p.rate_unit)} · from {p.start_date}</span> <Badge>{p.status}</Badge></div>
-            <Button small kind="ghost" onClick={() => setUnlink((u) => (off ? u.filter((x) => x !== p.id) : [...u, p.id]))}>{off ? 'Keep' : 'Take off this contract'}</Button>
+          const e = edits[p.id] ?? {};
+          const v = (k: string) => (k in e ? e[k] : k === 'leave_opening_month' ? (p[k] ? String(p[k]).slice(0, 7) : '') : p[k] ?? '');
+          return <div key={p.id} className={`cp-row${off ? ' off' : ''}`} style={{ flexWrap: 'wrap' }}>
+            <div className="spread" style={{ width: '100%' }}><div><Link href={`/talent/${p.person_id}`} target="_blank"><b>{p.full_name}</b></Link> <span className="small muted">{p.role_title} · {rate(p.bill_rate, p.rate_unit)}{p.end_date ? ` · until ${p.end_date}` : ''}</span> <Badge>{p.status}</Badge></div>
+              <Button small kind="ghost" onClick={() => setUnlink((u) => (off ? u.filter((x) => x !== p.id) : [...u, p.id]))}>{off ? 'Keep' : 'Take off this contract'}</Button></div>
+            {!off && <div className="form" style={{ gridTemplateColumns: 'repeat(4, minmax(0, 1fr))', width: '100%', marginTop: 6 }}>
+              <Field label="Date of joining"><input type="date" value={v('start_date')} onChange={(ev) => setEdit(p.id, { start_date: ev.target.value })} /></Field>
+              <Field label="Client's employee ID"><input value={v('client_employee_ref')} onChange={(ev) => setEdit(p.id, { client_employee_ref: ev.target.value })} placeholder="if the client gave one" /></Field>
+              <Field label="Accumulated paid leave" hint="Balance brought in from before RAX"><input type="number" min={0} step="0.5" value={v('leave_opening_balance')} onChange={(ev) => setEdit(p.id, { leave_opening_balance: ev.target.value })} placeholder="e.g. 4" /></Field>
+              <Field label="…available from month"><input type="month" value={v('leave_opening_month')} onChange={(ev) => setEdit(p.id, { leave_opening_month: ev.target.value })} /></Field>
+            </div>}
           </div>;
         })}
         {link.map((id) => { const p = placements.find((x) => x.id === id)!; return <div key={id} className="cp-row new">
@@ -128,11 +147,14 @@ export function ContractForm({ clientId, clientName, contract, defaults, placeme
               <Field label="Role title" span={rateCards.length ? 2 : 2}><input value={r.role_title} onChange={(e) => setRow(r.key, { role_title: e.target.value })} placeholder="e.g. Oracle Fusion SCM Lead" /></Field>
               {rateCards.length > 0 && <Field label="From the rate card" span={2}><select value="" onChange={(e) => { const rc = rateCards.find((x) => String(x.id) === e.target.value); if (rc) setRow(r.key, { role_title: r.role_title || rc.role, bill_rate: String(rc.bill_rate), rate_unit: rc.unit === 'hour' ? 'hour' : 'month' }); }}>
                 <option value="">Pick a role to fill the bill rate…</option>{rateCards.map((rc) => <option key={rc.id} value={rc.id}>{rc.role}{rc.exp_band ? ` (${rc.exp_band})` : ''} · {rate(rc.bill_rate, rc.unit)}</option>)}</select></Field>}
-              <Field label="Start date"><input type="date" value={r.start_date} onChange={(e) => setRow(r.key, { start_date: e.target.value })} /></Field>
+              <Field label="Date of joining"><input type="date" value={r.start_date} onChange={(e) => setRow(r.key, { start_date: e.target.value })} /></Field>
               <Field label="End date"><input type="date" value={r.end_date} onChange={(e) => setRow(r.key, { end_date: e.target.value })} /></Field>
               <Field label="Timesheet approver"><select value={r.approver_contact_id} onChange={(e) => setRow(r.key, { approver_contact_id: e.target.value })}><option value="">—</option>{contacts.map((c) => <option key={c.id} value={c.id}>{c.name} ({c.role})</option>)}</select></Field>
               <Field label="Rate unit"><select value={r.rate_unit} onChange={(e) => setRow(r.key, { rate_unit: e.target.value })}><option value="month">per month</option><option value="hour">per hour</option></select></Field>
               <Field label="Bill rate (₹)"><input type="number" value={r.bill_rate} onChange={(e) => setRow(r.key, { bill_rate: e.target.value })} /></Field>
+              <Field label="Client's employee ID"><input value={r.client_employee_ref ?? ''} onChange={(e) => setRow(r.key, { client_employee_ref: e.target.value })} placeholder="if the client gave one" /></Field>
+              <Field label="Accumulated paid leave" hint="Only for someone already working here before RAX"><input type="number" min={0} step="0.5" value={r.leave_opening_balance ?? ''} onChange={(e) => setRow(r.key, { leave_opening_balance: e.target.value })} placeholder="0" /></Field>
+              <Field label="…available from month"><input type="month" value={r.leave_opening_month ?? ''} onChange={(e) => setRow(r.key, { leave_opening_month: e.target.value })} /></Field>
               <Field label="Pay rate (₹)" hint={m != null ? <span style={{ color: m < 15 ? 'var(--bad)' : undefined }}>Margin {m}% · {inr(Number(r.bill_rate) - Number(r.pay_rate))}/{r.rate_unit === 'hour' ? 'hr' : 'mo'}</span> : undefined}><input type="number" value={r.pay_rate} onChange={(e) => setRow(r.key, { pay_rate: e.target.value })} /></Field>
             </div>
           </div>;

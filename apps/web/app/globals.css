@@ -587,3 +587,12 @@ input.changed-input { background: #fff6d6; }
 table.t td.mono { white-space: nowrap; }
 .crumb-more { border: 0; background: none; color: var(--ink-3); padding: 4px 8px; border-radius: 7px; cursor: pointer; font: inherit; font-weight: 700; }
 .crumb-more:hover { background: var(--surface); color: var(--ink); box-shadow: var(--shadow-sm); }
+.tsc-day.k-compoff { background: #eef6ff; border-color: #cfe2fb; } .tsc-day.k-compoff .tsc-kind { color: #1d4ed8; }
+.tsc-legend i.k-compoff { background: #eef6ff; }
+.ts-grid tr.k-compoff td { background: #f2f8ff; }
+.ts-comp { display: inline-flex; align-items: center; gap: 4px; margin-left: 8px; color: var(--ink-2); white-space: nowrap; }
+.leave-acct { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; }
+.leave-acct > div { background: var(--surface-2); border: 1px solid var(--line-2); border-radius: 10px; padding: 10px 12px; }
+.leave-acct span { display: block; font-size: 12px; color: var(--ink-3); }
+.leave-acct b { font-size: 18px; font-variant-numeric: tabular-nums; }
+.leave-acct .lop b { color: var(--bad); } .leave-acct .paid b { color: var(--good); }

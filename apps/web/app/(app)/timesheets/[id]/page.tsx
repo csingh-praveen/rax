@@ -6,6 +6,7 @@ import { Alert, Badge, Button, Card, Field, Loading, Modal, Page, dateTime, inr,
 import { TimesheetGrid, TotalsBar, dayTotals, fillWeekdays, type Day } from '@/components/TimesheetGrid';
 import { FileChecks } from '@/components/TimesheetImport';
 import { TimesheetCalendar } from '@/components/TimesheetCalendar';
+import { applyPaid, monthAccount } from '@/lib/leave';
 import { useRouter } from 'next/navigation';
 
 const HEADER_KEYS = ['client_employee_ref', 'project', 'client_manager', 'notes', 'leave_carry_in', 'leave_allowed', 'leave_taken', 'leave_lop', 'leave_carry_out'] as const;
@@ -30,6 +31,7 @@ export default function TimesheetFormPage({ params }: { params: Promise<{ id: st
   const nav = useApi<any>(`/timesheets/${id}/nav`, [id]);
   const [view, setView] = useState<'calendar' | 'list'>('calendar');
   const [over, setOver] = useState(false);
+  const [lm, setLm] = useState<{ carry_in?: boolean; allowed?: boolean }>({});
   useEffect(() => { try { const v = localStorage.getItem('rax-ts-view'); if (v === 'list' || v === 'calendar') setView(v); } catch {} }, []);
   const pickView = (v: 'calendar' | 'list') => { setView(v); try { localStorage.setItem('rax-ts-view', v); } catch {} };
   const go = (to: { id?: number | null; period?: string }) => a.run(async () => {
@@ -45,6 +47,7 @@ export default function TimesheetFormPage({ params }: { params: Promise<{ id: st
     setDays(data.days);
     setHead(Object.fromEntries(HEADER_KEYS.map((k) => [k, data[k] ?? (k === 'client_employee_ref' ? data.pl_employee_ref ?? '' : k === 'client_manager' ? data.client_approver ?? '' : '')])));
     setWorkingDays(String(Number(data.billable_days) || data.totals.working_days));
+    setLm(data.leave?.month?.manual ?? {});
     setDirty(false); setSource(null);
   }, [data]);
   useEffect(() => { const h = (e: BeforeUnloadEvent) => { if (dirty) e.preventDefault(); }; window.addEventListener('beforeunload', h); return () => window.removeEventListener('beforeunload', h); }, [dirty]);
@@ -53,11 +56,19 @@ export default function TimesheetFormPage({ params }: { params: Promise<{ id: st
   if (!data || !days) return <Page title="Timesheet"><Loading /></Page>;
   const hourly = data.rate_unit === 'hour';
   const can = data.can_edit;
-  const t = dayTotals(days);
+  // paid leave from the contract: the month's account, worked out live; paid leave days are billed, LOP days are not
+  const L = data.leave;
+  const frozen = !!L?.month?.frozen;
+  const autoCarry = Number(L?.month?.auto_carry_in ?? 0), autoAllowed = Number(L?.policy?.allowed ?? 0);
+  const carryIn = lm.carry_in ? Number(head.leave_carry_in || 0) : autoCarry;
+  const allowedNow = lm.allowed ? Number(head.leave_allowed || 0) : autoAllowed;
+  const acct = L && !frozen ? monthAccount(days, carryIn, allowedNow, L.policy) : L?.month ?? null;
+  const shown = L && !frozen && acct ? applyPaid(days, acct.paid) : days;
+  const t = dayTotals(shown);
   const counted = t.working_days;
   const change = (d: Day[]) => { setDays(d); setDirty(true); if (Number(workingDays) === Number(data.totals.working_days) || !workingDays) setWorkingDays(String(dayTotals(d).working_days)); };
   const setH = (k: string) => (e: any) => { setHead({ ...head, [k]: e.target.value }); setDirty(true); };
-  const body = () => ({ header: head, days, working_days: Number(workingDays) || counted, source });
+  const body = () => ({ header: { ...head, ...(L ? { leave_manual: lm, leave_carry_in: lm.carry_in ? head.leave_carry_in : null, leave_allowed: lm.allowed ? head.leave_allowed : null } : {}) }, days: shown, working_days: Number(workingDays) || counted, source });
   const amount = hourly ? (t.hours + t.ot_hours * 1.5) * Number(data.bill_rate) : (Number(workingDays) || counted) ? (t.days_worked / (Number(workingDays) || counted)) * Number(data.bill_rate) : 0;
   const run = (path: string, extra: any, msg: string, after?: () => void) => a.run(async () => {
     const r = await api(path, { method: path.endsWith('/form') ? 'PUT' : 'POST', body: { ...body(), ...extra } });
@@ -126,13 +137,13 @@ export default function TimesheetFormPage({ params }: { params: Promise<{ id: st
         {dirty && <span className="small" style={{ color: 'var(--warn)' }}>● unsaved changes</span>}
       </div>
 
-      <TotalsBar days={days} workingDays={Number(workingDays) || counted} hourly={hourly} />
+      <TotalsBar days={shown} workingDays={Number(workingDays) || counted} hourly={hourly} />
 
       <Card title="Days" pad={false} style={{ marginBottom: 16 }} actions={<span className="row" style={{ gap: 6 }}>
         <span className="tabs" style={{ margin: 0 }}><button className={view === 'calendar' ? 'tab active' : 'tab'} onClick={() => pickView('calendar')}>Calendar</button><button className={view === 'list' ? 'tab active' : 'tab'} onClick={() => pickView('list')}>Day list</button></span>
         {can && <Button small kind="ghost" onClick={() => change(fillWeekdays(days, hourly))} title="Every weekday as a full working day, weekends off">Fill weekdays</Button>}</span>}>
-        {view === 'calendar' ? <TimesheetCalendar days={days} onChange={can ? change : undefined} hourly={hourly} editable={can} />
-          : <TimesheetGrid days={days} onChange={can ? change : undefined} hourly={hourly} editable={can} />}
+        {view === 'calendar' ? <TimesheetCalendar days={shown} onChange={can ? change : undefined} hourly={hourly} editable={can} leaveManaged={!!L} />
+          : <TimesheetGrid days={shown} onChange={can ? change : undefined} hourly={hourly} editable={can} />}
       </Card>
 
       <div className="grid g2" style={{ marginBottom: 16 }}>
@@ -147,6 +158,34 @@ export default function TimesheetFormPage({ params }: { params: Promise<{ id: st
             <Field label="Notes" span={2}><input value={head.notes ?? ''} onChange={setH('notes')} disabled={!can} /></Field>
           </div>
         </Card>
+        {L ? (
+          <Card title="Paid leave" actions={<span className="small muted">{L.policy.allowed} a month{L.policy.carryForward ? `, accumulates${L.policy.carryMax != null ? ` up to ${L.policy.carryMax}` : ''}` : ', does not carry over'}</span>}>
+            {frozen && <Alert tone="info">Invoiced: these are the figures it was billed with.</Alert>}
+            <div className="leave-acct">
+              <div><span>Accumulated (carried in)</span><b>{acct?.carry_in ?? carryIn}</b></div>
+              <div><span>Allowed this month</span><b>{acct?.allowed ?? allowedNow}</b></div>
+              <div><span>Comp-off earned</span><b>{acct?.comp_earned ?? 0}</b></div>
+              <div><span>Available</span><b>{acct?.available ?? 0}</b></div>
+              <div><span>Leave &amp; comp-off taken</span><b>{acct?.taken ?? 0}</b></div>
+              <div className="paid"><span>Paid</span><b>{acct?.paid ?? 0}</b></div>
+              <div className="lop"><span>Loss of pay (LOP)</span><b>{acct?.lop ?? 0}</b></div>
+              <div><span>Carried forward</span><b>{acct?.carry_out ?? 0}</b></div>
+            </div>
+            {can && !frozen && <div className="form" style={{ marginTop: 12 }}>
+              <Field label="Accumulated paid leave" hint={lm.carry_in ? `Typed in. Worked out: ${autoCarry}` : `Worked out from earlier months${L.opening ? ` (balance from ${monthName(L.opening)})` : ''}`}>
+                <div className="row" style={{ flexWrap: 'nowrap' }}>
+                  <input type="number" step="0.5" min={0} value={lm.carry_in ? head.leave_carry_in ?? '' : autoCarry} disabled={!lm.carry_in} onChange={setH('leave_carry_in')} />
+                  <label className="check-line" style={{ whiteSpace: 'nowrap' }}><input type="checkbox" checked={!!lm.carry_in} onChange={(e) => { setLm({ ...lm, carry_in: e.target.checked }); if (e.target.checked) setHead({ ...head, leave_carry_in: String(autoCarry) }); setDirty(true); }} />Override</label>
+                </div></Field>
+              <Field label="Allowed this month" hint={lm.allowed ? `Typed in. Contract: ${autoAllowed}` : 'From the contract'}>
+                <div className="row" style={{ flexWrap: 'nowrap' }}>
+                  <input type="number" step="0.5" min={0} value={lm.allowed ? head.leave_allowed ?? '' : autoAllowed} disabled={!lm.allowed} onChange={setH('leave_allowed')} />
+                  <label className="check-line" style={{ whiteSpace: 'nowrap' }}><input type="checkbox" checked={!!lm.allowed} onChange={(e) => { setLm({ ...lm, allowed: e.target.checked }); if (e.target.checked) setHead({ ...head, leave_allowed: String(autoAllowed) }); setDirty(true); }} />Override</label>
+                </div></Field>
+            </div>}
+            <p className="small muted" style={{ marginBottom: 0 }}>Mark days as <b>Leave</b> or <b>Comp-off</b>; weekend or holiday work can earn a comp-off. Leave is paid while the balance lasts (comp-off days first), the rest is loss of pay and is not billed. Later months update when this one changes.</p>
+          </Card>
+        ) : (
         <Card title="Leave" actions={can && <Button small kind="ghost" onClick={leaveSuggest} title="Leave taken and LOP from the days; carry forward = carried in + allowed − paid leave">Work out from the days</Button>}>
           <div className="form" style={{ gridTemplateColumns: 'repeat(3, minmax(0, 1fr))' }}>
             <Field label="Carried in"><input type="number" step="0.5" value={head.leave_carry_in ?? ''} onChange={setH('leave_carry_in')} disabled={!can} /></Field>
@@ -155,8 +194,8 @@ export default function TimesheetFormPage({ params }: { params: Promise<{ id: st
             <Field label="Loss of pay (LOP)"><input type="number" step="0.5" value={head.leave_lop ?? ''} onChange={setH('leave_lop')} disabled={!can} /></Field>
             <Field label="Carried forward"><input type="number" step="0.5" value={head.leave_carry_out ?? ''} onChange={setH('leave_carry_out')} disabled={!can} /></Field>
           </div>
-          <p className="small muted" style={{ marginBottom: 0 }}>{t.leave_days} leave day{t.leave_days === 1 ? '' : 's'} marked in the days{t.leave_unpaid ? `, ${t.leave_unpaid} not billed` : ''}.</p>
-        </Card>
+          <p className="small muted" style={{ marginBottom: 0 }}>{t.leave_days} leave day{t.leave_days === 1 ? '' : 's'} marked in the days{t.leave_unpaid ? `, ${t.leave_unpaid} not billed` : ''}. Set paid leave per month on the contract to have this worked out.</p>
+        </Card>)}
       </div>
 
 

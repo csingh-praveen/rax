@@ -82,6 +82,9 @@ export const LINE_DEFS: Record<string, FieldDef> = {
   contractor: { label: 'Contractor', type: 'text', master: 'person', masterColumn: 'full_name' },
   role: { label: 'Role', type: 'text', master: 'placement', masterColumn: 'role_title' },
   doj: { label: 'Date of joining', type: 'date', master: 'placement', masterColumn: 'start_date' },
+  emp_id: { label: "Client's employee ID", type: 'text', master: 'placement', masterColumn: 'client_employee_ref' },
+  paid_leaves: { label: 'Paid leave(s)', type: 'number' },
+  lop: { label: 'Loss of pay (LOP) days', type: 'number' },
   billing_note: { label: 'Billing note', type: 'text' },
   particulars: { label: 'Particulars (as printed)', type: 'longtext' },
   description: { label: 'Line description', type: 'longtext' },
@@ -162,6 +165,9 @@ export async function loadInvoiceState(id: number, db?: Db): Promise<InvoiceStat
   if (!inv) throw new Error('invoice not found');
   const [client] = await rowsOf(db, 'SELECT * FROM clients WHERE id = $1', [inv.client_id]);
   const rows = await rowsOf(db, `SELECT l.*, ts.days_worked, ts.billable_days, ts.hours, ts.ot_hours, ts.period_start AS ts_start,
+      coalesce(ts.client_employee_ref, pl.client_employee_ref) AS emp_id,
+      coalesce(ts.leave_paid, (SELECT count(*) FROM timesheet_days d WHERE d.timesheet_id = ts.id AND d.kind IN ('leave', 'compoff') AND d.billed > 0)) AS leave_paid,
+      coalesce(ts.leave_lop, (SELECT count(*) FROM timesheet_days d WHERE d.timesheet_id = ts.id AND d.kind IN ('leave', 'compoff') AND d.billed = 0)) AS leave_lop,
       pl.start_date, pl.role_title, pl.rate_unit, pl.bill_rate, pl.contract_id, pl.person_id, p.full_name
     FROM invoice_lines l LEFT JOIN timesheets ts ON ts.id = l.timesheet_id LEFT JOIN placements pl ON pl.id = l.placement_id
     LEFT JOIN persons p ON p.id = pl.person_id WHERE l.invoice_id = $1 ORDER BY l.id`, [id]);
@@ -172,7 +178,9 @@ export async function loadInvoiceState(id: number, db?: Db): Promise<InvoiceStat
 
   const lines: LineState[] = rows.map((l: any) => {
     const month = l.ts_start ? monYear(l.ts_start) : label;
-    const common = { contractor: l.full_name ?? '', role: l.role_title ?? '', doj: isoDay(l.start_date), description: l.description, rate: Number(l.rate) };
+    const leaveLine = !!l.timesheet_id && l.kind !== 'overtime';
+    const common = { contractor: l.full_name ?? '', role: l.role_title ?? '', doj: isoDay(l.start_date), description: l.description, rate: Number(l.rate),
+      emp_id: l.emp_id ?? '', paid_leaves: leaveLine ? Number(l.leave_paid ?? 0) : 0, lop: leaveLine ? Number(l.leave_lop ?? 0) : 0, month, leave_line: leaveLine };
     let o: Record<string, any>;
     if (l.timesheet_id && l.unit === 'month') o = { ...common, uom: 'Working Days', base: Number(l.billable_days), qty: Number(l.days_worked), billing_note: `Billing for the month of ${month}` };
     else if (l.timesheet_id && l.kind === 'overtime') o = { ...common, uom: 'OT Hours', base: 1, qty: Number(l.qty), billing_note: `Overtime for the month of ${month}` };
@@ -188,6 +196,7 @@ export async function loadInvoiceState(id: number, db?: Db): Promise<InvoiceStat
       const pn = `${l.full_name ?? 'Contractor'} – ${l.role_title ?? ''}`.trim();
       masters.role = { kind: 'placement', id: l.placement_id, name: pn };
       masters.doj = { kind: 'placement', id: l.placement_id, name: pn };
+      masters.emp_id = { kind: 'placement', id: l.placement_id, name: pn };
       if (l.kind === 'base' && l.rate_unit === (l.unit === 'month' ? 'month' : 'hour')) masters.rate = { kind: 'placement', id: l.placement_id, name: pn };
     }
     return { id: l.id, kind: l.kind, timesheet_id: l.timesheet_id, placement_id: l.placement_id, person_id: l.person_id ?? null, values, original, masters, overrides: lo, rate_unit: l.rate_unit ?? null, unit: l.unit };
@@ -253,4 +262,15 @@ export function applyOverrides(inv: any, s: any) {
   for (const k of ['company_name', 'company_address', 'company_gstin', 'company_pan', 'sac_code', 'service_description', 'bank_name', 'bank_account', 'bank_ifsc']) if (k in ov) out.s[k] = ov[k];
   if ('company_gstin' in ov && /^\d{2}/.test(String(ov.company_gstin))) out.s.company_state_code = String(ov.company_gstin).slice(0, 2);
   return out;
+}
+
+/** The wording around the line values that the particulars sentence uses. */
+export function lineTexts(v: Record<string, any>) {
+  const num = (x: any) => String(Number(x) || 0);
+  const emp = String(v.emp_id ?? '').trim();
+  const note = String(v.billing_note ?? '').trim().replace(/\.$/, '');
+  return {
+    emp_id_part: emp ? `EMPID: ${emp}, ` : '',
+    billing_text: v.leave_line ? `${note}. (${num(v.paid_leaves)} - Paid Leave(s), ${num(v.lop)} - LOP)` : `${note}.`,
+  };
 }

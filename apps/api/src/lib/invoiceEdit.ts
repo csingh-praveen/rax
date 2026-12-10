@@ -92,7 +92,7 @@ export async function invoiceEditor(id: number) {
 // ---------------------------------------------------------------- keeping issued invoices as sent
 const CLIENT_COL_KEYS: Record<string, string[]> = { legal_name: ['client_name'], name: ['client_name'], gstin: ['client_gstin', 'client_pan'], pan: ['client_pan'], billing_address: ['client_address', ...ADDRESS_KEYS] };
 const SETTINGS_KEYS = Object.entries(FIELD_DEFS).filter(([, d]) => d.master === 'settings').map(([k, d]) => ({ key: k, col: d.masterColumn! }));
-const LINE_COL_KEYS: Record<string, string[]> = { full_name: ['contractor'], role_title: ['role'], start_date: ['doj'] };
+const LINE_COL_KEYS: Record<string, string[]> = { full_name: ['contractor'], role_title: ['role'], start_date: ['doj'], client_employee_ref: ['emp_id'] };
 
 /**
  * Before a master record changes, store the values it gave every e-invoice registered on the IRP, so those
@@ -240,7 +240,7 @@ export async function saveInvoiceEdit(id: number, input: EditInput, userId?: num
         else if (k === 'particulars') { if (v) lov.particulars = v; else delete lov.particulars; }
         else if (toMaster) {
           delete lov[k];
-          masterOps.push({ kind: m!.kind, id: m!.id, column: LINE_DEFS[k].masterColumn!, value: k === 'doj' ? v || null : v, label: `Line ${idx + 1} ${LINE_DEFS[k].label.toLowerCase()}`, name: m!.name });
+          masterOps.push({ kind: m!.kind, id: m!.id, column: LINE_DEFS[k].masterColumn!, value: k === 'doj' || k === 'emp_id' ? v || null : v, label: `Line ${idx + 1} ${LINE_DEFS[k].label.toLowerCase()}`, name: m!.name });
         } else if (old && same(v, orig[k])) delete lov[k];
         else lov[k] = v;
         if (old) changes.push({ field: k, label: LINE_DEFS[k].label, line: old.id, lineNo: idx + 1, from: cur[k], to: v, scope: toMaster ? 'master' : 'invoice', master: toMaster ? MASTER_NAMES[m!.kind] : undefined });
