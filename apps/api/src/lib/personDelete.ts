@@ -1,0 +1,51 @@
+/**
+ * Delete candidate profiles for good: the profile, work history, skills, pipeline entries, generated resumes, bank
+ * details and the uploaded files (removed from storage too). People with assignments or payouts are never deleted
+ * (accounting history depends on them): archive those instead. The message log keeps sent messages without the link
+ * to the person. Each deletion is written to the audit log with the name and reason only.
+ */
+import { pool, q } from '../db/index.js';
+import { deleteFile } from './storage.js';
+
+export interface DeleteResult { deleted: number; kept: { id: number; name: string; why: string }[]; files_removed: number }
+
+export async function deletePreview(ids: number[]): Promise<{ id: number; full_name: string; documents: number; pipeline: number; resumes: number; placements: number; payouts: number; blocked: string | null }[]> {
+  const rows = await q(`SELECT p.id, p.full_name,
+      (SELECT count(*)::int FROM documents d WHERE d.person_id = p.id) AS documents,
+      (SELECT count(*)::int FROM submissions s WHERE s.person_id = p.id) AS pipeline,
+      (SELECT count(*)::int FROM resume_versions r WHERE r.person_id = p.id) AS resumes,
+      (SELECT count(*)::int FROM placements pl WHERE pl.person_id = p.id) AS placements,
+      (SELECT count(*)::int FROM payouts po WHERE po.person_id = p.id) AS payouts
+    FROM persons p WHERE p.id = ANY($1)`, [ids]);
+  return rows.map((r: any) => ({ ...r, blocked: r.placements || r.payouts ? 'has assignments or payouts: archive instead' : null }));
+}
+
+export async function deletePersons(ids: number[], opts: { userId?: number; reason?: string; blockFiles?: boolean } = {}): Promise<DeleteResult> {
+  const preview = await deletePreview(ids);
+  const kept = preview.filter((p) => p.blocked).map((p) => ({ id: p.id, name: p.full_name, why: p.blocked! }));
+  const ok = preview.filter((p) => !p.blocked);
+  if (!ok.length) return { deleted: 0, kept, files_removed: 0 };
+  const okIds = ok.map((p) => p.id);
+  const docs = await q(`SELECT storage_path, sha256 FROM documents WHERE person_id = ANY($1)`, [okIds]);
+  const versions = await q(`SELECT file_path FROM resume_versions WHERE person_id = ANY($1) AND file_path IS NOT NULL`, [okIds]);
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+    if (opts.blockFiles) for (const d of docs) if (d.sha256) await client.query(`INSERT INTO blocked_files (sha256, reason) VALUES ($1, $2) ON CONFLICT (sha256) DO NOTHING`, [d.sha256, opts.reason ?? 'deleted profile']);
+    await client.query('DELETE FROM documents WHERE person_id = ANY($1)', [okIds]);
+    await client.query('UPDATE ai_usage SET person_id = NULL WHERE person_id = ANY($1)', [okIds]);
+    await client.query('DELETE FROM persons WHERE id = ANY($1)', [okIds]);   // work history, skills, pipeline, resumes, bank details, duplicate pairs go with it
+    for (const p of ok) await client.query(`INSERT INTO audit_log (user_id, entity, entity_id, action, diff) VALUES ($1, 'person', $2, 'delete', $3)`,
+      [opts.userId ?? null, p.id, JSON.stringify({ name: p.full_name, reason: opts.reason ?? null, documents: p.documents, files_blocked: !!opts.blockFiles })]);
+    await client.query('COMMIT');
+  } catch (e) { await client.query('ROLLBACK'); throw e; } finally { client.release(); }
+  // the files themselves, once the records are gone (a file shared with another document is kept)
+  let removed = 0;
+  for (const f of [...docs.map((d) => d.storage_path), ...versions.map((v) => v.file_path)]) {
+    if (!f) continue;
+    const still = await q(`SELECT 1 FROM documents WHERE storage_path = $1 UNION ALL SELECT 1 FROM resume_versions WHERE file_path = $1 LIMIT 1`, [f]);
+    if (still.length) continue;
+    try { await deleteFile(f); removed++; } catch { /* already gone */ }
+  }
+  return { deleted: okIds.length, kept, files_removed: removed };
+}

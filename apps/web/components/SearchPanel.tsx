@@ -149,7 +149,7 @@ export function SearchPanel({ requirement, initial, onAdded }: { requirement?: a
         ))}
         {res && res.results.length < res.total && <div style={{ padding: 16, textAlign: 'center' }}><Button onClick={more} busy={a.busy}>Load more ({res.total - res.results.length} more)</Button></div>}
       </Card>
-      {open !== null && res?.results?.[open] && <ProfileDrawer id={res.results[open].id} hit={res.results[open]} onClose={() => setOpen(null)}
+      {open !== null && res?.results?.[open] && <ProfileDrawer id={res.results[open].id} hit={res.results[open]} onDeleted={() => { setRes({ ...res, results: res.results.filter((_: any, i: number) => i !== open) }); }} onClose={() => setOpen(null)}
         position={`${open + 1} of ${res.total}`}
         onPrev={open > 0 ? () => setOpen(open - 1) : undefined}
         onNext={open < res.results.length - 1 ? () => setOpen(open + 1) : res.results.length < res.total ? () => { more(); setOpen(open + 1); } : undefined}

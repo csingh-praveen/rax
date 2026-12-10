@@ -44,3 +44,11 @@ export function mimeFromName(name: string): string {
     '.csv': 'text/csv',
   } as Record<string, string>)[ext] ?? 'application/octet-stream';
 }
+
+/** Remove a stored file; missing files are ignored. */
+export async function deleteFile(rel: string) {
+  if (!rel) return;
+  const abs = path.resolve(config.storageDir, rel);
+  if (!abs.startsWith(config.storageDir)) return;
+  await fs.rm(abs, { force: true });
+}

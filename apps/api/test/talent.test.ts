@@ -687,3 +687,31 @@ test('rules learn from AI and human decisions: duplicates, company names, junk, 
   const apply = (await call('POST', '/tasks/learn_and_apply?wait=1', {})).body.result;
   assert.ok(apply.learned && apply.duplicates);
 });
+
+test('delete profiles: record, history and files gone; people with assignments kept; blocked files not imported again', async () => {
+  const { ingestFile } = await import('../src/lib/ingest.js');
+  const { config } = await import('../src/config.js');
+  const path = await import('node:path');
+  const txt = Buffer.from('Deepa Menon\ndeepa.menon@example.com | 9876512345\nData Engineer, Acme Analytics, Jan 2020 - Present\nBuilt Spark pipelines on Azure Databricks.\nSkills: Spark, Databricks, Azure');
+  const r = await ingestFile(txt, 'Deepa_Menon.txt', { source: 'upload' } as any, 'text/plain');
+  const id = r.personId!;
+  const doc = await db.one('SELECT storage_path FROM documents WHERE person_id = $1', [id]);
+  assert.ok(fs.existsSync(path.join(config.storageDir, doc.storage_path)));
+  const pv = (await call('POST', '/persons/delete-preview', { ids: [id] })).body;
+  assert.equal(pv[0].documents, 1); assert.equal(pv[0].blocked, null);
+  // someone on an assignment is kept
+  const client = await db.insert('clients', { name: 'Keep Co' });
+  const kept = await db.insert('persons', { full_name: 'On Assignment', status: 'active' });
+  await db.insert('placements', { person_id: kept.id, client_id: client.id, role_title: 'Dev', bill_rate: 10, pay_rate: 8, rate_unit: 'hour', start_date: '2026-01-01' });
+  const out = (await call('POST', '/persons/delete', { ids: [id, kept.id], reason: 'Candidate asked to be removed', block_files: true })).body;
+  assert.equal(out.deleted, 1); assert.equal(out.kept[0].id, kept.id); assert.equal(out.files_removed, 1);
+  assert.ok(!(await db.one('SELECT id FROM persons WHERE id = $1', [id])));
+  assert.equal((await db.one('SELECT count(*)::int AS n FROM employment_entries WHERE person_id = $1', [id])).n, 0);
+  assert.ok(!fs.existsSync(path.join(config.storageDir, doc.storage_path)), 'file removed from storage');
+  const audit = await db.one(`SELECT diff FROM audit_log WHERE entity = 'person' AND entity_id = $1 AND action = 'delete'`, [id]);
+  assert.equal(audit.diff.name, 'Deepa Menon'); assert.equal(audit.diff.reason, 'Candidate asked to be removed');
+  // the same file is not imported again
+  const again = await ingestFile(txt, 'Deepa_Menon.txt', { source: 'upload' } as any, 'text/plain');
+  assert.equal(again.status, 'duplicate'); assert.equal(again.personId, undefined);
+  assert.equal((await db.one(`SELECT count(*)::int AS n FROM persons WHERE email = 'deepa.menon@example.com'`)).n, 0);
+});

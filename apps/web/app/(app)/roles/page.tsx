@@ -97,7 +97,7 @@ export default function RolesPage() {
           </>}
         </div>
       </div>
-      {shown !== null && rows?.[shown] && <ProfileDrawer id={rows[shown].id} onClose={() => setShown(null)} position={`${shown + 1} of ${total}`}
+      {shown !== null && rows?.[shown] && <ProfileDrawer id={rows[shown].id} onDeleted={() => load()} onClose={() => setShown(null)} position={`${shown + 1} of ${total}`}
         onPrev={shown > 0 ? () => setShown(shown - 1) : undefined} onNext={shown < rows.length - 1 ? () => setShown(shown + 1) : undefined} />}
       {addRole && <CustomRoles categories={(tree.data?.categories ?? []).map((c: any) => c.category)} onClose={() => setAddRole(false)} onSaved={() => { setAddRole(false); setTimeout(() => tree.reload(), 1500); }} />}
     </Page>

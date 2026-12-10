@@ -1,13 +1,15 @@
 'use client';
-import { useEffect } from 'react';
+import { useEffect, useState } from 'react';
 import Link from 'next/link';
 import { getUser } from '@/lib/api';
 import { Alert, Button, Loading, useApi } from '@/lib/ui';
 import { LinkedInProfile } from '@/components/LinkedInProfile';
 import { KeywordsFound } from '@/components/Highlight';
+import { DeleteProfiles } from '@/components/DeleteProfiles';
 
 /** Slide-over LinkedIn-style profile for browsing search results without leaving the list. */
-export function ProfileDrawer({ id, onClose, onPrev, onNext, position, actions, hit }: { id: number; onClose: () => void; onPrev?: () => void; onNext?: () => void; position?: string; actions?: React.ReactNode; hit?: { keyword_hits?: any[]; highlight?: string[] } }) {
+export function ProfileDrawer({ id, onClose, onPrev, onNext, position, actions, hit, onDeleted }: { id: number; onClose: () => void; onPrev?: () => void; onNext?: () => void; position?: string; actions?: React.ReactNode; hit?: { keyword_hits?: any[]; highlight?: string[] }; onDeleted?: () => void }) {
+  const [del, setDel] = useState(false);
   const { data, error, reload } = useApi(`/persons/${id}`, [id]);
   useEffect(() => {
     const key = (e: KeyboardEvent) => {
@@ -32,8 +34,10 @@ export function ProfileDrawer({ id, onClose, onPrev, onNext, position, actions, 
           </div>
           <div className="row" style={{ gap: 6 }}>
             {actions}
+            {user?.role === 'admin' && <Button small kind="ghost" onClick={() => setDel(true)} title="Delete this profile">Delete</Button>}
             <Link className="btn small" href={`/talent/${id}`} target="_blank">Open full profile</Link>
             <Button small kind="ghost" onClick={onClose} title="Close (Esc)">✕</Button>
+            {del && <DeleteProfiles ids={[id]} onClose={() => setDel(false)} onDone={(r) => { setDel(false); if (r.deleted) { onDeleted?.(); onClose(); } }} />}
           </div>
         </div>
         <div className="drawer-body">

@@ -3,6 +3,7 @@ import { q, one } from '../db/index.js';
 import { roles } from '../lib/auth.js';
 import { llmEnabled, aiOnImport, clearAiCache } from '../lib/llm.js';
 import { relearnSoon } from './learning.js';
+import { deletePersons, deletePreview } from '../lib/personDelete.js';
 import { roleTree, allRoles, reclassifyAll, placeUnplaced, aiClassify, rawCustomRoles, saveCustomRoles, ROLES } from '../lib/roles.js';
 import { scanDuplicates, aiReviewPairs, ruleReviewPairs, clusters, mergePlan, mergeCluster, mergeAllSafe, dismissPairs } from '../lib/dedupe.js';
 import { refreshProfile, aiProfile, groupExperience, buildResumeProfile, buildAllResumeProfiles, experienceWithDetails } from '../lib/profile.js';
@@ -186,10 +187,20 @@ export default async function talentRoutes(app: FastifyInstance) {
   app.post('/quality/keep', { preHandler: canRecruit }, async (req) => { relearnSoon(); return markReal(((req.body as any).ids ?? []).map(Number)); });
   // permanent removal of archived junk (admin only)
   app.post('/quality/erase', { preHandler: roles() }, async (req) => {
-    const ids = ((req.body as any).ids ?? []).map(Number);
-    const ok = (await q(`SELECT id FROM persons WHERE id = ANY($1) AND archived_at IS NOT NULL AND NOT EXISTS (SELECT 1 FROM placements pl WHERE pl.person_id = persons.id)`, [ids])).map((r) => r.id);
-    if (ok.length) { await q('DELETE FROM documents WHERE person_id = ANY($1)', [ok]); await q('DELETE FROM persons WHERE id = ANY($1)', [ok]); }
-    return { erased: ok.length, kept: ids.length - ok.length };
+    const asked = ((req.body as any).ids ?? []).map(Number);
+    const ids = (await q('SELECT id FROM persons WHERE id = ANY($1) AND archived_at IS NOT NULL', [asked])).map((r) => r.id);
+    const r = await deletePersons(ids, { userId: req.user?.id, reason: 'archived junk', blockFiles: true });
+    return { erased: r.deleted, kept: asked.length - r.deleted, files_removed: r.files_removed };
+  });
+
+  // ---------------- delete candidate profiles (admin)
+  app.post('/persons/delete-preview', { preHandler: roles() }, async (req) => deletePreview(((req.body as any)?.ids ?? []).map(Number).filter(Boolean)));
+  app.post('/persons/delete', { preHandler: roles() }, async (req, reply) => {
+    const b = (req.body ?? {}) as any;
+    const ids = (b.ids ?? []).map(Number).filter(Boolean);
+    if (!ids.length) return reply.code(400).send({ error: 'Pick at least one profile' });
+    if (ids.length > 5000) return reply.code(400).send({ error: 'Delete at most 5,000 profiles at a time' });
+    return deletePersons(ids, { userId: req.user?.id, reason: b.reason ? String(b.reason).slice(0, 200) : undefined, blockFiles: b.block_files === true });
   });
 
   // ---------------- Duplicates

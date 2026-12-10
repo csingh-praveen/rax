@@ -6,6 +6,7 @@ import { api, fileUrl, getUser } from '@/lib/api';
 import { Alert, Badge, Button, Card, Empty, Field, Loading, Modal, Page, Tabs, date, dateTime, rate, useAction, useApi, useForm } from '@/lib/ui';
 import { PersonReview } from '@/components/PersonReview';
 import { LinkedInProfile } from '@/components/LinkedInProfile';
+import { DeleteProfiles } from '@/components/DeleteProfiles';
 
 export default function PersonDetail({ params }: { params: Promise<{ id: string }> }) {
   const { id } = use(params);
@@ -16,6 +17,7 @@ export default function PersonDetail({ params }: { params: Promise<{ id: string 
   const [tab, setTab] = useState('profile');
   const [review, setReview] = useState(false);
   const [bank, setBank] = useState(false);
+  const [del, setDel] = useState(false);
   const a = useAction();
   const user = getUser();
   if (error) return <Page title="Profile"><Alert>{error}</Alert></Page>;
@@ -28,7 +30,9 @@ export default function PersonDetail({ params }: { params: Promise<{ id: string 
         <select style={{ width: 150 }} value={p.status} onChange={(e) => set({ status: e.target.value })}>{['candidate', 'active', 'bench', 'alumni', 'do_not_engage'].map((s) => <option key={s} value={s}>{s.replace(/_/g, ' ')}</option>)}</select>
         <select style={{ width: 230 }} value="" onChange={(e) => e.target.value && a.run(async () => { await api('/submissions', { body: { requirement_id: Number(e.target.value), person_id: Number(id) } }); router.push(`/requirements/${e.target.value}`); })}>
           <option value="">Add to requirement…</option>{(reqs.data ?? []).filter((r) => !['filled', 'cancelled'].includes(r.status)).map((r) => <option key={r.id} value={r.id}>{r.client}: {r.title}</option>)}</select>
-        <Button kind="primary" onClick={() => setReview(true)}>{p.needs_review ? 'Review & approve' : 'Edit profile'}</Button></>}>
+        <Button kind="primary" onClick={() => setReview(true)}>{p.needs_review ? 'Review & approve' : 'Edit profile'}</Button>
+        {user?.role === 'admin' && <Button kind="danger" onClick={() => setDel(true)}>Delete</Button>}</>}>
+      {del && <DeleteProfiles ids={[Number(id)]} onClose={() => setDel(false)} onDone={(r) => { setDel(false); if (r.deleted) router.push('/talent'); }} />}
       <Alert>{a.error}</Alert>
       {p.needs_review && <Alert tone="warn">This profile was created automatically and needs a quick check. {data.documents.find((d: any) => d.error)?.error}</Alert>}
       <Tabs value={tab} onChange={setTab} tabs={[{ id: 'profile', label: 'Profile' }, { id: 'docs', label: `Documents (${data.documents.length})` }, { id: 'work', label: `Submissions & assignments` }, { id: 'msgs', label: 'Messages' }]} />

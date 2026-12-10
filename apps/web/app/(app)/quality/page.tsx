@@ -4,6 +4,7 @@ import { api, getUser } from '@/lib/api';
 import { Alert, Badge, Button, Card, Empty, Loading, Page, Stat, Tabs, date, useAction, useApi } from '@/lib/ui';
 import { Avatar } from '@/components/Profile';
 import { ProfileDrawer } from '@/components/ProfileDrawer';
+import { DeleteProfiles } from '@/components/DeleteProfiles';
 import { TaskButton } from '@/components/TaskButton';
 
 const TABS = [{ id: 'junk', label: 'Junk' }, { id: 'suspect', label: 'Doubtful' }, { id: 'archived', label: 'Archived' }, { id: 'verified', label: 'Confirmed real' }];
@@ -15,6 +16,7 @@ export default function QualityPage() {
   const [sel, setSel] = useState<Set<number>>(new Set());
   const [shown, setShown] = useState<number | null>(null);
   const [info, setInfo] = useState<string | null>(null);
+  const [del, setDel] = useState<number[] | null>(null);
   const a = useAction();
   const s = data?.stats;
   const items: any[] = data?.items ?? [];
@@ -45,7 +47,7 @@ export default function QualityPage() {
           {tab !== 'archived' && tab !== 'verified' && <Button small onClick={() => act('/quality/keep', { ids }, (r) => `${r.verified} confirmed as real candidates.`)}>They are real</Button>}
           {s?.ai_enabled && tab !== 'archived' && <Button small kind="ghost" onClick={() => act('/ai/quality', { ids }, (r) => `AI checked ${r.reviewed ?? r.checked ?? ids.length}: ${(r.results ?? []).filter((x: any) => x.quality === 'junk').length} junk, ${(r.results ?? []).filter((x: any) => x.quality !== 'junk').length} real or doubtful.`)}>Ask AI (credits)</Button>}
           {tab === 'archived' && <Button small onClick={() => act('/quality/restore', { ids }, (r) => `Restored ${r.restored}.`)}>Restore</Button>}
-          {tab === 'archived' && isAdmin && <Button small kind="danger" onClick={() => confirm(`Delete ${ids.length} archived record(s) and their files for good?`) && act('/quality/erase', { ids }, (r) => `Deleted ${r.erased}.${r.kept ? ` ${r.kept} kept (linked to assignments).` : ''}`)}>Delete permanently</Button>}
+          {isAdmin && <Button small kind="danger" onClick={() => setDel(ids)}>Delete permanently</Button>}
         </>}>
         {!data ? <Loading /> : !items.length ? <Empty>{tab === 'junk' ? 'No junk found. Run “Check all profiles” after big imports.' : 'Nothing here.'}</Empty> : items.map((x, i) => (
           <div key={x.id} className="li-result" style={{ alignItems: 'flex-start' }}>
@@ -70,6 +72,7 @@ export default function QualityPage() {
             </div>
           </div>))}
       </Card>
+      {del && <DeleteProfiles ids={del} onClose={() => setDel(null)} onDone={(r) => { setDel(null); setSel(new Set()); setInfo(`Deleted ${r.deleted}.${r.kept.length ? ` ${r.kept.length} kept (assignments or payouts).` : ''}`); reload(); }} />}
       {shown !== null && items[shown] && <ProfileDrawer id={items[shown].id} onClose={() => { setShown(null); reload(); }} position={`${shown + 1} of ${items.length}`}
         onPrev={shown > 0 ? () => setShown(shown - 1) : undefined} onNext={shown < items.length - 1 ? () => setShown(shown + 1) : undefined} />}
     </Page>

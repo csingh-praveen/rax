@@ -74,7 +74,7 @@ export function SuggestedCandidates({ requirement, onShortlisted }: { requiremen
           </div>))}
         {res && rows.length < res.total && <div style={{ padding: 16, textAlign: 'center' }}><Button busy={a.busy} onClick={() => load(true)}>Show more ({res.total - rows.length} more)</Button></div>}
       </Card>
-      {open && <ProfileDrawer id={open.id} hit={open} onClose={() => setShown(null)} position={`${shown! + 1} of ${res.total}`}
+      {open && <ProfileDrawer id={open.id} hit={open} onDeleted={() => load()} onClose={() => setShown(null)} position={`${shown! + 1} of ${res.total}`}
         onPrev={shown! > 0 ? () => setShown(shown! - 1) : undefined}
         onNext={shown! < rows.length - 1 ? () => setShown(shown! + 1) : undefined}
         actions={open.in_pipeline ? <Badge tone="green">in pipeline</Badge> : <Button small kind="primary" onClick={() => shortlist([open.id])}>Shortlist</Button>} />}

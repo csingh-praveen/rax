@@ -48,6 +48,12 @@ export async function stageFile(buf: Buffer, filename: string, opts: IngestOptio
   const hash = sha256(buf);
   const fi = interpretPath(opts.sourcePath);
   const folder = { variant: fi.variant, role_folder: fi.roleFolder, role_name: fi.roleName };
+  // a file whose profile was deleted with "don't import again"
+  if (await one('SELECT 1 FROM blocked_files WHERE sha256 = $1', [hash])) {
+    const d = await insert('documents', { filename, mime, storage_path: '', sha256: hash, source: opts.source, source_ref: opts.sourceRef, source_path: opts.sourcePath,
+      import_job_id: opts.importJobId, status: 'duplicate', outcome: 'blocked', file_modified_at: fileModifiedAt, ...folder, error: 'This file belonged to a profile that was deleted; it is not imported again' });
+    return { documentId: d.id, status: 'duplicate' };
+  }
   const dup = await one('SELECT id, person_id FROM documents WHERE sha256 = $1 AND status <> $2 ORDER BY id LIMIT 1', [hash, 'duplicate']);
   if (dup) {
     const d = await insert('documents', {
