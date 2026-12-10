@@ -22,18 +22,21 @@ export interface TemplateData {
   imageFallbackTopRight?: string[];
   /** Text rows added under the last row, unless the template already uses one of `unlessKeys`. */
   appendText?: { lines: string[]; unlessKeys: string[] };
+  /** Filled in with what each output cell was made from (cell ref -> template text/formula and line index), for on-screen editing. */
+  trace?: Map<string, TraceCell>;
 }
+export interface TraceCell { text: string | null; formula: string | null; line: number | null; runs?: string | null }
 
 const PH = /\{\{\s*([\w.]+)\s*\}\}/g;
 const xmlEsc = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
-const xmlUnesc = (s: string) => s.replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&apos;/g, "'").replace(/&#(\d+);/g, (_, d) => String.fromCharCode(Number(d))).replace(/&amp;/g, '&');
+export const xmlUnesc = (s: string) => s.replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&apos;/g, "'").replace(/&#(\d+);/g, (_, d) => String.fromCharCode(Number(d))).replace(/&amp;/g, '&');
 
 export const colToNum = (c: string) => c.split('').reduce((n, ch) => n * 26 + ch.charCodeAt(0) - 64, 0);
 export const numToCol = (n: number) => { let s = ''; while (n > 0) { const m = (n - 1) % 26; s = String.fromCharCode(65 + m) + s; n = Math.floor((n - 1) / 26); } return s; };
 const excelSerial = (d: Date) => (Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate()) - Date.UTC(1899, 11, 30)) / 864e5;
 
-interface Cell { col: number; attrs: string; inner: string }
-interface Row { r: number; attrs: string; cells: Cell[] }
+export interface Cell { col: number; attrs: string; inner: string }
+export interface Row { r: number; attrs: string; cells: Cell[] }
 
 // ---------------------------------------------------------------- reference shifting
 /** Shift row numbers >= `at` by `n` in a formula (strings and function names untouched). */
@@ -54,7 +57,7 @@ export function offsetFormula(f: string, delta: number): string {
 const shiftRef = (ref: string, at: number, n: number) => ref.replace(/([A-Z]{1,3})(\d+)/g, (m, c, r) => `${c}${Number(r) >= at ? Number(r) + n : r}`);
 
 // ---------------------------------------------------------------- sheet parsing
-function parseRows(sheetData: string): Row[] {
+export function parseRows(sheetData: string): Row[] {
   const rows: Row[] = [];
   for (const m of sheetData.matchAll(/<row\b([^>]*?)(?:\/>|>([\s\S]*?)<\/row>)/g)) {
     const r = Number(/\br="(\d+)"/.exec(m[1])![1]);
@@ -77,14 +80,14 @@ function serializeRows(rows: Row[]): string {
     return cells ? `<row${attrs}>${cells}</row>` : `<row${attrs}/>`;
   }).join('');
 }
-const attr = (attrs: string, name: string) => new RegExp(`\\b${name}="([^"]*)"`).exec(attrs)?.[1];
+export const attr = (attrs: string, name: string) => new RegExp(`\\b${name}="([^"]*)"`).exec(attrs)?.[1];
 const setAttr = (attrs: string, name: string, value: string | null) => {
   const re = new RegExp(`\\s${name}="[^"]*"`);
   if (value === null) return attrs.replace(re, '');
   return re.test(attrs) ? attrs.replace(re, ` ${name}="${value}"`) : `${attrs} ${name}="${value}"`;
 };
 
-function cellText(c: Cell, shared: string[]): string | null {
+export function cellText(c: Cell, shared: string[]): string | null {
   const t = attr(c.attrs, 't');
   if (t === 's') { const v = /<v>(\d+)<\/v>/.exec(c.inner); return v ? shared[Number(v[1])] ?? '' : ''; }
   if (t === 'inlineStr') return xmlUnesc([...c.inner.matchAll(/<t[^>]*>([\s\S]*?)<\/t>/g)].map((x) => x[1]).join(''));
@@ -92,7 +95,7 @@ function cellText(c: Cell, shared: string[]): string | null {
   const v = /<v>([\s\S]*?)<\/v>/.exec(c.inner);
   return v ? xmlUnesc(v[1]) : null;
 }
-const cellFormula = (c: Cell) => { const f = /<f(?:\s[^>]*)?>([\s\S]*?)<\/f>/.exec(c.inner); return f ? xmlUnesc(f[1]) : null; };
+export const cellFormula = (c: Cell) => { const f = /<f(?:\s[^>]*)?>([\s\S]*?)<\/f>/.exec(c.inner); return f ? xmlUnesc(f[1]) : null; };
 const hasContent = (c: Cell) => /<(v|f|is)[\s>]/.test(c.inner);
 
 /** Expand shared formulas so every formula cell carries its own text (safe to move and fill). */
@@ -140,7 +143,7 @@ function writeCell(c: Cell, text: string | null, formula: string | null, vars: (
 }
 
 // ---------------------------------------------------------------- package helpers
-async function firstSheetPath(zip: JSZip) {
+export async function firstSheetPath(zip: JSZip) {
   const wb = await zip.file('xl/workbook.xml')!.async('string');
   const rid = /<sheet\b[^>]*r:id="([^"]+)"/.exec(wb)![1];
   const rels = await zip.file('xl/_rels/workbook.xml.rels')!.async('string');
@@ -148,7 +151,7 @@ async function firstSheetPath(zip: JSZip) {
   return 'xl/' + target![1].replace(/^\/?xl\//, '').replace(/^\//, '');
 }
 let sharedRaw: string[] = [];
-async function sharedStrings(zip: JSZip): Promise<string[]> {
+export async function sharedStrings(zip: JSZip): Promise<string[]> {
   const f = zip.file('xl/sharedStrings.xml');
   if (!f) { sharedRaw = []; return []; }
   const s = await f.async('string');
@@ -163,8 +166,8 @@ function cellRuns(c: Cell): string | null {
   else if (t === 'inlineStr') raw = /<is>([\s\S]*?)<\/is>/.exec(c.inner)?.[1];
   return raw && /<r>/.test(raw) ? raw.replace(/<rPh\b[\s\S]*?<\/rPh>|<phoneticPr\b[^>]*\/>/g, '') : null;
 }
-const relsPathFor = (p: string) => p.replace(/([^/]+)$/, '_rels/$1.rels');
-async function relTargets(zip: JSZip, partPath: string, typeSuffix: string): Promise<string[]> {
+export const relsPathFor = (p: string) => p.replace(/([^/]+)$/, '_rels/$1.rels');
+export async function relTargets(zip: JSZip, partPath: string, typeSuffix: string): Promise<string[]> {
   const rels = zip.file(relsPathFor(partPath));
   if (!rels) return [];
   const xml = await rels.async('string');
@@ -269,9 +272,9 @@ export async function fillTemplate(buf: Buffer, data: TemplateData): Promise<Buf
         }
       }
       const vars = (k: string) => (k.startsWith('line.') ? line[k.slice(5)] : data.fields[k]);
-      for (const c of row.cells) writeCell(c, cellText(c, shared), cellFormula(c), vars);
+      for (const c of row.cells) { const t = cellText(c, shared), f = cellFormula(c); data.trace?.set(`${numToCol(c.col)}${r}`, { text: t, formula: f, line: i, runs: cellRuns(c) }); writeCell(c, t, f, vars); }
     });
-    if (!lines.length) for (const c of proto.cells) writeCell(c, cellText(c, shared), cellFormula(c), () => null);
+    if (!lines.length) for (const c of proto.cells) { data.trace?.set(`${numToCol(c.col)}${proto.r}`, { text: null, formula: null, line: null }); writeCell(c, cellText(c, shared), cellFormula(c), () => null); }
     tail = tail.replace(/<mergeCells count="\d+"/, () => `<mergeCells count="${(tail.match(/<mergeCell ref=/g) ?? []).length}"`);
   }
   // header and footer placeholders everywhere else
@@ -283,7 +286,9 @@ export async function fillTemplate(buf: Buffer, data: TemplateData): Promise<Buf
     const text = cellText(c, shared);
     const only = text ? /^\s*\{\{\s*([\w.]+)\s*\}\}\s*$/.exec(text) : null;
     if (only && data.images && only[1] in data.images) { anchors.push({ key: only[1], col: c.col - 1, row: row.r - 1 }); c.attrs = setAttr(c.attrs, 't', null); c.inner = ''; continue; }
-    writeCell(c, text, cellFormula(c), (k) => data.fields[k]);
+    const formula = cellFormula(c);
+    data.trace?.set(`${numToCol(c.col)}${row.r}`, { text, formula, line: null, runs: cellRuns(c) });
+    writeCell(c, text, formula, (k) => data.fields[k]);
   }
   const contentCols = rows.flatMap((row) => row.cells.filter(hasContent).map((c) => c.col));
   const lastCol = contentCols.length ? Math.max(...contentCols) : 6, firstCol = contentCols.length ? Math.min(...contentCols) : 1;

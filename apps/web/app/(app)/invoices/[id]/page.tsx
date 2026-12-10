@@ -20,6 +20,7 @@ export default function InvoiceDetail({ params }: { params: Promise<{ id: string
     <Page title={`Invoice ${i.number}`} subtitle={<><Link href={`/clients/${i.client_id}`}>{i.client}</Link> · {date(i.period_start)} – {date(i.period_end)} {i.po_number && `· PO ${i.po_number}`}</>}
       actions={<>
         <Badge>{i.status}</Badge>
+        <Link className="btn" href={`/invoices/${id}/edit`}>{['draft', 'issued'].includes(i.status) && i.einv_status !== 'registered' && !(i.amount_received > 0) ? 'Edit invoice' : 'View as printed'}</Link>
         <a className="btn" href={fileUrl(`/invoices/${id}/xlsx`)}>Download Excel</a>
         <a className="btn" href={fileUrl(`/invoices/${id}/pdf`)} target="_blank" rel="noreferrer">PDF</a>
         {i.status === 'draft' && <Button kind="primary" busy={a.busy} onClick={() => a.run(async () => { await api(`/invoices/${id}/issue`, { body: {} }); reload(); })}>Issue invoice</Button>}

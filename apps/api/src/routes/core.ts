@@ -1,3 +1,4 @@
+import { protectBeforeMasterUpdate } from '../lib/invoiceEdit.js';
 import type { FastifyInstance } from 'fastify';
 import { q, one, insert, update } from '../db/index.js';
 import { checkPassword, hashPassword, signUser, roles } from '../lib/auth.js';
@@ -33,7 +34,10 @@ export default async function coreRoutes(app: FastifyInstance) {
 
   app.get('/system/errors', { preHandler: roles() }, async () => (await import('../lib/errlog.js')).recentErrors());
   app.get('/settings', async () => ({ company: await getSettings(), integrations: integrationStatus(), templates: Object.entries(TEMPLATES).map(([k, t]) => ({ key: k, whatsapp_template: t.wa, text: t.text })) }));
-  app.put('/settings', { preHandler: roles() }, async (req) => saveSettings(req.body as any));
+  app.put('/settings', { preHandler: roles() }, async (req) => {
+    await protectBeforeMasterUpdate('settings', null, req.body as any); // issued invoices keep the company and bank details they were sent with
+    return saveSettings(req.body as any);
+  });
 
   app.get('/dashboard', async () => {
     const [counts] = await q(`SELECT

@@ -727,3 +727,74 @@ test('timesheet files from clients: read four real layouts, match contractors, i
   assert.equal(sent.status, 'submitted'); assert.equal(sent.totals.days_worked, 21); assert.equal(Number(sent.billable_days), 22);
   assert.equal((await app.inject({ method: 'GET', url: `/public/approve/${signLink('approve', ts2.id, 5)}` })).json().days.length, 31);
 });
+
+test('invoice editor: page laid out like the template, changes on this invoice or written back to the master, issued invoices keep what was sent', async () => {
+  const invs = (await db.q(`SELECT DISTINCT i.id, p.full_name FROM invoices i JOIN invoice_lines l ON l.invoice_id = i.id JOIN placements pl ON pl.id = l.placement_id JOIN persons p ON p.id = pl.person_id WHERE i.client_id = $1`, [ctx.client.id]));
+  const invOf = (name: string) => invs.find((r: any) => r.full_name === name)!.id;
+  const mannoj = invOf('Mannoj Kumar Modi'), arun = invOf('Arun Kakkar');
+  await call('POST', `/invoices/${arun}/issue`);
+
+  let ed = (await call('GET', `/invoices/${mannoj}/editor`)).body;
+  assert.equal(ed.editable, true);
+  assert.equal(ed.fields.client_name.master.kind, 'client');
+  assert.equal(ed.fields.company_name.master.kind, 'settings');
+  assert.ok(ed.layout.cells.some((c: any) => c.tpl === '{{client_name}}'));
+  assert.ok(ed.layout.cells.some((c: any) => c.f && /^ROUND\(K17\*L17,2\)$/.test(c.f) && c.line === 0));
+  assert.ok(ed.layout.cols.length >= 13 && ed.layout.shapes.some((s: any) => s.kind === 'pic'));
+  const line = ed.lines[0];
+  assert.equal(line.values.base, 21); assert.equal(line.values.qty, 21); assert.equal(line.masters.rate.kind, 'placement');
+  // more lines than the template has rows: the layout grows
+  const big = (await call('POST', `/invoices/${mannoj}/editor/layout`, { lines: 7 })).body.layout;
+  assert.ok(big.rows.length > ed.layout.rows.length);
+  assert.ok(big.cells.some((c: any) => c.line === 6));
+
+  const oldCompany = (await call('GET', '/settings')).body.company.company_name;
+  assert.equal((await db.one('SELECT einv_status FROM invoices WHERE id = $1', [ctx.inv.id]))!.einv_status, 'registered'); // IRN on the IRP
+  const r = await call('PUT', `/invoices/${mannoj}/editor`, {
+    fields: { client_name: 'Dentsu Override Pvt Ltd', company_name: 'Vermis Labs Pvt Ltd', po_number: 'PO-7781' },
+    lines: [{ id: line.id, values: { ...line.values, qty: 20, rate: 220000 } }, { values: { description: 'Laptop reimbursement', billing_note: 'Laptop reimbursement', uom: 'Unit', base: 1, rate: 5000, qty: 1 } }],
+    master: ['field:company_name', `line:${line.id}:rate`],
+  });
+  assert.equal(r.status, 200, JSON.stringify(r.body));
+  // 2,20,000 / 21 x 20 = 2,09,523.81, plus 5,000
+  assert.equal(r.body.totals.subtotal, 214523.81);
+  assert.equal(r.body.totals.total, Math.round((214523.81 + r.body.totals.cgst + r.body.totals.sgst + r.body.totals.igst) * 100) / 100);
+  assert.ok(r.body.masterUpdates.some((m: string) => /Company settings/.test(m)));
+  assert.ok(r.body.protectedInvoices >= 1);
+  ed = r.body.editor;
+  assert.equal(ed.fields.client_name.value, 'Dentsu Override Pvt Ltd'); assert.equal(ed.fields.client_name.changed, true);
+  assert.equal(ed.fields.company_name.changed, false);
+  assert.equal(ed.lines.length, 2); assert.equal(ed.lines[0].values.amount, 209523.81); assert.deepEqual(ed.lines[0].changed, ['qty']);
+  assert.equal(ed.history.length, 1);
+
+  // masters: assignment rate and company name updated; client name not
+  assert.equal(Number((await db.one('SELECT bill_rate FROM placements WHERE id = (SELECT placement_id FROM invoice_lines WHERE id = $1)', [line.id]))!.bill_rate), 220000);
+  assert.equal((await call('GET', '/settings')).body.company.company_name, 'Vermis Labs Pvt Ltd');
+  assert.notEqual((await db.one('SELECT legal_name, name FROM clients WHERE id = $1', [ctx.client.id]))!.legal_name, 'Dentsu Override Pvt Ltd');
+  // the e-invoice registered on the IRP keeps the company name it was registered with; other invoices follow the master
+  assert.equal((await db.one('SELECT overrides FROM invoices WHERE id = $1', [ctx.inv.id]))!.overrides.company_name, oldCompany);
+  assert.equal((await db.one('SELECT overrides FROM invoices WHERE id = $1', [arun]))!.overrides.company_name, undefined);
+  const sheetOf = async (id: number) => (await JSZip.loadAsync((await app.inject({ method: 'GET', url: `/invoices/${id}/xlsx`, headers: H() })).rawPayload)).file('xl/worksheets/sheet1.xml')!.async('string');
+  const sm = await sheetOf(mannoj);
+  assert.match(sm, /Dentsu Override Pvt Ltd/); assert.match(sm, /Laptop reimbursement/); assert.match(sm, /PO-7781|>220000</);
+  // the e-invoice uses the name on the invoice
+  const { buildEInvoice } = await import('../src/lib/einvoice.js');
+  assert.equal((await buildEInvoice(mannoj)).payload.BuyerDtls.LglNm, 'Dentsu Override Pvt Ltd');
+
+  // renaming the client from the client page: an open invoice follows it, this invoice keeps its own name
+  await call('PATCH', `/clients/${ctx.client.id}`, { legal_name: 'Renamed Client Ltd' });
+  assert.equal((await call('GET', `/invoices/${arun}/editor`)).body.fields.client_name.value, 'Renamed Client Ltd');
+  assert.equal((await call('GET', `/invoices/${mannoj}/editor`)).body.fields.client_name.value, 'Dentsu Override Pvt Ltd');
+
+  // remove the added line; a removed timesheet line makes the timesheet billable again
+  ed = (await call('GET', `/invoices/${mannoj}/editor`)).body;
+  const r2 = (await call('PUT', `/invoices/${mannoj}/editor`, { lines: [{ id: ed.lines[0].id, values: {} }] })).body;
+  assert.equal(r2.totals.subtotal, 209523.81);
+  // checks
+  assert.match((await call('PUT', `/invoices/${mannoj}/editor`, { fields: { invoice_number: (await db.one('SELECT number FROM invoices WHERE id = $1', [arun]))!.number } })).body.error, /already used/);
+  assert.match((await call('PUT', `/invoices/${mannoj}/editor`, { lines: [] })).body.error, /at least one line/);
+  // a paid invoice cannot be edited
+  const paid = (await call('GET', `/invoices/${ctx.inv.id}/editor`)).body;
+  assert.equal(paid.editable, false); assert.match(paid.lock, /paid/);
+  assert.equal((await call('PUT', `/invoices/${ctx.inv.id}/editor`, { fields: { po_number: 'X' } })).status, 400);
+});

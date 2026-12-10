@@ -8,15 +8,8 @@ import { qrDataUrl } from './einvoice.js';
 const r2 = (n: number) => Math.round(n * 100) / 100;
 export const inr = (n: number) => `₹${Number(n).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 
-/** Intra-state supply -> CGST + SGST; inter-state -> IGST. State code = first two digits of GSTIN.
- *  SEZ and exports are always inter-state (IGST), and nil when supplied under LUT (without payment of tax). */
-export function gstSplit(subtotal: number, clientState: string | null, companyState: string, rate: number, supplyType = 'B2B') {
-  if (supplyType === 'SEZWOP' || supplyType === 'EXPWOP') return { cgst: 0, sgst: 0, igst: 0 };
-  const tax = r2(subtotal * rate / 100);
-  if (supplyType !== 'B2B' && supplyType !== 'DEXP') return { cgst: 0, sgst: 0, igst: tax };
-  if (clientState && clientState === companyState) return { cgst: r2(tax / 2), sgst: r2(tax - r2(tax / 2)), igst: 0 };
-  return { cgst: 0, sgst: 0, igst: tax };
-}
+export { gstSplit } from './invoiceData.js';
+import { gstSplit, applyOverrides, lineAmount } from './invoiceData.js';
 
 export function financialYear(d: Date) {
   const y = d.getUTCFullYear(), m = d.getUTCMonth();
@@ -32,7 +25,8 @@ export function timesheetLines(ts: any, pl: any, rate: number, otMultiplier = 1.
     return lines;
   }
   const fraction = Number(ts.billable_days) > 0 ? Number(ts.days_worked) / Number(ts.billable_days) : 0;
-  return [{ description: `${pl.full_name} – ${pl.role_title} – ${periodLabel(ts.period_start)} (${ts.days_worked}/${ts.billable_days} days)`, qty: r2(fraction), unit: 'month', rate, amount: r2(fraction * rate), kind: 'base' }];
+  // same arithmetic as the invoice template: ROUND(monthly rate / working days × days billed, 2)
+  return [{ description: `${pl.full_name} – ${pl.role_title} – ${periodLabel(ts.period_start)} (${ts.days_worked}/${ts.billable_days} days)`, qty: Math.round(fraction * 10000) / 10000, unit: 'month', rate, amount: lineAmount(rate, Number(ts.billable_days), Number(ts.days_worked)), kind: 'base' }];
 }
 
 /** Invoice number from the format in Settings, e.g. {prefix}/{fy_short}/{seq:3} -> SD/26-27/038. */
@@ -172,9 +166,9 @@ export async function sendInvoiceReminder(invoiceId: number) {
 }
 
 export async function invoiceHtml(id: number) {
-  const s = await getSettings();
-  const inv = await one(`SELECT i.*, c.name AS client, c.legal_name, c.gstin, c.billing_address FROM invoices i JOIN clients c ON c.id = i.client_id WHERE i.id = $1`, [id]);
-  if (!inv) throw new Error('invoice not found');
+  const raw = await one(`SELECT i.*, c.name AS client, c.legal_name, c.gstin, c.billing_address FROM invoices i JOIN clients c ON c.id = i.client_id WHERE i.id = $1`, [id]);
+  if (!raw) throw new Error('invoice not found');
+  const { inv, s } = applyOverrides(raw, await getSettings()); // values changed on this invoice only
   const lines = await q('SELECT * FROM invoice_lines WHERE invoice_id = $1 ORDER BY id', [id]);
   const e = (v: any) => String(v ?? '').replace(/[&<>"]/g, (ch) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[ch]!));
   const row = (l: any) => `<tr><td>${e(l.description)}</td><td>${s.sac_code}</td><td class=n>${l.qty} ${e(l.unit)}</td><td class=n>${inr(l.rate)}</td><td class=n>${inr(l.amount)}</td></tr>`;

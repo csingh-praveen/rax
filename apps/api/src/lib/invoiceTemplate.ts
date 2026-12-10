@@ -10,18 +10,12 @@ import { getSettings } from './settings.js';
 import { saveFile, readFile } from './storage.js';
 import { qrPng } from './einvoice.js';
 import { fillTemplate, sanitizeTemplate, listPlaceholders, inrInWords, type Value } from './xlsxTemplate.js';
+import { loadInvoiceState, dmy, type InvoiceState } from './invoiceData.js';
 
 const run = promisify(execFile);
 export const BUILTIN_TEMPLATE = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../templates/invoice-master.xlsx');
 
-export const GST_STATES: Record<string, string> = {
-  '01': 'Jammu and Kashmir', '02': 'Himachal Pradesh', '03': 'Punjab', '04': 'Chandigarh', '05': 'Uttarakhand', '06': 'Haryana', '07': 'Delhi',
-  '08': 'Rajasthan', '09': 'Uttar Pradesh', '10': 'Bihar', '11': 'Sikkim', '12': 'Arunachal Pradesh', '13': 'Nagaland', '14': 'Manipur',
-  '15': 'Mizoram', '16': 'Tripura', '17': 'Meghalaya', '18': 'Assam', '19': 'West Bengal', '20': 'Jharkhand', '21': 'Odisha', '22': 'Chhattisgarh',
-  '23': 'Madhya Pradesh', '24': 'Gujarat', '26': 'Dadra and Nagar Haveli and Daman and Diu', '27': 'Maharashtra', '29': 'Karnataka', '30': 'Goa',
-  '31': 'Lakshadweep', '32': 'Kerala', '33': 'Tamil Nadu', '34': 'Puducherry', '35': 'Andaman and Nicobar Islands', '36': 'Telangana',
-  '37': 'Andhra Pradesh', '38': 'Ladakh', '97': 'Other Territory', '96': 'Outside India',
-};
+export { GST_STATES, addressLines } from './invoiceData.js';
 
 /** Everything a template can use. Shown on the Settings screen as the placeholder reference. */
 export const PLACEHOLDER_HELP: { key: string; label: string }[] = [
@@ -62,73 +56,25 @@ export const PLACEHOLDER_HELP: { key: string; label: string }[] = [
 const toDate = (d: any): Date | null => (d ? new Date(String(d).slice(0, 10) + 'T00:00:00Z') : null);
 const MON = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 const monYear = (d: Date) => `${MON[d.getUTCMonth()]} ${d.getUTCFullYear()}`;
-const dmy = (d: Date | null) => (d ? `${String(d.getUTCDate()).padStart(2, '0')}-${MON[d.getUTCMonth()]}-${d.getUTCFullYear()}` : '');
 
-export function addressLines(addr: string | null | undefined, n = 3): string[] {
-  const text = String(addr ?? '').trim();
-  let parts = text.split(/\r?\n/).map((s) => s.trim()).filter(Boolean);
-  if (parts.length === 1) {
-    const segs = text.split(/,\s*/).filter(Boolean);
-    if (segs.length > 1) {
-      const per = Math.ceil(segs.length / n);
-      parts = Array.from({ length: n }, (_, i) => segs.slice(i * per, (i + 1) * per)).filter((g) => g.length)
-        .map((g, i, all) => g.join(', ') + (i < all.length - 1 ? ',' : ''));
-    }
-  }
-  if (parts.length > n) parts = [...parts.slice(0, n - 1), parts.slice(n - 1).join(', ')];
-  while (parts.length < n) parts.push('');
-  return parts;
+/** Placeholder values for an invoice: the template's {{fields}} and one {{line.…}} set per line. */
+export function templateValues(st: InvoiceState) {
+  const DATE_KEYS = ['invoice_date', 'due_date', 'period_start', 'period_end'];
+  const fields: Record<string, Value> = {};
+  for (const [k, v] of Object.entries(st.fields)) fields[k] = DATE_KEYS.includes(k) ? toDate(v) : v;
+  const lines = st.lines.map((l, i) => ({ ...l.values, no: i + 1, doj: dmy(l.values.doj) }));
+  return { fields, lines };
 }
 
 export async function invoiceTemplateData(id: number) {
-  const s = await getSettings();
-  const inv = await one(`SELECT i.*, c.name AS client, c.legal_name, c.gstin, c.pan, c.state_code, c.billing_address, c.invoice_template_id
-    FROM invoices i JOIN clients c ON c.id = i.client_id WHERE i.id = $1`, [id]);
-  if (!inv) throw new Error('invoice not found');
-  const rows = await q(`SELECT l.*, ts.days_worked, ts.billable_days, ts.hours, ts.ot_hours, ts.period_start AS ts_start,
-      pl.start_date, pl.role_title, pl.rate_unit, p.full_name
-    FROM invoice_lines l LEFT JOIN timesheets ts ON ts.id = l.timesheet_id LEFT JOIN placements pl ON pl.id = l.placement_id
-    LEFT JOIN persons p ON p.id = pl.person_id WHERE l.invoice_id = $1 ORDER BY l.id`, [id]);
-  const period = toDate(inv.period_start)!;
-  const label = monYear(period);
-  const lines = rows.map((l, i) => {
-    const month = l.ts_start ? monYear(toDate(l.ts_start)!) : label;
-    const common = { no: i + 1, contractor: l.full_name ?? '', role: l.role_title ?? '', doj: dmy(toDate(l.start_date)), description: l.description, amount: Number(l.amount) };
-    if (l.timesheet_id && l.unit === 'month') return { ...common, uom: 'Working Days', base: Number(l.billable_days), rate: Number(l.rate), qty: Number(l.days_worked), billing_note: `Billing for the month of ${month}` };
-    if (l.timesheet_id && l.kind === 'overtime') return { ...common, uom: 'OT Hours', base: 1, rate: Number(l.rate), qty: Number(l.qty), billing_note: `Overtime for the month of ${month}` };
-    if (l.timesheet_id) return { ...common, uom: 'Hours', base: 1, rate: Number(l.rate), qty: Number(l.qty), billing_note: `Billing for the month of ${month}` };
-    return { ...common, uom: l.unit ?? '', base: 1, rate: Number(l.rate), qty: Number(l.qty), billing_note: l.description };
-  });
-  const monthly = lines.some((l) => l.uom === 'Working Days') || !lines.length;
-  const intra = Number(inv.igst) === 0 && Number(inv.cgst) + Number(inv.sgst) > 0;
-  const state = (inv.state_code ?? String(inv.gstin ?? '').slice(0, 2)) || null;
-  const addr = addressLines(inv.billing_address);
-  const fields: Record<string, Value> = {
-    invoice_number: inv.number, invoice_date: toDate(inv.issue_date), due_date: toDate(inv.due_date),
-    period_label: label, period_start: toDate(inv.period_start), period_end: toDate(inv.period_end), po_number: inv.po_number ?? '',
-    client_name: inv.legal_name || inv.client, client_address: addr.filter(Boolean).join(' '),
-    client_address_1: addr[0], client_address_2: addr[1], client_address_3: addr[2],
-    client_gstin: inv.gstin ?? '', client_pan: inv.pan ?? (inv.gstin ? String(inv.gstin).slice(2, 12) : ''),
-    place_of_supply: state ? GST_STATES[state] ?? state : '',
-    reverse_charge: 'No', // forward charge: you charge and pay the GST (the e-invoice says RegRev N)
-    company_name: s.company_name, company_address: s.company_address, company_gstin: s.company_gstin,
-    company_pan: s.company_pan || (s.company_gstin ? s.company_gstin.slice(2, 12) : ''),
-    sac_code: s.sac_code, service_description: s.service_description,
-    tax1_label: intra ? `CGST ${s.gst_rate / 2}%` : `IGST ${s.gst_rate}%`, tax1_rate: intra ? s.gst_rate / 2 : s.gst_rate,
-    tax2_label: intra ? `SGST ${s.gst_rate / 2}%` : '', tax2_rate: intra ? s.gst_rate / 2 : null,
-    subtotal: Number(inv.subtotal), cgst: Number(inv.cgst), sgst: Number(inv.sgst), igst: Number(inv.igst), total: Number(inv.total),
-    total_in_words: inrInWords(Number(inv.total)),
-    bank_name: s.bank_name, bank_account: s.bank_account, bank_ifsc: s.bank_ifsc,
-    col_base: monthly ? `No. of working days - ${label}` : 'Billing Unit (hours)',
-    col_rate: monthly ? 'Monthly Rate \n(in INR)' : 'Hourly Rate \n(in INR)',
-    col_unit_rate: monthly ? 'Per Day Rate \n(in INR)' : 'Rate per Hour \n(in INR)',
-    col_qty: monthly ? 'No. of Days Billed' : 'No. of Hours Billed',
-  };
+  const st = await loadInvoiceState(id);
+  const { inv } = st;
+  const { fields, lines } = templateValues(st);
   const e = inv.einv_status === 'registered' && inv.irn ? await one('SELECT signed_qr FROM invoice_einvoice WHERE invoice_id = $1', [id]) : null;
   const ack = inv.ack_date ? new Date(inv.ack_date) : null;
   const ackText = ack ? ack.toLocaleString('en-IN', { timeZone: 'Asia/Kolkata', day: '2-digit', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit', hour12: false }) : '';
   Object.assign(fields, { irn: e ? inv.irn : '', ack_no: e ? inv.ack_no ?? '' : '', ack_date: e ? ackText : '' });
-  return { inv, fields, lines, signedQr: (e?.signed_qr as string | undefined) ?? null };
+  return { inv: { ...inv, client_id: inv.client_id }, fields, lines, signedQr: (e?.signed_qr as string | undefined) ?? null, state: st };
 }
 
 /** Client's own template if set, else the master. */

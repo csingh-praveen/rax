@@ -11,7 +11,7 @@ import QRCode from 'qrcode';
 import JSZip from 'jszip';
 import { q, one } from '../db/index.js';
 import { getSettings } from './settings.js';
-import { GST_STATES } from './invoiceTemplate.js';
+import { GST_STATES, applyOverrides } from './invoiceData.js';
 
 const r2 = (n: number) => Math.round((n + Number.EPSILON) * 100) / 100;
 const r3 = (n: number) => Math.round((n + Number.EPSILON) * 1000) / 1000;
@@ -89,10 +89,10 @@ export const cancelBy = (ackDate: any) => (ackDate ? new Date(new Date(ackDate).
 
 // ---------------------------------------------------------------- building the INV-01 JSON
 export async function buildEInvoice(invoiceId: number) {
-  const s: any = await getSettings();
-  const inv = await one(`SELECT i.*, c.name AS client, c.legal_name, c.gstin, c.state_code, c.billing_address, c.billing_city, c.billing_pincode, c.gst_supply_type
+  const raw = await one(`SELECT i.*, c.name AS client, c.legal_name, c.gstin, c.state_code, c.billing_address, c.billing_city, c.billing_pincode, c.gst_supply_type
     FROM invoices i JOIN clients c ON c.id = i.client_id WHERE i.id = $1`, [invoiceId]);
-  if (!inv) throw new Error('invoice not found');
+  if (!raw) throw new Error('invoice not found');
+  const { inv, s } = applyOverrides(raw, await getSettings()) as { inv: any; s: any }; // values changed on this invoice only
   const lines = await q('SELECT * FROM invoice_lines WHERE invoice_id = $1 ORDER BY id', [invoiceId]);
   const errors: Issue[] = [], warnings: Issue[] = [];
   const err = (field: string, message: string, fix?: Issue['fix']) => errors.push({ field, message, fix });

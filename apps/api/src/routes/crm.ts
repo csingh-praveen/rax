@@ -1,3 +1,4 @@
+import { protectBeforeMasterUpdate } from '../lib/invoiceEdit.js';
 import type { FastifyInstance } from 'fastify';
 import { createPlacement, checkDirectPlacement } from '../lib/hr.js';
 import { getSettings } from '../lib/settings.js';
@@ -58,7 +59,12 @@ export default async function crmRoutes(app: FastifyInstance) {
   });
 
   app.post('/clients', { preHandler: canEdit }, async (req) => insert('clients', withState(pick(req.body, CLIENT_FIELDS))));
-  app.patch('/clients/:id', { preHandler: canEdit }, async (req) => update('clients', Number((req.params as any).id), withState(pick(req.body, CLIENT_FIELDS))));
+  app.patch('/clients/:id', { preHandler: canEdit }, async (req) => {
+    const id = Number((req.params as any).id);
+    const patch = withState(pick(req.body, CLIENT_FIELDS));
+    await protectBeforeMasterUpdate('client', id, patch); // issued invoices keep the name, GSTIN and address they were sent with
+    return update('clients', id, patch);
+  });
 
   app.post('/contacts', { preHandler: roles('account_manager', 'recruiter') }, async (req) => insert('contacts', pick(req.body, CONTACT_FIELDS)));
   app.patch('/contacts/:id', { preHandler: roles('account_manager', 'recruiter') }, async (req) => update('contacts', Number((req.params as any).id), pick(req.body, CONTACT_FIELDS)));

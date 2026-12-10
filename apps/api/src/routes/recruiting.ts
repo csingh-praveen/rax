@@ -1,3 +1,4 @@
+import { protectBeforeMasterUpdate } from '../lib/invoiceEdit.js';
 import type { FastifyInstance } from 'fastify';
 import { q, one, insert, update } from '../db/index.js';
 import { listBlockedFiles, unblockFiles } from '../lib/personDelete.js';
@@ -182,6 +183,7 @@ export default async function recruitingRoutes(app: FastifyInstance) {
     const patch: any = { ...pick(b, PERSON_FIELDS), updated_at: new Date() };
     if (b.work_mode_verified) patch.work_mode_verified_at = new Date();
     if (b.consent_status === 'given') patch.consent_at = new Date();
+    if ('full_name' in patch) await protectBeforeMasterUpdate('person', id, { full_name: patch.full_name }); // issued invoices keep the name they were sent with
     const p = await update('persons', id, patch);
     if (Array.isArray(b.skills)) {
       for (const s of b.skills) await q(`INSERT INTO person_skills (person_id, skill, months, source, confidence) VALUES ($1,$2,$3,'manual',1)

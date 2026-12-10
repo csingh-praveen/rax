@@ -8,6 +8,7 @@ import { saveFile, readFile } from '../lib/storage.js';
 import { periodLabel } from '../lib/hr.js';
 import { getSettings } from '../lib/settings.js';
 import { buildEInvoice, einvoiceInfo, markExported, readIrpFile, importIrpResults, saveRegistration, recordCancellation, decodeSigned, parseIrpDate, qrPng, CANCEL_REASONS, SUPPLY_TYPES } from '../lib/einvoice.js';
+import { invoiceEditor, editorLayout, saveInvoiceEdit, protectBeforeMasterUpdate } from '../lib/invoiceEdit.js';
 import { renderInvoiceXlsx, renderInvoicePdf, listTemplates, uploadTemplate, setMaster, deleteTemplate, previewTemplate, templateBytes, templateFor, PLACEHOLDER_HELP, templateWarnings } from '../lib/invoiceTemplate.js';
 
 const XLSX = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
@@ -45,6 +46,7 @@ export default async function deliveryRoutes(app: FastifyInstance) {
       if (!pl || !k) return reply.code(404).send({ error: 'Not found' });
       if (k.client_id !== pl.client_id) return reply.code(400).send({ error: `Contract "${k.name}" belongs to another client` });
     }
+    await protectBeforeMasterUpdate('placement', id, body); // issued invoices keep the role and joining date they were sent with
     return update('placements', id, body);
   });
 
@@ -154,6 +156,18 @@ export default async function deliveryRoutes(app: FastifyInstance) {
     const id = Number((req.params as any).id);
     const invoice = await one(`SELECT i.*, c.name AS client, c.gstin FROM invoices i JOIN clients c ON c.id = i.client_id WHERE i.id = $1`, [id]);
     return { invoice, lines: await q('SELECT * FROM invoice_lines WHERE invoice_id = $1 ORDER BY id', [id]), payments: await q('SELECT * FROM payments WHERE invoice_id = $1 ORDER BY paid_on', [id]) };
+  });
+  // ---- on-screen editing, laid out like the invoice template
+  app.get('/invoices/:id/editor', { preHandler: fin }, async (req, reply) => {
+    try { return await invoiceEditor(Number((req.params as any).id)); } catch (e: any) { return reply.code(404).send({ error: e.message }); }
+  });
+  app.post('/invoices/:id/editor/layout', { preHandler: fin }, async (req) => editorLayout(Number((req.params as any).id), Math.min(500, Math.max(0, Number((req.body as any)?.lines ?? 0)))));
+  app.put('/invoices/:id/editor', { preHandler: fin }, async (req, reply) => {
+    const id = Number((req.params as any).id);
+    try {
+      const r = await saveInvoiceEdit(id, req.body as any, req.user?.id);
+      return { ...r, editor: await invoiceEditor(id) };
+    } catch (e: any) { return reply.code(400).send({ error: e.message }); }
   });
   app.get('/invoices/:id/html', { preHandler: fin }, async (req, reply) => reply.type('text/html').send(await invoiceHtml(Number((req.params as any).id))));
   app.get('/invoices/:id/xlsx', { preHandler: fin }, async (req, reply) => {
