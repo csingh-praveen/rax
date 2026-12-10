@@ -1,4 +1,5 @@
 import type { FastifyInstance } from 'fastify';
+import { createPlacement, checkDirectPlacement } from '../lib/hr.js';
 import { q, one, insert, update } from '../db/index.js';
 import { roles } from '../lib/auth.js';
 
@@ -35,7 +36,7 @@ export default async function crmRoutes(app: FastifyInstance) {
       q('SELECT * FROM contacts WHERE client_id = $1 ORDER BY name', [id]),
       q(`SELECT ct.*, coalesce((SELECT json_agg(rc ORDER BY rc.role) FROM rate_cards rc WHERE rc.contract_id = ct.id), '[]') AS rate_cards FROM contracts ct WHERE client_id = $1 ORDER BY id DESC`, [id]),
       q('SELECT * FROM requirements WHERE client_id = $1 ORDER BY id DESC', [id]),
-      q('SELECT pl.*, p.full_name FROM placements pl JOIN persons p ON p.id = pl.person_id WHERE pl.client_id = $1 ORDER BY pl.start_date DESC', [id]),
+      q('SELECT pl.*, p.full_name, k.name AS contract_name FROM placements pl JOIN persons p ON p.id = pl.person_id LEFT JOIN contracts k ON k.id = pl.contract_id WHERE pl.client_id = $1 ORDER BY pl.start_date DESC', [id]),
       q('SELECT * FROM invoices WHERE client_id = $1 ORDER BY issue_date DESC', [id]),
     ]);
     return { client, contacts, contracts, requirements, placements, invoices };
@@ -48,8 +49,55 @@ export default async function crmRoutes(app: FastifyInstance) {
   app.patch('/contacts/:id', { preHandler: roles('account_manager', 'recruiter') }, async (req) => update('contacts', Number((req.params as any).id), pick(req.body, CONTACT_FIELDS)));
   app.delete('/contacts/:id', { preHandler: canEdit }, async (req) => { await q('DELETE FROM contacts WHERE id = $1', [Number((req.params as any).id)]); return { ok: true }; });
 
-  app.post('/contracts', { preHandler: roles('account_manager', 'finance') }, async (req) => insert('contracts', pick(req.body, CONTRACT_FIELDS)));
-  app.patch('/contracts/:id', { preHandler: roles('account_manager', 'finance') }, async (req) => update('contracts', Number((req.params as any).id), pick(req.body, CONTRACT_FIELDS)));
+  /**
+   * Create or edit a contract together with its contractors:
+   *   contractors.add    new assignments on this contract (person, role, dates, rates, approver)
+   *   contractors.link   existing placements at this client moved onto this contract
+   *   contractors.unlink placements taken off this contract (the assignment itself stays)
+   * Everything is checked first, so a mistake saves nothing.
+   */
+  const saveContract = async (req: any, reply: any, id?: number) => {
+    const b = (req.body ?? {}) as any;
+    const fields = pick(b, CONTRACT_FIELDS);
+    const current = id ? await one('SELECT * FROM contracts WHERE id = $1', [id]) : null;
+    if (id && !current) return reply.code(404).send({ error: 'Not found' });
+    const clientId = Number(current?.client_id ?? fields.client_id);
+    if (!clientId || !(await one('SELECT 1 FROM clients WHERE id = $1', [clientId]))) return reply.code(400).send({ error: 'Choose the client' });
+    if (!id && !String(fields.name ?? '').trim()) return reply.code(400).send({ error: 'Give the contract a name' });
+    if (fields.start_date && fields.end_date && fields.end_date < fields.start_date) return reply.code(400).send({ error: 'The contract ends before it starts' });
+    const ops = b.contractors ?? {};
+    const add: any[] = Array.isArray(ops.add) ? ops.add : [], link: number[] = (ops.link ?? []).map(Number), unlink: number[] = (ops.unlink ?? []).map(Number);
+    const billing = fields.billing_model ?? current?.billing_model ?? 'monthly';
+    try {
+      const seen = new Set<number>();
+      for (const a of add) {
+        const person = await checkDirectPlacement({ rate_unit: billing === 'hourly' ? 'hour' : 'month', ...a }, clientId, id ?? null);
+        if (seen.has(person.id)) throw new Error(`${person.full_name} is in the list twice`);
+        seen.add(person.id);
+      }
+      for (const pid of [...link, ...unlink]) {
+        const pl = await one('SELECT pl.client_id, p.full_name FROM placements pl JOIN persons p ON p.id = pl.person_id WHERE pl.id = $1', [pid]);
+        if (!pl) throw new Error('One of the assignments no longer exists: reload the page');
+        if (pl.client_id !== clientId) throw new Error(`${pl.full_name} works for another client`);
+      }
+    } catch (e: any) { return reply.code(400).send({ error: e.message }); }
+    if (id) delete (fields as any).client_id; // a contract stays with its client
+    const contract = (id ? (Object.keys(fields).length ? await update('contracts', id, fields) : current) : await insert('contracts', { ...fields, client_id: clientId }))!;
+    for (const pid of unlink) await q('UPDATE placements SET contract_id = NULL WHERE id = $1 AND contract_id = $2', [pid, contract.id]);
+    for (const pid of link) await q('UPDATE placements SET contract_id = $2 WHERE id = $1', [pid, contract.id]);
+    const created = [];
+    for (const a of add) {
+      created.push(await createPlacement({
+        person_id: Number(a.person_id), client_id: clientId, contract_id: contract.id, role_title: String(a.role_title).trim(),
+        start_date: a.start_date, end_date: a.end_date || null, bill_rate: Number(a.bill_rate), pay_rate: Number(a.pay_rate),
+        rate_unit: a.rate_unit || (billing === 'hourly' ? 'hour' : 'month'), approver_contact_id: a.approver_contact_id ? Number(a.approver_contact_id) : null,
+        tds_pct: a.tds_pct != null && a.tds_pct !== '' ? Number(a.tds_pct) : undefined,
+      }));
+    }
+    return { ...contract, contractors: { added: created.length, linked: link.length, unlinked: unlink.length } };
+  };
+  app.post('/contracts', { preHandler: roles('account_manager', 'finance', 'hr_ops') }, async (req, reply) => saveContract(req, reply));
+  app.patch('/contracts/:id', { preHandler: roles('account_manager', 'finance', 'hr_ops') }, async (req, reply) => saveContract(req, reply, Number((req.params as any).id)));
 
   app.post('/rate-cards', { preHandler: roles('account_manager', 'finance') }, async (req) => insert('rate_cards', pick(req.body, RATE_FIELDS)));
   app.delete('/rate-cards/:id', { preHandler: roles('account_manager', 'finance') }, async (req) => { await q('DELETE FROM rate_cards WHERE id = $1', [Number((req.params as any).id)]); return { ok: true }; });

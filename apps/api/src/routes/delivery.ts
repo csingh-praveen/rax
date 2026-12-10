@@ -19,16 +19,34 @@ const fin = roles(...FINANCE);
 
 export default async function deliveryRoutes(app: FastifyInstance) {
   // ---------------- Placements (contractors on assignment)
+  /** Contractors on assignment. `q` searches the name (every word), email, phone, client, role and contract. */
   app.get('/placements', { preHandler: roles(...DELIVERY) }, async (req) => {
-    const { status } = req.query as any;
-    return q(`SELECT pl.*, p.full_name, p.phone, p.email, c.name AS client, ct.name AS approver,
+    const { status, q: text, client_id, contract_id } = req.query as any;
+    const params: any[] = [], where: string[] = [];
+    if (status) { params.push(status); where.push(`pl.status = $${params.length}`); }
+    if (client_id) { params.push(Number(client_id)); where.push(`pl.client_id = $${params.length}`); }
+    if (contract_id) { params.push(Number(contract_id)); where.push(`pl.contract_id = $${params.length}`); }
+    const words = String(text ?? '').trim().split(/\s+/).filter(Boolean).slice(0, 6);
+    for (const w of words) { params.push(`%${w}%`); const i = params.length; where.push(`(p.full_name ILIKE $${i} OR p.email ILIKE $${i} OR p.phone ILIKE $${i} OR c.name ILIKE $${i} OR pl.role_title ILIKE $${i} OR k.name ILIKE $${i} OR k.po_number ILIKE $${i})`); }
+    return q(`SELECT pl.*, p.full_name, p.phone, p.email, c.name AS client, ct.name AS approver, k.name AS contract_name, k.po_number AS contract_po,
         round(CASE WHEN pl.bill_rate > 0 THEN (pl.bill_rate - pl.pay_rate) / pl.bill_rate * 100 END, 1) AS margin_pct
       FROM placements pl JOIN persons p ON p.id = pl.person_id JOIN clients c ON c.id = pl.client_id LEFT JOIN contacts ct ON ct.id = pl.approver_contact_id
-      ${status ? 'WHERE pl.status = $1' : ''} ORDER BY pl.status, p.full_name`, status ? [status] : []);
+      LEFT JOIN contracts k ON k.id = pl.contract_id
+      ${where.length ? 'WHERE ' + where.join(' AND ') : ''} ORDER BY ${words.length ? `(lower(p.full_name) LIKE lower($${params.push(`${words[0]}%`)})) DESC, ` : ''}pl.status, p.full_name`, params);
   });
-  app.post('/placements', { preHandler: hr }, async (req) => createPlacement(req.body as any));
-  app.patch('/placements/:id', { preHandler: hr }, async (req) =>
-    update('placements', Number((req.params as any).id), pick(req.body, ['bill_rate', 'pay_rate', 'rate_unit', 'start_date', 'end_date', 'approver_contact_id', 'payout_policy', 'tds_pct', 'status', 'onboarding', 'role_title'])));
+  app.post('/placements', { preHandler: hr }, async (req, reply) => {
+    try { return await createPlacement(req.body as any); } catch (e: any) { return reply.code(400).send({ error: e.message }); }
+  });
+  app.patch('/placements/:id', { preHandler: hr }, async (req, reply) => {
+    const id = Number((req.params as any).id);
+    const body = pick(req.body, ['bill_rate', 'pay_rate', 'rate_unit', 'start_date', 'end_date', 'approver_contact_id', 'payout_policy', 'tds_pct', 'status', 'onboarding', 'role_title', 'contract_id']);
+    if (body.contract_id != null) {
+      const [pl, k] = [await one('SELECT client_id FROM placements WHERE id = $1', [id]), await one('SELECT client_id, name FROM contracts WHERE id = $1', [Number(body.contract_id)])];
+      if (!pl || !k) return reply.code(404).send({ error: 'Not found' });
+      if (k.client_id !== pl.client_id) return reply.code(400).send({ error: `Contract "${k.name}" belongs to another client` });
+    }
+    return update('placements', id, body);
+  });
 
   // ---------------- Timesheets
   app.get('/timesheets', { preHandler: roles(...DELIVERY) }, async (req) => {

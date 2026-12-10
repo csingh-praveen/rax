@@ -20,7 +20,30 @@ export function workingDays(from: Date, to: Date): number {
 }
 
 /** Create a placement from a selected submission and flip the person to an active contractor. */
+/** Checks for a placement made directly (from a contract) rather than from a requirement pipeline. */
+export async function checkDirectPlacement(data: any, clientId: number, contractId: number | null) {
+  const person = data.person_id ? await one('SELECT id, full_name FROM persons WHERE id = $1', [Number(data.person_id)]) : null;
+  if (!person) throw new Error('Choose the contractor');
+  const who = person.full_name;
+  if (!String(data.role_title ?? '').trim()) throw new Error(`${who}: add the role title`);
+  if (!data.start_date) throw new Error(`${who}: add the start date`);
+  if (data.end_date && data.end_date < data.start_date) throw new Error(`${who}: the end date is before the start date`);
+  if (!(Number(data.bill_rate) > 0)) throw new Error(`${who}: add the bill rate`);
+  if (!(Number(data.pay_rate) > 0)) throw new Error(`${who}: add the pay rate`);
+  if (!['month', 'hour'].includes(data.rate_unit ?? 'month')) throw new Error(`${who}: rate unit is per month or per hour`);
+  if (data.approver_contact_id && !(await one('SELECT 1 FROM contacts WHERE id = $1 AND client_id = $2', [Number(data.approver_contact_id), clientId]))) throw new Error(`${who}: the timesheet approver is not a contact of this client`);
+  if (contractId && await one(`SELECT 1 FROM placements WHERE person_id = $1 AND contract_id = $2 AND status <> 'ended'`, [person.id, contractId])) throw new Error(`${who} is already on this contract`);
+  return person;
+}
+
 export async function createPlacement(data: any) {
+  if (!data.submission_id) {
+    const clientId = Number(data.client_id ?? (data.contract_id ? (await one('SELECT client_id FROM contracts WHERE id = $1', [Number(data.contract_id)]))?.client_id : 0));
+    if (!clientId) throw new Error('Choose the client or contract');
+    if (data.contract_id && (await one('SELECT client_id FROM contracts WHERE id = $1', [Number(data.contract_id)]))?.client_id !== clientId) throw new Error('That contract belongs to another client');
+    await checkDirectPlacement(data, clientId, data.contract_id ? Number(data.contract_id) : null);
+    data = { ...data, client_id: clientId };
+  }
   const sub = data.submission_id ? await one('SELECT s.*, r.client_id, r.contract_id, r.title, r.bill_rate, r.rate_unit FROM submissions s JOIN requirements r ON r.id = s.requirement_id WHERE s.id = $1', [data.submission_id]) : null;
   const contract = (data.contract_id ?? sub?.contract_id) ? await one('SELECT * FROM contracts WHERE id = $1', [data.contract_id ?? sub?.contract_id]) : null;
   const s = await getSettings();

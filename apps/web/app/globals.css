@@ -318,3 +318,16 @@ a.pill:hover { text-decoration: none; border-color: var(--accent); }
 .pill.green { background: #e6f4ea; color: #137333; }
 .proj-edit { border: 1px solid var(--line-2); border-radius: 8px; padding: 10px 12px; background: #fbfcfe; display: flex; flex-direction: column; gap: 8px; margin-top: 8px; }
 .grid.g1 { display: grid; grid-template-columns: 1fr; gap: 12px; }
+
+/* name picker (contractors on contracts) */
+.picker { position: relative; }
+.picker-menu { position: absolute; z-index: 30; left: 0; right: 0; top: calc(100% + 4px); background: #fff; border: 1px solid var(--line); border-radius: 8px; box-shadow: 0 8px 24px rgba(15, 23, 42, .12); max-height: 300px; overflow: auto; }
+.picker-item { display: block; width: 100%; text-align: left; padding: 8px 12px; border: 0; background: none; font: inherit; cursor: pointer; border-bottom: 1px solid var(--line); }
+.picker-item:last-child { border-bottom: 0; }
+.picker-item.on { background: var(--bg); }
+.picker-empty { padding: 10px 12px; }
+.contract-people { margin-top: 18px; padding-top: 14px; border-top: 1px solid var(--line); }
+.cp-row { display: flex; justify-content: space-between; align-items: center; gap: 12px; padding: 8px 10px; border: 1px solid var(--line); border-radius: 8px; margin-bottom: 6px; }
+.cp-row.off { opacity: .5; text-decoration: line-through; }
+.cp-row.new { border-color: #bfd3ff; background: #f5f8ff; }
+.cp-new { padding: 10px 12px; border: 1px solid #bfd3ff; background: #f8faff; border-radius: 8px; margin-bottom: 8px; }

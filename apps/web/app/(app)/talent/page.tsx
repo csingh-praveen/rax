@@ -12,15 +12,18 @@ export default function TalentPage() {
   const [status, setStatus] = useState('');
   const [text, setText] = useState('');
   const [q, setQ] = useState('');
+  const [mode, setMode] = useState<'name' | 'text'>('name');
   const [upload, setUpload] = useState(false);
   const [view, setView] = useState<'cards' | 'table'>('cards');
   const [open, setOpen] = useState<number | null>(null);
-  const { data, error, reload } = useApi(`/persons?limit=200${status === 'archived' ? '&archived=true' : status ? `&status=${status}` : ''}${q ? `&text=${encodeURIComponent(q)}` : ''}`, [status, q]);
+  const { data, error, reload } = useApi(`/persons?limit=200${status === 'archived' ? '&archived=true' : status ? `&status=${status}` : ''}${q ? `&${mode}=${encodeURIComponent(q)}` : ''}`, [status, q, mode]);
   return (
     <Page title="Contractor database" subtitle="Everyone you have worked with or could place: candidates, active contractors, bench and alumni"
       actions={<><Link className="btn" href="/imports">Import from Google Drive</Link><Button kind="primary" onClick={() => setUpload(true)}>Upload resumes</Button></>}>
       <div className="row" style={{ marginBottom: 12 }}>
-        <form onSubmit={(e) => { e.preventDefault(); setQ(text); }} className="row"><input style={{ width: 280 }} placeholder="Name, email, keyword…" value={text} onChange={(e) => setText(e.target.value)} /><Button type="submit">Find</Button></form>
+        <form onSubmit={(e) => { e.preventDefault(); setQ(text.trim()); }} className="row">
+          <select value={mode} onChange={(e) => setMode(e.target.value as any)} aria-label="Search in" style={{ width: 'auto' }}><option value="name">Name</option><option value="text">Anywhere in profile</option></select>
+          <input style={{ width: 280 }} placeholder={mode === 'name' ? 'Contractor name…' : 'Keyword, skill, email…'} value={text} onChange={(e) => setText(e.target.value)} /><Button type="submit">Find</Button></form>
         <div className="seg">{['', 'candidate', 'active', 'bench', 'alumni', 'do_not_engage', 'archived'].map((s) => <button key={s} className={status === s ? 'on' : ''} onClick={() => setStatus(s)}>{s ? label(s) : 'All'}</button>)}</div>
         <div className="seg"><button className={view === 'cards' ? 'on' : ''} onClick={() => setView('cards')}>Profiles</button><button className={view === 'table' ? 'on' : ''} onClick={() => setView('table')}>Table</button></div>
         <Link href="/roles" className="small">Browse by role →</Link>

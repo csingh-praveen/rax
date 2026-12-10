@@ -10,7 +10,11 @@ const CHECKS: [string, string][] = [['id_proof', 'ID proof'], ['pan', 'PAN'], ['
 function Contractors() {
   const sp = useSearchParams();
   const [status, setStatus] = useState('active');
-  const { data, error, reload } = useApi<any[]>(`/placements${status ? `?status=${status}` : ''}`, [status]);
+  const [text, setText] = useState('');
+  const [q, setQ] = useState('');
+  useEffect(() => { const t = setTimeout(() => setQ(text.trim()), 300); return () => clearTimeout(t); }, [text]);
+  const qs = [status && `status=${status}`, q && `q=${encodeURIComponent(q)}`].filter(Boolean).join('&');
+  const { data, error, reload } = useApi<any[]>(`/placements${qs ? `?${qs}` : ''}`, [status, q]);
   const [newFor, setNewFor] = useState<string | null>(null);
   const [edit, setEdit] = useState<any>(null);
   const a = useAction();
@@ -19,9 +23,15 @@ function Contractors() {
   return (
     <Page title="Contractors (HRMS)" subtitle="Everyone on assignment across clients: rates, approvers, onboarding and contract dates"
       actions={<div className="seg">{['active', 'upcoming', 'ended', ''].map((s) => <button key={s} className={status === s ? 'on' : ''} onClick={() => setStatus(s)}>{s || 'All'}</button>)}</div>}>
+      <div className="row" style={{ marginBottom: 12 }}>
+        <div className="search-box" style={{ position: 'relative' }}>
+          <input type="search" style={{ width: 340 }} placeholder="Search by name (or email, phone, client, role, contract)" value={text} onChange={(e) => setText(e.target.value)} aria-label="Search contractors" autoFocus />
+        </div>
+        {q && data && <span className="small muted">{data.length} match{data.length === 1 ? '' : 'es'} for “{q}”{status ? ` among ${status} contractors` : ''} · <a href="#" onClick={(e) => { e.preventDefault(); setText(''); }}>clear</a>{status && data.length === 0 ? <> · <a href="#" onClick={(e) => { e.preventDefault(); setStatus(''); }}>search all</a></> : null}</span>}
+      </div>
       <Alert>{error ?? a.error}</Alert>
       <Card pad={false}>
-        {!data ? <Loading /> : !data.length ? <Empty>No contractors here. Create a placement from a selected candidate in a requirement pipeline.</Empty> : (
+        {!data ? <Loading /> : !data.length ? <Empty>{q ? `No contractor matches “${q}”.` : 'No contractors here. Create a placement from a selected candidate in a requirement pipeline, or add contractors to a contract on the client page.'}</Empty> : (
           <div className="table-wrap"><table className="t">
             <thead><tr><th>Contractor</th><th>Client · role</th><th>Dates</th><th className="n">Bill</th><th className="n">Pay</th><th className="n">Margin</th><th>Approver</th><th>Onboarding</th><th>Status</th><th></th></tr></thead>
             <tbody>{data.map((pl) => {
@@ -30,7 +40,7 @@ function Contractors() {
               return (
                 <tr key={pl.id}>
                   <td><Link href={`/talent/${pl.person_id}`}><b>{pl.full_name}</b></Link><div className="small muted">{pl.phone}</div></td>
-                  <td>{pl.client}<div className="small muted">{pl.role_title}</div></td>
+                  <td><Link href={`/clients/${pl.client_id}`}>{pl.client}</Link><div className="small muted">{pl.role_title}</div>{pl.contract_name ? <div className="small muted">Contract: {pl.contract_name}</div> : <div className="small" style={{ color: 'var(--warn)' }}>no contract</div>}</td>
                   <td className="small">{date(pl.start_date)} → {date(pl.end_date)}{ending && <div><Badge tone="amber">ends soon</Badge></div>}</td>
                   <td className="n">{rate(pl.bill_rate, pl.rate_unit)}</td><td className="n">{rate(pl.pay_rate, pl.rate_unit)}</td>
                   <td className="n" style={{ color: pl.margin_pct < 15 ? 'var(--bad)' : undefined }}>{pl.margin_pct}%</td>

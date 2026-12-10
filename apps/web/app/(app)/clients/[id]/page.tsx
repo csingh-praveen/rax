@@ -4,11 +4,12 @@ import Link from 'next/link';
 import { api } from '@/lib/api';
 import { Alert, Badge, Button, Card, Empty, Field, Loading, Modal, Page, date, inr, rate, useAction, useApi, useForm } from '@/lib/ui';
 import { ClientForm } from '@/components/ClientForm';
+import { ContractForm } from '@/components/ContractForm';
 
 export default function ClientDetail({ params }: { params: Promise<{ id: string }> }) {
   const { id } = use(params);
   const { data, error, reload } = useApi(`/clients/${id}`);
-  const [modal, setModal] = useState<null | 'edit' | 'contact' | 'contract' | { rate: number }>(null);
+  const [modal, setModal] = useState<null | 'edit' | 'contact' | 'contract' | { rate: number } | { contract: any }>(null);
   if (error) return <Page title="Client"><Alert>{error}</Alert></Page>;
   if (!data) return <Page title="Client"><Loading /></Page>;
   const c = data.client;
@@ -24,11 +25,15 @@ export default function ClientDetail({ params }: { params: Promise<{ id: string 
         <Card title="Contracts & rate cards" actions={<Button small onClick={() => setModal('contract')}>Add contract</Button>}>
           {data.contracts.length ? data.contracts.map((ct: any) => (
             <div key={ct.id} style={{ marginBottom: 14 }}>
-              <div className="spread"><b>{ct.name}</b><span className="row"><Badge tone="blue">{ct.billing_model}</Badge><Badge tone={ct.payout_policy === 'pay_when_paid' ? 'amber' : 'gray'}>{ct.payout_policy}</Badge></span></div>
+              <div className="spread"><b>{ct.name}</b><span className="row"><Badge tone="blue">{ct.billing_model}</Badge><Badge tone={ct.payout_policy === 'pay_when_paid' ? 'amber' : 'gray'}>{ct.payout_policy}</Badge><Button small onClick={() => setModal({ contract: ct })}>Edit</Button></span></div>
               <div className="small muted">PO {ct.po_number ?? '—'} · {date(ct.start_date)} – {date(ct.end_date)} · OT ×{ct.ot_multiplier}</div>
               <table className="t" style={{ marginTop: 6 }}><tbody>{ct.rate_cards.map((r: any) => (
                 <tr key={r.id}><td>{r.role}</td><td className="small muted">{r.exp_band}</td><td className="n">{rate(r.bill_rate, r.unit)}</td></tr>
               ))}</tbody></table>
+              {(() => { const people = data.placements.filter((p: any) => p.contract_id === ct.id);
+                return <div className="small" style={{ marginTop: 6 }}><span className="muted">Contractors: </span>{people.length
+                  ? people.map((p: any, i: number) => <span key={p.id}>{i > 0 && ', '}<Link href={`/talent/${p.person_id}`}>{p.full_name}</Link>{p.status !== 'active' && <span className="muted"> ({p.status})</span>}</span>)
+                  : <span className="muted">none yet</span>} · <a href="#" onClick={(e) => { e.preventDefault(); setModal({ contract: ct }); }}>add or change</a></div>; })()}
               <Button small kind="ghost" onClick={() => setModal({ rate: ct.id })}>+ Rate card line</Button>
             </div>
           )) : <Empty>No contracts yet</Empty>}
@@ -48,8 +53,9 @@ export default function ClientDetail({ params }: { params: Promise<{ id: string 
       </div>
       {modal === 'edit' && <ClientForm initial={c} onClose={() => setModal(null)} onSaved={() => { setModal(null); reload(); }} />}
       {modal === 'contact' && <ContactForm clientId={c.id} onClose={() => setModal(null)} onSaved={() => { setModal(null); reload(); }} />}
-      {modal === 'contract' && <ContractForm clientId={c.id} onClose={() => setModal(null)} onSaved={() => { setModal(null); reload(); }} />}
-      {modal && typeof modal === 'object' && <RateForm contractId={modal.rate} onClose={() => setModal(null)} onSaved={() => { setModal(null); reload(); }} />}
+      {modal === 'contract' && <ContractForm clientId={c.id} placements={data.placements} contacts={data.contacts} onClose={() => setModal(null)} onSaved={() => { setModal(null); reload(); }} />}
+      {modal && typeof modal === 'object' && 'contract' in modal && <ContractForm clientId={c.id} contract={modal.contract} placements={data.placements} contacts={data.contacts} onClose={() => setModal(null)} onSaved={() => { setModal(null); reload(); }} />}
+      {modal && typeof modal === 'object' && 'rate' in modal && <RateForm contractId={modal.rate} onClose={() => setModal(null)} onSaved={() => { setModal(null); reload(); }} />}
     </Page>
   );
 }
@@ -64,19 +70,6 @@ function ContactForm({ clientId, onClose, onSaved }: any) {
   </div><div className="modal-foot"><Button onClick={onClose}>Cancel</Button><Button kind="primary" busy={a.busy} disabled={!f.v.name} onClick={() => a.run(async () => onSaved(await api('/contacts', { body: { ...f.v, client_id: clientId } })))}>Save</Button></div></Modal>;
 }
 
-function ContractForm({ clientId, onClose, onSaved }: any) {
-  const f = useForm({ name: '', billing_model: 'monthly', po_number: '', ot_multiplier: '1.5', start_date: '', end_date: '', msa_expiry: '', payout_policy: 'fixed_date' }); const a = useAction();
-  return <Modal title="Add contract" onClose={onClose}><Alert>{a.error}</Alert><div className="form">
-    <Field label="Name" span={2}><input value={f.v.name} onChange={f.set('name')} placeholder="e.g. MSA 2027 – monthly billing" /></Field>
-    <Field label="Billing model"><select value={f.v.billing_model} onChange={f.set('billing_model')}><option value="monthly">Monthly (prorated by days)</option><option value="hourly">Hourly (timesheet hours)</option></select></Field>
-    <Field label="PO number"><input value={f.v.po_number} onChange={f.set('po_number')} /></Field>
-    <Field label="Start"><input type="date" value={f.v.start_date} onChange={f.set('start_date')} /></Field>
-    <Field label="End"><input type="date" value={f.v.end_date} onChange={f.set('end_date')} /></Field>
-    <Field label="Overtime multiplier"><input type="number" step="0.1" value={f.v.ot_multiplier} onChange={f.set('ot_multiplier')} /></Field>
-    <Field label="Contractor payout policy"><select value={f.v.payout_policy} onChange={f.set('payout_policy')}><option value="fixed_date">Fixed date</option><option value="pay_when_paid">Pay when client pays</option></select></Field>
-    <Field label="MSA expiry"><input type="date" value={f.v.msa_expiry} onChange={f.set('msa_expiry')} /></Field>
-  </div><div className="modal-foot"><Button onClick={onClose}>Cancel</Button><Button kind="primary" busy={a.busy} disabled={!f.v.name} onClick={() => a.run(async () => onSaved(await api('/contracts', { body: { ...f.v, client_id: clientId, ot_multiplier: Number(f.v.ot_multiplier) } })))}>Save</Button></div></Modal>;
-}
 
 function RateForm({ contractId, onClose, onSaved }: any) {
   const f = useForm({ role: '', exp_band: '', bill_rate: '', unit: 'month' }); const a = useAction();

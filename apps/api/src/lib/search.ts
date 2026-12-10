@@ -26,6 +26,7 @@ export interface SearchQuery {
   archivedOnly?: boolean;
   tags?: string[];              // e.g. folder:Oracle, client:Acme (all must match)
   text?: string;                // free text over name/headline/resume
+  name?: string;                // name only: every word must appear in the name (or email)
   sort?: 'relevance' | 'experience' | 'recent' | 'name';
   facets?: boolean;             // include counts per practice, role, seniority, city, work mode, availability
   requirementId?: number;       // adds match score + sorts by it
@@ -78,12 +79,16 @@ export async function searchPersons(input: SearchQuery) {
   if (input.expMin != null) where.push(`p.total_exp_months >= ${p(Math.round(input.expMin * 12))}`);
   if (input.expMax != null) where.push(`p.total_exp_months <= ${p(Math.round(input.expMax * 12))}`);
   if (input.text) where.push(`(p.full_name ILIKE ${p(`%${input.text}%`)} OR p.headline ILIKE $${params.length} OR p.resume_text ILIKE $${params.length} OR p.email ILIKE $${params.length})`);
+  const nameWords = String(input.name ?? '').trim().split(/\s+/).filter(Boolean).slice(0, 6);
+  for (const w of nameWords) where.push(`(p.full_name ILIKE ${p(`%${w}%`)} OR p.email ILIKE $${params.length})`);
   if (!input.includeDoNotEngage) where.push(`p.status <> 'do_not_engage'`);
   if (input.archivedOnly) where.push('p.archived_at IS NOT NULL');
   else if (!input.includeArchived) where.push('p.archived_at IS NULL');
 
   const whereSql = where.length ? 'WHERE ' + where.join(' AND ') : '';
-  const order = input.sort === 'experience' ? 'p.total_exp_months DESC NULLS LAST, p.id'
+  const nameFirst = nameWords.length ? `(lower(p.full_name) LIKE lower(${p(`${nameWords[0]}%`)})) DESC, lower(p.full_name), p.id` : null;
+  const order = nameFirst && (!input.sort || input.sort === 'relevance' || input.sort === 'name') ? nameFirst
+    : input.sort === 'experience' ? 'p.total_exp_months DESC NULLS LAST, p.id'
     : input.sort === 'name' ? 'lower(p.full_name), p.id'
     : 'coalesce(p.resume_date, p.updated_at) DESC, p.id DESC';
   const sql = `SELECT p.*, count(*) OVER() AS total FROM persons p ${whereSql}

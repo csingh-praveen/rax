@@ -495,3 +495,50 @@ test('regression: empty lists stay lists in JSON columns; resume works without e
   const g = await call('POST', '/resumes/generate', { person_id: rahul.id, requirement_id: r.id, template: 'client_minimal' });
   assert.equal(g.status, 200, JSON.stringify(g.body));
 });
+
+test('contractors: search by name; contracts created and edited with their contractors', async () => {
+  // a second person to place, straight from the database (no requirement pipeline)
+  const ravi = (await call('POST', '/persons', { full_name: 'Ravi Shankar Menon', email: 'ravi.menon@test.in', phone: '+919800000001' })).body;
+  // name search: only names, starts-with first; not people whose resumes merely mention the word
+  const look = (await call('GET', '/persons/lookup?q=ravi%20men')).body;
+  assert.equal(look[0].id, ravi.id);
+  const byName = (await call('GET', '/persons?name=Ananya')).body;
+  assert.ok(byName.results.every((p: any) => /ananya/i.test(p.name ?? p.full_name)), JSON.stringify(byName.results.map((p: any) => p.name)));
+  assert.equal(byName.results[0].id, ctx.ananya);
+  // contractors (HRMS) search
+  const found = (await call('GET', '/placements?q=ananya')).body;
+  assert.deepEqual(found.map((p: any) => p.person_id), [ctx.ananya]);
+  assert.equal(found[0].contract_name, 'SOW');
+  assert.equal((await call('GET', '/placements?q=nobody-like-this')).body.length, 0);
+  assert.equal((await call('GET', '/placements?q=globex')).body.length >= 1, true);
+
+  // new contract with a contractor in the same step; a missing pay rate saves nothing
+  const bad = await call('POST', '/contracts', { client_id: ctx.client.id, name: 'MSA 2027', billing_model: 'monthly', po_number: 'PO-77',
+    contractors: { add: [{ person_id: ravi.id, role_title: 'Data Engineer', start_date: '2027-01-04', bill_rate: 250000 }] } });
+  assert.equal(bad.status, 400); assert.match(bad.body.error, /Ravi Shankar Menon: add the pay rate/);
+  assert.equal((await db.q(`SELECT 1 FROM contracts WHERE name = 'MSA 2027'`)).length, 0, 'nothing saved');
+  const msa = (await call('POST', '/contracts', { client_id: ctx.client.id, name: 'MSA 2027', billing_model: 'monthly', po_number: 'PO-77', payout_policy: 'pay_when_paid',
+    contractors: { add: [{ person_id: ravi.id, role_title: 'Data Engineer', start_date: '2027-01-04', end_date: '2027-12-31', bill_rate: 250000, pay_rate: 190000, approver_contact_id: ctx.approver.id }] } })).body;
+  assert.equal(msa.contractors.added, 1);
+  const rp = (await call('GET', `/placements?contract_id=${msa.id}`)).body;
+  assert.equal(rp.length, 1);
+  assert.equal(rp[0].full_name, 'Ravi Shankar Menon'); assert.equal(rp[0].rate_unit, 'month'); assert.equal(rp[0].status, 'upcoming');
+  assert.equal(rp[0].payout_policy, 'pay_when_paid'); assert.equal(Number(rp[0].margin_pct), 24);
+  // the same person twice on one contract is refused
+  const twice = await call('PATCH', `/contracts/${msa.id}`, { contractors: { add: [{ person_id: ravi.id, role_title: 'X', start_date: '2027-02-01', bill_rate: 1, pay_rate: 1 }] } });
+  assert.match(twice.body.error, /already on this contract/);
+
+  // edit: rename, move Ananya onto it from the old SOW, take Ravi off (his assignment stays)
+  const ed = (await call('PATCH', `/contracts/${msa.id}`, { name: 'MSA 2027 (signed)', contractors: { link: [ctx.pl.id], unlink: [rp[0].id] } })).body;
+  assert.equal(ed.name, 'MSA 2027 (signed)'); assert.equal(ed.client_id, ctx.client.id);
+  assert.deepEqual((await call('GET', `/placements?contract_id=${msa.id}`)).body.map((p: any) => p.person_id), [ctx.ananya]);
+  assert.equal((await db.one('SELECT contract_id FROM placements WHERE id = $1', [rp[0].id]))!.contract_id, null);
+
+  // a contract of another client cannot take this client's contractors
+  const other = (await call('POST', '/clients', { name: 'Initech', gstin: '29AAACA1111B1ZM' })).body;
+  const k2 = (await call('POST', '/contracts', { client_id: other.id, name: 'Initech SOW', billing_model: 'hourly' })).body;
+  assert.match((await call('PATCH', `/contracts/${k2.id}`, { contractors: { link: [ctx.pl.id] } })).body.error, /another client/);
+  assert.match((await call('PATCH', `/placements/${ctx.pl.id}`, { contract_id: k2.id })).body.error, /another client/);
+  // put Ananya back on the original SOW so later checks see the original setup
+  await call('PATCH', `/placements/${ctx.pl.id}`, { contract_id: ctx.contract.id });
+});

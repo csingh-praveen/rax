@@ -129,9 +129,22 @@ export default async function recruitingRoutes(app: FastifyInstance) {
 
   // ---------------- Talent / contractor database
   app.get('/persons', async (req) => {
-    const { status, needs_review, text, limit, offset, archived } = req.query as any;
-    return searchPersons({ statuses: status ? String(status).split(',') : undefined, text, limit: Number(limit ?? 50), offset: Number(offset ?? 0), includeDoNotEngage: true, archivedOnly: archived === 'true' })
+    const { status, needs_review, text, name, limit, offset, archived } = req.query as any;
+    return searchPersons({ statuses: status ? String(status).split(',') : undefined, text, name, limit: Number(limit ?? 50), offset: Number(offset ?? 0), includeDoNotEngage: true, archivedOnly: archived === 'true' })
       .then(async (r) => needs_review === 'true' ? { ...r, results: r.results.filter((x: any) => x.needs_review) } : r);
+  });
+
+  /** Quick name lookup for pickers: every word must be in the name (or email); starts-with matches first. */
+  app.get('/persons/lookup', async (req) => {
+    const words = String((req.query as any).q ?? '').trim().split(/\s+/).filter(Boolean).slice(0, 6);
+    if (!words.length) return [];
+    const params: any[] = []; const where = words.map((w) => { params.push(`%${w}%`); return `(p.full_name ILIKE $${params.length} OR p.email ILIKE $${params.length} OR p.phone ILIKE $${params.length})`; });
+    params.push(`${words[0]}%`);
+    return q(`SELECT p.id, p.full_name, p.email, p.phone, p.status, p.current_designation, p.current_org, p.city,
+        (SELECT json_agg(json_build_object('id', pl.id, 'client', c.name, 'client_id', pl.client_id, 'contract_id', pl.contract_id, 'role_title', pl.role_title, 'status', pl.status) ORDER BY pl.start_date DESC)
+           FROM placements pl JOIN clients c ON c.id = pl.client_id WHERE pl.person_id = p.id AND pl.status <> 'ended') AS placements
+      FROM persons p WHERE ${where.join(' AND ')} AND p.archived_at IS NULL AND p.status <> 'do_not_engage'
+      ORDER BY (lower(p.full_name) LIKE lower($${params.length})) DESC, lower(p.full_name) LIMIT 15`, params);
   });
 
   app.get('/persons/:id', async (req, reply) => {
