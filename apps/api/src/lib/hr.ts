@@ -107,6 +107,56 @@ export async function decideTimesheet(id: number, approve: boolean, by: string, 
     : { status: 'rejected', rejection_reason: reason ?? 'Rejected', approved_by: by });
 }
 
+/**
+ * Admin enters and approves a timesheet in one step: the client approved it outside RAX (email, portal, signed sheet).
+ * Works for draft, submitted, rejected and approved-but-not-invoiced timesheets; nothing is sent to the client.
+ * `keep: true` approves the values already entered (bulk approve).
+ */
+export async function adminApproveTimesheet(id: number, b: { hours?: any; ot_hours?: any; days_worked?: any; billable_days?: any; notes?: string; client_approver?: string; approved_on?: string; keep?: boolean },
+  user: { id: number; name: string }) {
+  const ts = await one(`SELECT ts.*, pl.rate_unit, pl.start_date AS pl_start, pl.end_date AS pl_end, p.full_name, ac.name AS approver_contact
+    FROM timesheets ts JOIN placements pl ON pl.id = ts.placement_id JOIN persons p ON p.id = pl.person_id LEFT JOIN contacts ac ON ac.id = pl.approver_contact_id WHERE ts.id = $1`, [id]);
+  if (!ts) throw new Error('timesheet not found');
+  if (ts.invoice_id) throw new Error(`${ts.full_name}'s timesheet is already invoiced: cancel the invoice first to change it`);
+  const num = (v: any, field: string, max: number) => {
+    if (v === undefined || v === null || v === '') return undefined;
+    const n = Number(v);
+    if (!Number.isFinite(n) || n < 0) throw new Error(`${field} must be a number of 0 or more`);
+    if (n > max) throw new Error(`${field} cannot be more than ${max}`);
+    return Math.round(n * 100) / 100;
+  };
+  const patch: any = {};
+  if (!b.keep) {
+    const billable = num(b.billable_days, 'Working days in the month', 31) ?? Number(ts.billable_days);
+    if (b.billable_days !== undefined && !(billable > 0)) throw new Error('Working days in the month must be more than 0');
+    patch.billable_days = billable;
+    if (ts.rate_unit === 'hour') {
+      patch.hours = num(b.hours, 'Hours', 744); patch.ot_hours = num(b.ot_hours, 'Overtime hours', 400) ?? 0;
+      if (patch.hours === undefined) throw new Error('Enter the hours worked');
+      const days = num(b.days_worked, 'Days worked', 31); if (days !== undefined) patch.days_worked = days;
+    } else {
+      patch.days_worked = num(b.days_worked, 'Days worked', 31);
+      if (patch.days_worked === undefined) throw new Error('Enter the days worked');
+      if (patch.days_worked > billable) throw new Error(`Days worked (${patch.days_worked}) cannot be more than the working days in the month (${billable}). Change the working days if the client counts more.`);
+      const ot = num(b.ot_hours, 'Overtime hours', 400); if (ot !== undefined) patch.ot_hours = ot;
+    }
+    if (b.notes !== undefined) patch.notes = String(b.notes).slice(0, 1000) || null;
+    // a payout already worked out from the old numbers would no longer match
+    const changed = ['hours', 'ot_hours', 'days_worked', 'billable_days'].some((k) => patch[k] !== undefined && Number(patch[k]) !== Number(ts[k]));
+    if (changed && ts.payout_id) throw new Error(`${ts.full_name}'s payout was already worked out from this timesheet: remove that payout before changing the numbers`);
+  } else if (ts.status !== 'submitted') throw new Error(`${ts.full_name}'s timesheet is ${ts.status}`);
+  const on = b.approved_on ? new Date(`${String(b.approved_on).slice(0, 10)}T12:00:00+05:30`) : new Date();
+  if (isNaN(on.getTime())) throw new Error('The approval date is not a date');
+  if (on.getTime() > Date.now() + 864e5) throw new Error('The approval date is in the future');
+  const approver = String(b.client_approver ?? '').trim() || ts.approver_contact || 'Client';
+  const updated = await update('timesheets', id, {
+    ...patch, status: 'approved', approved_at: on, approved_by: `${approver} · recorded by ${user.name}`, rejection_reason: null, submitted_at: ts.submitted_at ?? new Date(),
+  });
+  await q(`INSERT INTO audit_log (user_id, entity, entity_id, action, diff) VALUES ($1, 'timesheet', $2, 'admin_approve', $3)`,
+    [user.id, id, JSON.stringify({ before: { status: ts.status, hours: ts.hours, ot_hours: ts.ot_hours, days_worked: ts.days_worked, billable_days: ts.billable_days }, after: patch, client_approver: approver })]);
+  return updated;
+}
+
 /** Daily: remind contractors from 2 days before period end until submitted; escalate when overdue. */
 export async function runTimesheetChasers(today: Date) {
   const s = await getSettings();

@@ -1,7 +1,7 @@
 import type { FastifyInstance } from 'fastify';
 import { q, one, update } from '../db/index.js';
 import { roles, FINANCE, DELIVERY } from '../lib/auth.js';
-import { createPlacement, ensureTimesheet, submitTimesheet, decideTimesheet, timesheetLink, runTimesheetChasers } from '../lib/hr.js';
+import { createPlacement, ensureTimesheet, submitTimesheet, decideTimesheet, timesheetLink, runTimesheetChasers, adminApproveTimesheet } from '../lib/hr.js';
 import { runInvoices, recordPayment, runPayouts, markPayoutPaid, payoutBankCsv, ageing, invoiceHtml, sendInvoiceReminder } from '../lib/accounting.js';
 import { notifyPerson } from '../lib/messaging.js';
 import { saveFile, readFile } from '../lib/storage.js';
@@ -54,8 +54,10 @@ export default async function deliveryRoutes(app: FastifyInstance) {
     const p: any[] = []; const w: string[] = [];
     if (status) { p.push(status); w.push(`ts.status = $${p.length}`); }
     if (period) { p.push(`${period}-01`); w.push(`ts.period_start = $${p.length}::date`); }
-    return q(`SELECT ts.*, pl.rate_unit, pl.role_title, p.full_name, p.id AS person_id, c.name AS client FROM timesheets ts
+    return q(`SELECT ts.*, pl.rate_unit, pl.role_title, pl.bill_rate, pl.client_id, p.full_name, p.id AS person_id, c.name AS client, ac.name AS client_approver
+      FROM timesheets ts
       JOIN placements pl ON pl.id = ts.placement_id JOIN persons p ON p.id = pl.person_id JOIN clients c ON c.id = pl.client_id
+      LEFT JOIN contacts ac ON ac.id = pl.approver_contact_id
       ${w.length ? 'WHERE ' + w.join(' AND ') : ''} ORDER BY ts.period_start DESC, p.full_name`, p);
   });
   // Open timesheets for every active placement for a month
@@ -99,6 +101,43 @@ export default async function deliveryRoutes(app: FastifyInstance) {
     try { return await decideTimesheet(Number((req.params as any).id), !!b.approve, `${req.user!.name} (on behalf of client)`, b.reason); }
     catch (e: any) { return reply.code(400).send({ error: e.message }); }
   });
+  // ---- Admin: enter and approve in one step (the client approved outside RAX), correct before invoicing, approve in bulk
+  app.post('/timesheets/:id/admin-approve', { preHandler: roles() }, async (req, reply) => {
+    try { return await adminApproveTimesheet(Number((req.params as any).id), (req.body ?? {}) as any, req.user!); }
+    catch (e: any) { return reply.code(400).send({ error: e.message }); }
+  });
+  app.post('/timesheets/admin-approve-bulk', { preHandler: roles() }, async (req, reply) => {
+    const ids: number[] = (((req.body as any)?.ids ?? []) as any[]).map(Number).filter(Boolean);
+    if (!ids.length) return reply.code(400).send({ error: 'Choose timesheets' });
+    const approved: number[] = [], skipped: { id: number; name: string; why: string }[] = [];
+    for (const id of ids) {
+      const ts = await one(`SELECT ts.*, p.full_name FROM timesheets ts JOIN placements pl ON pl.id = ts.placement_id JOIN persons p ON p.id = pl.person_id WHERE ts.id = $1`, [id]);
+      if (!ts) continue;
+      if (ts.status !== 'submitted') { skipped.push({ id, name: ts.full_name, why: ts.status === 'approved' ? 'already approved' : `${ts.status}: enter the days or hours first` }); continue; }
+      await adminApproveTimesheet(id, { keep: true }, req.user!); approved.push(id);
+    }
+    return { approved: approved.length, skipped };
+  });
+  /** A timesheet for a contractor who has none for the month yet (then enter and approve it). */
+  app.post('/timesheets/add', { preHandler: roles() }, async (req, reply) => {
+    const b = (req.body ?? {}) as any;
+    if (!/^\d{4}-\d{2}$/.test(String(b.period ?? ''))) return reply.code(400).send({ error: 'Choose the month' });
+    const pl = await one('SELECT * FROM placements WHERE id = $1', [Number(b.placement_id)]);
+    if (!pl) return reply.code(400).send({ error: 'Choose the contractor' });
+    const start = `${b.period}-01`, d = new Date(`${start}T00:00:00Z`), end = new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth() + 1, 0)).toISOString().slice(0, 10);
+    if (pl.start_date > end || (pl.end_date && pl.end_date < start)) return reply.code(400).send({ error: `This assignment runs ${pl.start_date} to ${pl.end_date ?? 'open'}, outside that month` });
+    return ensureTimesheet(pl.id, d);
+  });
+  /** Contractors on assignment in a month, and whether they have a timesheet yet. */
+  app.get('/timesheets/missing', { preHandler: roles(...DELIVERY) }, async (req) => {
+    const period = String((req.query as any).period ?? '');
+    if (!/^\d{4}-\d{2}$/.test(period)) return [];
+    const start = `${period}-01`, d = new Date(`${start}T00:00:00Z`), end = new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth() + 1, 0)).toISOString().slice(0, 10);
+    return q(`SELECT pl.id AS placement_id, p.full_name, c.name AS client, pl.role_title, pl.rate_unit, pl.bill_rate FROM placements pl JOIN persons p ON p.id = pl.person_id JOIN clients c ON c.id = pl.client_id
+      WHERE pl.start_date <= $2 AND (pl.end_date IS NULL OR pl.end_date >= $1) AND NOT EXISTS (SELECT 1 FROM timesheets ts WHERE ts.placement_id = pl.id AND ts.period_start = $1::date)
+      ORDER BY p.full_name`, [start, end]);
+  });
+
   app.post('/timesheets/:id/remind', { preHandler: roles(...DELIVERY) }, async (req) => {
     const ts = await one(`SELECT ts.*, p.*, p.id AS pid, c.name AS client FROM timesheets ts JOIN placements pl ON pl.id = ts.placement_id
       JOIN persons p ON p.id = pl.person_id JOIN clients c ON c.id = pl.client_id WHERE ts.id = $1`, [Number((req.params as any).id)]);

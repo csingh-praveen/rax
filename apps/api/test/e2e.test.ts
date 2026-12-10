@@ -587,3 +587,48 @@ test('two contract flows: requirement pipeline -> selected -> contract, and cont
   const again = await call('PATCH', `/contracts/${de.id}`, { contractors: { add: [{ submission_id: s1.id, role_title: 'x', start_date: '2027-02-01', bill_rate: 1, pay_rate: 1 }] } });
   assert.match(again.body.error, /already assigned|no longer|only selected/);
 });
+
+test('admin enters and approves timesheets (client approved outside RAX), corrects before invoicing, bulk approves; invoices follow', async () => {
+  const hrUser = (await call('POST', '/users', { email: 'hr2@test', name: 'HR Two', role: 'hr_ops', password: 'pw' })).body;
+  const hrToken = (await call('POST', '/auth/login', { email: 'hr2@test', password: 'pw' })).body.token;
+  assert.ok(hrUser.id);
+  // Ananya (hourly): December, nothing submitted by her
+  const dec = (await call('POST', '/timesheets/open-period', { period: '2026-12' })).body.find((t: any) => t.placement_id === ctx.pl.id);
+  assert.equal((await call('POST', `/timesheets/${dec.id}/admin-approve`, { hours: 150 }, hrToken)).status, 403, 'admin only');
+  assert.match((await call('POST', `/timesheets/${dec.id}/admin-approve`, {})).body.error, /Enter the hours/);
+  assert.match((await call('POST', `/timesheets/${dec.id}/admin-approve`, { hours: 9999 })).body.error, /cannot be more than 744/);
+  const ok = (await call('POST', `/timesheets/${dec.id}/admin-approve`, { hours: 152, ot_hours: 6, client_approver: 'Approver', approved_on: '2026-12-05' })).body;
+  assert.equal(ok.status, 'approved'); assert.equal(Number(ok.hours), 152); assert.equal(Number(ok.ot_hours), 6);
+  assert.match(ok.approved_by, /^Approver · recorded by Admin$/);
+  assert.equal((await db.q(`SELECT 1 FROM message_logs WHERE ref_type = 'timesheet' AND ref_id = $1 AND template = 'timesheet_approval_request'`, [dec.id])).length, 0, 'nothing sent to the client');
+  // correct it before invoicing
+  assert.equal(Number((await call('POST', `/timesheets/${dec.id}/admin-approve`, { hours: 160, ot_hours: 0 })).body.hours), 160);
+  // the November one is invoiced: locked
+  assert.match((await call('POST', `/timesheets/${ctx.ts.id}/admin-approve`, { hours: 1 })).body.error, /already invoiced/);
+  assert.ok((await db.one('SELECT 1 AS x FROM audit_log WHERE entity = $1 AND entity_id = $2 AND action = $3', ['timesheet', dec.id, 'admin_approve'])));
+
+  // Data Engineering contractors (monthly) in February 2027: no timesheets yet
+  const missing = (await call('GET', '/timesheets/missing?period=2027-02')).body;
+  const meera = missing.find((m: any) => m.full_name === 'Meera Pillai');
+  assert.ok(meera, JSON.stringify(missing));
+  assert.match((await call('POST', '/timesheets/add', { placement_id: meera.placement_id, period: '2026-05' })).body.error, /outside that month/);
+  const feb = (await call('POST', '/timesheets/add', { placement_id: meera.placement_id, period: '2027-02' })).body;
+  assert.equal(feb.billable_days, 20);
+  assert.match((await call('POST', `/timesheets/${feb.id}/admin-approve`, { days_worked: 25 })).body.error, /cannot be more than the working days/);
+  const fa = (await call('POST', `/timesheets/${feb.id}/admin-approve`, { days_worked: 18, billable_days: 19 })).body;
+  assert.equal(fa.status, 'approved'); assert.equal(Number(fa.days_worked), 18); assert.equal(Number(fa.billable_days), 19);
+
+  // bulk: a submitted one is approved as entered, a draft one is skipped
+  const arjun = missing.find((m: any) => m.full_name === 'Arjun Rao');
+  const at = (await call('POST', '/timesheets/add', { placement_id: arjun.placement_id, period: '2027-03' })).body;
+  const mt = (await call('POST', '/timesheets/add', { placement_id: meera.placement_id, period: '2027-03' })).body;
+  await call('POST', `/timesheets/${at.id}/submit`, { days_worked: 20 });
+  const bulk = (await call('POST', '/timesheets/admin-approve-bulk', { ids: [at.id, mt.id] })).body;
+  assert.equal(bulk.approved, 1); assert.equal(bulk.skipped[0].id, mt.id);
+
+  // and February invoices straight away: 18/19 of 2,00,000
+  const inv = (await call('POST', '/invoices/run', { period_start: '2027-02-01', period_end: '2027-02-28', client_id: ctx.client.id })).body;
+  const mine = inv.find((i: any) => Number(i.subtotal) === Math.round(18 / 19 * 200000 * 100) / 100);
+  assert.ok(mine, JSON.stringify(inv.map((i: any) => i.subtotal)));
+  assert.match((await call('POST', `/timesheets/${feb.id}/admin-approve`, { days_worked: 17 })).body.error, /already invoiced/);
+});

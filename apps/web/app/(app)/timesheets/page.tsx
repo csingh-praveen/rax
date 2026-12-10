@@ -1,8 +1,8 @@
 'use client';
 import { useRef, useState } from 'react';
 import Link from 'next/link';
-import { api, fileUrl } from '@/lib/api';
-import { Alert, Badge, Button, Card, Empty, Field, Loading, Modal, Page, dateTime, useAction, useApi, useForm } from '@/lib/ui';
+import { api, fileUrl, getUser } from '@/lib/api';
+import { Alert, Badge, Button, Card, Empty, Field, Loading, Modal, Page, dateTime, inr, useAction, useApi, useForm } from '@/lib/ui';
 import { useTable, QuickSearch } from '@/lib/table';
 
 const thisMonth = () => new Date().toISOString().slice(0, 7);
@@ -19,23 +19,49 @@ export default function TimesheetsPage() {
   const fileInput = useRef<HTMLInputElement>(null);
   const [uploadFor, setUploadFor] = useState<number | null>(null);
   const act = (fn: () => Promise<any>, msg?: string) => a.run(async () => { await fn(); if (msg) setInfo(msg); reload(); });
+  const role = getUser()?.role;
+  const isAdmin = role === 'admin';
+  const canInvoice = ['admin', 'finance', 'account_manager'].includes(role ?? '');
+  const [approveFor, setApproveFor] = useState<any>(null);
+  const [adding, setAdding] = useState(false);
+  const [sel, setSel] = useState<number[]>([]);
+  const submitted = (data ?? []).filter((x) => x.status === 'submitted');
+  const toInvoice = (data ?? []).filter((x) => x.status === 'approved' && !x.invoice_id);
+  const monthBounds = () => { const [y, m] = period.split('-').map(Number); return [`${period}-01`, new Date(Date.UTC(y, m, 0)).toISOString().slice(0, 10)]; };
+  const createInvoices = () => a.run(async () => {
+    const [ps, pe] = monthBounds();
+    const made = await api('/invoices/run', { body: { period_start: ps, period_end: pe } });
+    setInfo(made.length ? `${made.length} draft invoice(s) created: ${made.map((m: any) => m.number).join(', ')}. Open Invoices to check and issue them.` : 'No approved, un-invoiced timesheets in this month.');
+    reload();
+  });
   return (
     <Page title="Timesheets" subtitle="Monthly timesheets per contractor. Contractors submit through a WhatsApp/email link; client approvers approve by link."
       actions={<>
         <input type="month" value={period} onChange={(e) => setPeriod(e.target.value)} style={{ width: 170 }} />
         <select value={status} onChange={(e) => setStatus(e.target.value)} style={{ width: 150 }}><option value="">All statuses</option>{['draft', 'submitted', 'approved', 'rejected'].map((s) => <option key={s}>{s}</option>)}</select>
         <Button onClick={() => act(() => api('/timesheets/open-period', { body: { period } }), 'Timesheets opened for every contractor on assignment this month')}>Open period</Button>
+        {isAdmin && <Button onClick={() => setAdding(true)} title="Enter and approve a timesheet for someone who has none this month">Add timesheet</Button>}
         <Button kind="primary" onClick={() => a.run(async () => { const r = await api('/timesheets/run-chasers', { body: {} }); setInfo(`${r.sent} reminder message(s) sent`); reload(); })}>Send reminders now</Button></>}>
       <Alert>{error ?? a.error}</Alert>
       <Alert tone="good">{info}</Alert>
       <p className="small muted" style={{ marginTop: -6 }}>Reminders also go out automatically every day from 2 days before month end until each timesheet is submitted, and escalate to the account manager when overdue.</p>
+      {(toInvoice.length > 0 || (isAdmin && submitted.length > 0)) && <Alert tone="info"><div className="spread" style={{ gap: 12 }}>
+        <span>{toInvoice.length > 0 && <><b>{toInvoice.length}</b> approved timesheet{toInvoice.length > 1 ? 's are' : ' is'} ready to invoice. </>}{isAdmin && submitted.length > 0 && <><b>{submitted.length}</b> waiting for approval{sel.length ? ` · ${sel.length} ticked` : ''}.</>}</span>
+        <span className="row" style={{ gap: 6 }}>
+          {isAdmin && submitted.length > 0 && <Button small onClick={() => setSel(sel.length === submitted.length ? [] : submitted.map((x) => x.id))}>{sel.length === submitted.length ? 'Untick all' : `Tick all ${submitted.length} waiting`}</Button>}
+          {isAdmin && sel.length > 0 && <Button small kind="primary" busy={a.busy} onClick={() => confirm(`Approve ${sel.length} timesheet(s) as entered? Use this when the client approved them outside RAX.`) && a.run(async () => {
+            const r = await api('/timesheets/admin-approve-bulk', { body: { ids: sel } }); setSel([]);
+            setInfo(`${r.approved} approved${r.skipped.length ? `; skipped ${r.skipped.map((x: any) => `${x.name} (${x.why})`).join(', ')}` : ''}`); reload(); })}>Approve {sel.length} ticked</Button>}
+          {canInvoice && toInvoice.length > 0 && <Button small kind="primary" busy={a.busy} onClick={createInvoices} title="Draft invoices for this month's approved timesheets, as on the Invoices page">Create invoices</Button>}
+        </span></div></Alert>}
       <QuickSearch t={tbl} placeholder="Search contractor, role, client…" />
       <Card pad={false}>
         {!data ? <Loading /> : !data.length ? <Empty>No timesheets for this period. Click “Open period”.</Empty> : (
           <div className="table-wrap"><table className="t">
-            <thead><tr><tbl.Th k="name">Contractor</tbl.Th><tbl.Th k="client">Client</tbl.Th><tbl.Th k="qty" className="n">Hours / days</tbl.Th><th>Proof</th><tbl.Th k="status">Status</tbl.Th><tbl.Th k="invoiced">Invoice / payout</tbl.Th><th></th></tr></thead>
+            <thead><tr>{isAdmin && submitted.length > 0 && <th style={{ width: 28 }}></th>}<tbl.Th k="name">Contractor</tbl.Th><tbl.Th k="client">Client</tbl.Th><tbl.Th k="qty" className="n">Hours / days</tbl.Th><th>Proof</th><tbl.Th k="status">Status</tbl.Th><tbl.Th k="invoiced">Invoice / payout</tbl.Th><th></th></tr></thead>
             <tbody>{tbl.rows.map((t) => (
               <tr key={t.id}>
+                {isAdmin && submitted.length > 0 && <td>{t.status === 'submitted' && <input type="checkbox" checked={sel.includes(t.id)} onChange={() => setSel((v) => (v.includes(t.id) ? v.filter((x) => x !== t.id) : [...v, t.id]))} aria-label={`Tick ${t.full_name}`} />}</td>}
                 <td><Link href={`/talent/${t.person_id}`}><b>{t.full_name}</b></Link><div className="small muted">{t.role_title}</div></td>
                 <td>{t.client}</td>
                 <td className="n">{t.rate_unit === 'hour' ? <>{t.hours} h{Number(t.ot_hours) > 0 && <> + {t.ot_hours} OT</>}</> : <>{t.days_worked} / {t.billable_days} days{!t.invoice_id && <button className="linklike small" title="Change working days for this month (client holidays)" onClick={() => { const v = prompt(`Working days in the month for ${t.full_name} (holidays at the client)`, String(t.billable_days)); if (v) act(() => api(`/timesheets/${t.id}`, { method: 'PATCH', body: { billable_days: Number(v) } }), 'Working days updated'); }}> edit</button>}</>}</td>
@@ -48,6 +74,7 @@ export default function TimesheetsPage() {
                     <Button small onClick={() => setEntry(t)}>Enter</Button></>}
                   {t.status === 'submitted' && <><Button small kind="primary" onClick={() => act(() => api(`/timesheets/${t.id}/decision`, { body: { approve: true } }))}>Approve</Button>
                     <Button small kind="danger" onClick={() => { const reason = prompt('Reason for rejection?'); if (reason) act(() => api(`/timesheets/${t.id}/decision`, { body: { approve: false, reason } })); }}>Reject</Button></>}
+                  {isAdmin && !t.invoice_id && <Button small kind={t.status === 'approved' ? 'ghost' : 'primary'} onClick={() => setApproveFor(t)} title={t.status === 'approved' ? 'Correct the approved numbers before invoicing' : 'Enter the days or hours the client approved, and approve'}>{t.status === 'approved' ? 'Edit' : 'Enter & approve'}</Button>}
                   <Button small kind="ghost" onClick={() => { setUploadFor(t.id); fileInput.current?.click(); }}>Upload</Button>
                 </div></td>
               </tr>))}</tbody>
@@ -55,6 +82,8 @@ export default function TimesheetsPage() {
         )}
       </Card>
       <input ref={fileInput} type="file" hidden onChange={(e) => { const file = e.target.files?.[0]; if (!file || !uploadFor) return; const fd = new FormData(); fd.append('file', file); act(() => api(`/timesheets/${uploadFor}/upload`, { form: fd }), 'Timesheet file attached'); e.target.value = ''; }} />
+      {approveFor && <AdminApprove ts={approveFor} onClose={() => setApproveFor(null)} onSaved={(msg: string) => { setApproveFor(null); setInfo(msg); reload(); }} />}
+      {adding && <AddTimesheet period={period} onClose={() => setAdding(false)} onCreated={(ts: any) => { setAdding(false); reload(); setApproveFor(ts); }} />}
       {entry && <EntryForm ts={entry} onClose={() => setEntry(null)} onSaved={() => { setEntry(null); reload(); }} />}
     </Page>
   );
@@ -73,6 +102,65 @@ function EntryForm({ ts, onClose, onSaved }: any) {
         <Field label="Notes" span={2}><input value={f.v.notes} onChange={f.set('notes')} /></Field>
       </div>
       <div className="modal-foot"><Button onClick={onClose}>Cancel</Button><Button kind="primary" busy={a.busy} onClick={() => a.run(async () => { await api(`/timesheets/${ts.id}/submit`, { body: { hours: Number(f.v.hours), ot_hours: Number(f.v.ot_hours), days_worked: Number(f.v.days_worked), notes: f.v.notes } }); onSaved(); })}>Submit for approval</Button></div>
+    </Modal>
+  );
+}
+
+/** Admin: the client approved outside RAX. Enter what they approved and approve it here; nothing is sent to the client. */
+function AdminApprove({ ts, onClose, onSaved }: any) {
+  const hourly = ts.rate_unit === 'hour';
+  const f = useForm<any>({ hours: ts.hours ?? '', ot_hours: ts.ot_hours ?? 0, days_worked: ts.status === 'draft' && !Number(ts.days_worked) ? ts.billable_days : ts.days_worked, billable_days: ts.billable_days,
+    client_approver: ts.status === 'approved' ? String(ts.approved_by ?? '').split(' · ')[0] : ts.client_approver ?? '', approved_on: (ts.approved_at ?? new Date().toISOString()).slice(0, 10), notes: ts.notes ?? '' });
+  const [file, setFile] = useState<File | null>(null);
+  const a = useAction();
+  const n = (v: any) => (v === '' || v == null ? 0 : Number(v));
+  const amount = hourly ? n(f.v.hours) * n(ts.bill_rate) + n(f.v.ot_hours) * n(ts.bill_rate) * 1.5 : n(f.v.billable_days) > 0 ? (n(f.v.days_worked) / n(f.v.billable_days)) * n(ts.bill_rate) : 0;
+  const save = () => a.run(async () => {
+    if (file) { const fd = new FormData(); fd.append('file', file); await api(`/timesheets/${ts.id}/upload`, { form: fd }); }
+    await api(`/timesheets/${ts.id}/admin-approve`, { body: { ...f.v } });
+    onSaved(`${ts.full_name}'s timesheet approved${ts.status === 'approved' ? ' with the corrected numbers' : ''}. It can now be invoiced.`);
+  });
+  const month = new Date(ts.period_start + 'T00:00:00Z').toLocaleString('en-GB', { month: 'long', year: 'numeric', timeZone: 'UTC' });
+  return (
+    <Modal title={`${ts.status === 'approved' ? 'Correct' : 'Enter and approve'}: ${ts.full_name}, ${month}`} onClose={onClose}>
+      <Alert>{a.error}</Alert>
+      <p className="small muted" style={{ marginTop: 0 }}>{ts.client} · {ts.role_title}. Use this when the client approved the timesheet outside RAX (email, their portal, a signed sheet). Nothing is sent to the client{ts.status === 'submitted' ? '; the contractor’s numbers are filled in, change them if the client approved different ones' : ''}.</p>
+      <div className="form">
+        {hourly ? <>
+          <Field label="Hours approved"><input type="number" min={0} step="0.5" value={f.v.hours} onChange={f.set('hours')} autoFocus /></Field>
+          <Field label="Overtime hours"><input type="number" min={0} step="0.5" value={f.v.ot_hours} onChange={f.set('ot_hours')} /></Field>
+        </> : <>
+          <Field label="Days worked (approved)"><input type="number" min={0} step="0.5" value={f.v.days_worked} onChange={f.set('days_worked')} autoFocus /></Field>
+          <Field label="Working days in the month" hint="Less any client holidays"><input type="number" min={1} max={31} step="0.5" value={f.v.billable_days} onChange={f.set('billable_days')} /></Field>
+        </>}
+        <Field label="Approved at the client by"><input value={f.v.client_approver} onChange={f.set('client_approver')} placeholder="e.g. Neha Sharma" /></Field>
+        <Field label="Approved on"><input type="date" value={f.v.approved_on} max={new Date().toISOString().slice(0, 10)} onChange={f.set('approved_on')} /></Field>
+        <Field label="Client approval (optional)" span={2} hint={ts.attachment_path ? 'A file is already attached; a new one replaces it' : 'The email, portal screenshot or signed sheet'}><input type="file" onChange={(e) => setFile(e.target.files?.[0] ?? null)} /></Field>
+        <Field label="Notes" span={2}><input value={f.v.notes} onChange={f.set('notes')} /></Field>
+      </div>
+      {Number(ts.bill_rate) > 0 && <p className="small">Billable this month: <b>{inr(Math.round(amount * 100) / 100, 2)}</b> before GST{hourly && n(f.v.ot_hours) > 0 ? ' (overtime at 1.5× unless the contract says otherwise)' : ''}.</p>}
+      <div className="modal-foot"><Button onClick={onClose}>Cancel</Button><Button kind="primary" busy={a.busy} onClick={save}>{ts.status === 'approved' ? 'Save corrected timesheet' : 'Approve timesheet'}</Button></div>
+    </Modal>
+  );
+}
+
+/** Admin: a contractor on assignment this month who has no timesheet yet. */
+function AddTimesheet({ period, onClose, onCreated }: any) {
+  const missing = useApi<any[]>(`/timesheets/missing?period=${period}`, [period]);
+  const [pl, setPl] = useState('');
+  const a = useAction();
+  const month = new Date(period + '-01T00:00:00Z').toLocaleString('en-GB', { month: 'long', year: 'numeric', timeZone: 'UTC' });
+  return (
+    <Modal title={`Add a timesheet for ${month}`} onClose={onClose}>
+      <Alert>{a.error}</Alert>
+      {!missing.data ? <Loading /> : !missing.data.length ? <Empty>Everyone on assignment in {month} already has a timesheet. Use “Enter &amp; approve” on their row.</Empty> : <>
+        <Field label="Contractor"><select value={pl} onChange={(e) => setPl(e.target.value)}><option value="">Choose…</option>{missing.data.map((m) => <option key={m.placement_id} value={m.placement_id}>{m.full_name} · {m.client} · {m.role_title}</option>)}</select></Field>
+        <div className="modal-foot"><Button onClick={onClose}>Cancel</Button><Button kind="primary" disabled={!pl} busy={a.busy} onClick={() => a.run(async () => {
+          const ts = await api('/timesheets/add', { body: { placement_id: Number(pl), period } });
+          const m = missing.data!.find((x) => String(x.placement_id) === pl);
+          onCreated({ ...ts, full_name: m.full_name, client: m.client, role_title: m.role_title, rate_unit: m.rate_unit, bill_rate: m.bill_rate });
+        })}>Next: enter and approve</Button></div>
+      </>}
     </Modal>
   );
 }
