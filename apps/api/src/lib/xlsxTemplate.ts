@@ -12,7 +12,17 @@
 import JSZip from 'jszip';
 
 export type Value = string | number | Date | null | undefined;
-export interface TemplateData { fields: Record<string, Value>; lines: Record<string, Value>[] }
+export interface TemplateImage { png: Buffer; inches: number; name?: string }
+export interface TemplateData {
+  fields: Record<string, Value>;
+  lines: Record<string, Value>[];
+  /** Pictures placed where a cell is exactly {{key}} (the cell is emptied). */
+  images?: Record<string, TemplateImage>;
+  /** Picture keys to place at the top right when the template has no {{key}} cell. */
+  imageFallbackTopRight?: string[];
+  /** Text rows added under the last row, unless the template already uses one of `unlessKeys`. */
+  appendText?: { lines: string[]; unlessKeys: string[] };
+}
 
 const PH = /\{\{\s*([\w.]+)\s*\}\}/g;
 const xmlEsc = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
@@ -266,7 +276,27 @@ export async function fillTemplate(buf: Buffer, data: TemplateData): Promise<Buf
   }
   // header and footer placeholders everywhere else
   const lineRows = new Set(proto ? lines.map((_, i) => proto.r + i).concat(proto.r) : []);
-  for (const row of rows) if (!lineRows.has(row.r)) for (const c of row.cells) writeCell(c, cellText(c, shared), cellFormula(c), (k) => data.fields[k]);
+  const anchors: { key: string; col: number; row: number }[] = [];
+  const usedKeys = new Set<string>();
+  for (const row of rows) for (const c of row.cells) for (const m of `${cellText(c, shared) ?? ''} ${cellFormula(c) ?? ''}`.matchAll(PH)) usedKeys.add(m[1]);
+  for (const row of rows) if (!lineRows.has(row.r)) for (const c of row.cells) {
+    const text = cellText(c, shared);
+    const only = text ? /^\s*\{\{\s*([\w.]+)\s*\}\}\s*$/.exec(text) : null;
+    if (only && data.images && only[1] in data.images) { anchors.push({ key: only[1], col: c.col - 1, row: row.r - 1 }); c.attrs = setAttr(c.attrs, 't', null); c.inner = ''; continue; }
+    writeCell(c, text, cellFormula(c), (k) => data.fields[k]);
+  }
+  const contentCols = rows.flatMap((row) => row.cells.filter(hasContent).map((c) => c.col));
+  const lastCol = contentCols.length ? Math.max(...contentCols) : 6, firstCol = contentCols.length ? Math.min(...contentCols) : 1;
+  const occupied = rows.flatMap((row) => row.cells.filter(hasContent).map((c) => ({ col: c.col - 1, row: row.r - 1, len: attr(c.attrs, 't') === 'inlineStr' || attr(c.attrs, 't') === 's' ? (cellText(c, shared) ?? '').split('\n').reduce((m, l) => Math.max(m, l.length), 0) : 0 })));
+  for (const key of data.imageFallbackTopRight ?? []) if (data.images?.[key] && !anchors.some((a) => a.key === key)) anchors.push({ key, col: -1, row: -1 });
+  // extra text rows under everything else (e.g. IRN and acknowledgement on an e-invoice)
+  let appendedTo = 0;
+  if (data.appendText?.lines.length && !data.appendText.unlessKeys.some((k) => usedKeys.has(k))) {
+    const last = rows.reduce((m, row) => Math.max(m, row.r), 0);
+    data.appendText.lines.forEach((t, i) => rows.push({ r: last + 2 + i, attrs: ` r="${last + 2 + i}"`, cells: [{ col: firstCol, attrs: ` r="${numToCol(firstCol)}${last + 2 + i}" t="inlineStr"`, inner: `<is><t xml:space="preserve">${xmlEsc(t)}</t></is>` }] }));
+    appendedTo = last + 1 + data.appendText.lines.length;
+    head = head.replace(/<dimension ref="([A-Z]+)(\d+):([A-Z]+)(\d+)"\/>/, (m, c1, r1, c2, r2) => `<dimension ref="${c1}${r1}:${c2}${Math.max(Number(r2), appendedTo)}"/>`);
+  }
   // drop cached formula results so Excel (and LibreOffice) recalculate on open
   for (const row of rows) for (const c of row.cells) if (/<f[\s>]/.test(c.inner)) c.inner = c.inner.replace(/<v>[\s\S]*?<\/v>/, '');
 
@@ -292,6 +322,12 @@ export async function fillTemplate(buf: Buffer, data: TemplateData): Promise<Buf
     wb = wb.replace(/(<definedName\b[^>]*>)([^<]*)(<\/definedName>)/g, (m, o, ref, c) => `${o}${shiftRef(ref.replace(/\$/g, '§'), at, n).replace(/§/g, '$')}${c}`);
     zip.file('xl/workbook.xml', wb);
   }
+  if (appendedTo) { // keep the added rows inside a defined print area
+    let wbx = await zip.file('xl/workbook.xml')!.async('string');
+    wbx = wbx.replace(/(<definedName\b[^>]*name="_xlnm\.Print_Area"[^>]*>)([^<]*)(<\/definedName>)/g, (m, o, ref, c) => `${o}${ref.replace(/(\$?)(\d+)$/, (x: string, d: string, r: string) => `${d}${Math.max(Number(r), appendedTo)}`)}${c}`);
+    zip.file('xl/workbook.xml', wbx);
+  }
+  if (anchors.length) await addPictures(zip, sheetPath, anchors.map((a) => ({ ...a, img: data.images![a.key] })), { lastCol, occupied });
   // recalc on open; the old calc chain would point at moved cells
   let wb = await zip.file('xl/workbook.xml')!.async('string');
   wb = /<calcPr\b/.test(wb) ? wb.replace(/<calcPr\b([^>]*?)\/?>/, (m, a) => `<calcPr${setAttr(a, 'fullCalcOnLoad', '1')}/>`) : wb.replace('</workbook>', '<calcPr fullCalcOnLoad="1"/></workbook>');
@@ -302,6 +338,111 @@ export async function fillTemplate(buf: Buffer, data: TemplateData): Promise<Buf
     zip.file('xl/_rels/workbook.xml.rels', (await zip.file('xl/_rels/workbook.xml.rels')!.async('string')).replace(/<Relationship\b[^>]*calcChain[^>]*\/>/, ''));
   }
   return Buffer.from(await zip.generateAsync({ type: 'nodebuffer', compression: 'DEFLATE' }));
+}
+
+// ---------------------------------------------------------------- pictures
+const EMU_PER_INCH = 914400;
+/** Add PNG pictures to the sheet's drawing (created if the sheet has none), each anchored at a cell's top-left. */
+/** Sheet geometry in EMU from <cols>, row heights and the sheet defaults (close to how Excel lays it out). */
+function sheetGeometry(sx: string) {
+  const fmt = /<sheetFormatPr\b([^>]*)>/.exec(sx)?.[1] ?? '';
+  const defW = Number(attr(fmt, 'defaultColWidth') ?? (Number(attr(fmt, 'baseColWidth') ?? 8) + 0.83));
+  const defH = Number(attr(fmt, 'defaultRowHeight') ?? 15);
+  const widths = new Map<number, number>();
+  for (const m of sx.matchAll(/<col\b([^>]*)\/?>/g)) {
+    const min = Number(attr(m[1], 'min')), max = Math.min(Number(attr(m[1], 'max')), 200), w = Number(attr(m[1], 'width'));
+    for (let c = min; c <= max; c++) widths.set(c - 1, attr(m[1], 'hidden') === '1' ? 0 : w);
+  }
+  const heights = new Map<number, number>();
+  for (const m of sx.matchAll(/<row\b([^>]*?)>/g)) { const ht = attr(m[1], 'ht'); if (ht) heights.set(Number(attr(m[1], 'r')) - 1, attr(m[1], 'hidden') === '1' ? 0 : Number(ht)); }
+  const colW = (c: number) => Math.round(((widths.get(c) ?? defW) * 7 + 5) * 9525);
+  const rowH = (r: number) => Math.round((heights.get(r) ?? defH) * 12700);
+  const colX = (c: number) => { let x = 0; for (let i = 0; i < c; i++) x += colW(i); return x; };
+  const rowY = (r: number) => { let y = 0; for (let i = 0; i < r; i++) y += rowH(i); return y; };
+  const atX = (x: number) => { let c = 0, acc = 0; while (acc + colW(c) <= x && c < 16000) { acc += colW(c); c++; } return { col: c, off: x - acc }; };
+  return { colW, rowH, colX, rowY, atX };
+}
+/** Rectangles (EMU) of the pictures and shapes already on the sheet. */
+function drawingRects(dx: string, g: ReturnType<typeof sheetGeometry>) {
+  const rects: { x1: number; y1: number; x2: number; y2: number }[] = [];
+  for (const m of dx.matchAll(/<xdr:(twoCellAnchor|oneCellAnchor|absoluteAnchor)\b[\s\S]*?<\/xdr:\1>/g)) {
+    const a = m[0];
+    const pt = (tag: string) => { const t = new RegExp(`<xdr:${tag}>([\\s\\S]*?)</xdr:${tag}>`).exec(a)?.[1]; if (!t) return null; const n = (k: string) => Number(new RegExp(`<xdr:${k}>(-?\\d+)</xdr:${k}>`).exec(t)?.[1] ?? 0); return { x: g.colX(n('col')) + n('colOff'), y: g.rowY(n('row')) + n('rowOff') }; };
+    const from = pt('from') ?? (() => { const p = /<xdr:pos\b[^>]*x="(\d+)"[^>]*y="(\d+)"/.exec(a); return p ? { x: Number(p[1]), y: Number(p[2]) } : null; })();
+    if (!from) continue;
+    const ext = /<xdr:ext\b[^>]*cx="(\d+)"[^>]*cy="(\d+)"/.exec(a);
+    const to = pt('to') ?? (ext ? { x: from.x + Number(ext[1]), y: from.y + Number(ext[2]) } : null);
+    if (to) rects.push({ x1: from.x, y1: from.y, x2: to.x, y2: to.y });
+  }
+  return rects;
+}
+
+async function addPictures(zip: JSZip, sheetPath: string, items: { key: string; col: number; row: number; img: TemplateImage }[], layout?: { lastCol: number; occupied: { col: number; row: number; len: number }[] }) {
+  const ct = await zip.file('[Content_Types].xml')!.async('string');
+  let types = ct;
+  if (!/<Default\b[^>]*Extension="png"/i.test(types)) types = types.replace('<Override', '<Default Extension="png" ContentType="image/png"/><Override');
+  const sheetRelsPath = relsPathFor(sheetPath);
+  let sheetRels = zip.file(sheetRelsPath) ? await zip.file(sheetRelsPath)!.async('string') : '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"></Relationships>';
+  let drawingPath = (await relTargets(zip, sheetPath, 'drawing'))[0];
+  const A = 'http://schemas.openxmlformats.org/drawingml/2006/main', R = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships';
+  if (!drawingPath) {
+    let n = 1; while (zip.file(`xl/drawings/drawing${n}.xml`)) n++;
+    drawingPath = `xl/drawings/drawing${n}.xml`;
+    zip.file(drawingPath, `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><xdr:wsDr xmlns:xdr="http://schemas.openxmlformats.org/drawingml/2006/spreadsheetDrawing" xmlns:a="${A}" xmlns:r="${R}"></xdr:wsDr>`);
+    types = types.replace('</Types>', `<Override PartName="/${drawingPath}" ContentType="application/vnd.openxmlformats-officedocument.drawing+xml"/></Types>`);
+    let id = 1; while (sheetRels.includes(`Id="rId${id}"`)) id++;
+    sheetRels = sheetRels.replace('</Relationships>', `<Relationship Id="rId${id}" Type="${R}/drawing" Target="../drawings/drawing${n}.xml"/></Relationships>`);
+    let sx = await zip.file(sheetPath)!.async('string');
+    if (!/xmlns:r=/.test(sx.slice(0, sx.indexOf('>', sx.indexOf('<worksheet'))))) sx = sx.replace(/<worksheet\b/, `<worksheet xmlns:r="${R}"`);
+    const tag = `<drawing r:id="rId${id}"/>`;
+    const after = /<(legacyDrawing|legacyDrawingHF|drawingHF|picture|oleObjects|controls|webPublishItems|tableParts|extLst)\b/.exec(sx);
+    sx = after ? sx.slice(0, after.index) + tag + sx.slice(after.index) : sx.replace('</worksheet>', `${tag}</worksheet>`);
+    zip.file(sheetPath, sx);
+    zip.file(sheetRelsPath, sheetRels);
+  }
+  const dRelsPath = relsPathFor(drawingPath);
+  let dRels = zip.file(dRelsPath) ? await zip.file(dRelsPath)!.async('string') : '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"></Relationships>';
+  let dx = await zip.file(drawingPath)!.async('string');
+  const root = dx.slice(dx.indexOf('<xdr:wsDr'), dx.indexOf('>', dx.indexOf('<xdr:wsDr')));
+  if (!/xmlns:a=/.test(root)) dx = dx.replace('<xdr:wsDr', `<xdr:wsDr xmlns:a="${A}"`);
+  if (!/xmlns:r=/.test(root)) dx = dx.replace('<xdr:wsDr', `<xdr:wsDr xmlns:r="${R}"`);
+  // pictures without a placeholder cell: top right, moved left past any logo, picture or filled cell in the way
+  const geo = sheetGeometry(await zip.file(sheetPath)!.async('string'));
+  const taken = drawingRects(dx, geo);
+  for (const it of items) if (it.col < 0) {
+    const size = Math.round(it.img.inches * EMU_PER_INCH), gap = 76200; // 1/12 inch
+    const right = geo.colX((layout?.lastCol ?? 6));
+    // a text cell covers its own width, or as far as its text spills into empty cells on the right
+    const occ = layout?.occupied ?? [];
+    const cellRects = occ.map((o) => {
+      const nextFilled = occ.filter((p) => p.row === o.row && p.col > o.col).reduce((m, p) => Math.min(m, p.col), Infinity);
+      const textEnd = geo.colX(o.col) + Math.round(o.len * 7 * 9525);
+      const x2 = Math.max(geo.colX(o.col + 1), Math.min(textEnd, nextFilled === Infinity ? textEnd : geo.colX(nextFilled)));
+      return { x1: geo.colX(o.col), y1: geo.rowY(o.row), x2, y2: geo.rowY(o.row + 1) };
+    });
+    const hits = (x: number, y: number) => [...taken, ...cellRects].filter((r) => x < r.x2 && x + size > r.x1 && y < r.y2 && y + size > r.y1);
+    let x = Math.max(0, right - size), y = geo.rowY(0);
+    for (let guard = 0; guard < 60; guard++) { const h = hits(x, y); if (!h.length) break; x = Math.min(...h.map((r) => r.x1)) - gap - size; if (x < 0) { x = Math.max(0, right - size); y = Math.max(...[...taken, ...cellRects].map((r) => r.y2)) + gap; break; } }
+    const at = geo.atX(x);
+    let row = 0, acc = 0; while (acc + geo.rowH(row) <= y) { acc += geo.rowH(row); row++; }
+    Object.assign(it, { col: at.col, row, colOff: at.off, rowOff: y - acc });
+    taken.push({ x1: x, y1: y, x2: x + size, y2: y + size });
+  }
+  let shapeId = 9000;
+  for (const it of items as (typeof items[number] & { colOff?: number; rowOff?: number })[]) {
+    let m = 1; while (zip.file(`xl/media/rax-picture${m}.png`)) m++;
+    zip.file(`xl/media/rax-picture${m}.png`, it.img.png);
+    let id = 1; while (dRels.includes(`Id="rId${id}"`)) id++;
+    dRels = dRels.replace('</Relationships>', `<Relationship Id="rId${id}" Type="${R}/image" Target="../media/rax-picture${m}.png"/></Relationships>`);
+    const emu = Math.round(it.img.inches * EMU_PER_INCH);
+    dx = dx.replace('</xdr:wsDr>', `<xdr:oneCellAnchor><xdr:from><xdr:col>${it.col}</xdr:col><xdr:colOff>${it.colOff ?? 0}</xdr:colOff><xdr:row>${it.row}</xdr:row><xdr:rowOff>${it.rowOff ?? 0}</xdr:rowOff></xdr:from><xdr:ext cx="${emu}" cy="${emu}"/>`
+      + `<xdr:pic><xdr:nvPicPr><xdr:cNvPr id="${shapeId++}" name="${xmlEsc(it.img.name ?? it.key)}"/><xdr:cNvPicPr><a:picLocks noChangeAspect="1"/></xdr:cNvPicPr></xdr:nvPicPr>`
+      + `<xdr:blipFill><a:blip r:embed="rId${id}"/><a:stretch><a:fillRect/></a:stretch></xdr:blipFill>`
+      + `<xdr:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="${emu}" cy="${emu}"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></xdr:spPr></xdr:pic><xdr:clientData/></xdr:oneCellAnchor></xdr:wsDr>`);
+  }
+  zip.file(drawingPath, dx);
+  zip.file(dRelsPath, dRels);
+  zip.file('[Content_Types].xml', types);
 }
 
 // ---------------------------------------------------------------- amounts in words (Indian system)

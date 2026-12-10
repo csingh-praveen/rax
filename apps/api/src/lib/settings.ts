@@ -21,6 +21,15 @@ export interface CompanySettings {
   bank_name: string;
   bank_account: string;
   bank_ifsc: string;
+  // GST e-invoicing (FORM GST INV-01)
+  company_legal_name: string;       // registered name, as on the GST certificate
+  company_city: string;
+  company_pincode: string;
+  company_phone: string;
+  company_email: string;
+  einvoice_enabled: string;         // 'yes' | 'no'
+  einvoice_30_day_limit: string;    // 'yes' when turnover is ₹10 crore or more: the IRP refuses invoices older than 30 days
+  einvoice_schema_version: string;  // '1.1'
 }
 
 export const DEFAULT_SETTINGS: CompanySettings = {
@@ -44,6 +53,14 @@ export const DEFAULT_SETTINGS: CompanySettings = {
   bank_name: '',
   bank_account: '',
   bank_ifsc: '',
+  company_legal_name: '',
+  company_city: '',
+  company_pincode: '',
+  company_phone: '',
+  company_email: '',
+  einvoice_enabled: 'yes',
+  einvoice_30_day_limit: 'no',
+  einvoice_schema_version: '1.1',
 };
 
 export async function getSettings(): Promise<CompanySettings> {

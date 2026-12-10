@@ -2,13 +2,22 @@ import type { FastifyInstance } from 'fastify';
 import { q, one, insert, update } from '../db/index.js';
 import { roles } from '../lib/auth.js';
 
-const CLIENT_FIELDS = ['name', 'legal_name', 'gstin', 'pan', 'state_code', 'billing_address', 'payment_terms_days', 'currency', 'stage', 'account_manager_id', 'notes', 'invoice_template_id', 'invoice_grouping'];
+const CLIENT_FIELDS = ['name', 'legal_name', 'gstin', 'pan', 'state_code', 'billing_address', 'payment_terms_days', 'currency', 'stage', 'account_manager_id', 'notes', 'invoice_template_id', 'invoice_grouping', 'gst_supply_type', 'billing_city', 'billing_pincode'];
 const CONTACT_FIELDS = ['client_id', 'name', 'email', 'phone', 'role'];
 const CONTRACT_FIELDS = ['client_id', 'name', 'billing_model', 'po_number', 'ot_multiplier', 'start_date', 'end_date', 'msa_expiry', 'payout_policy'];
 const RATE_FIELDS = ['contract_id', 'role', 'exp_band', 'bill_rate', 'unit', 'effective_from'];
 
 const pick = (b: any, keys: string[]) => Object.fromEntries(keys.filter((k) => b[k] !== undefined).map((k) => [k, b[k] === '' ? null : b[k]]));
-const withState = (b: any) => ({ ...b, state_code: b.state_code ?? (b.gstin ? String(b.gstin).slice(0, 2) : undefined) });
+/** GSTIN in capitals, state code from the GSTIN (it is authoritative), PIN as 6 digits, supply type defaulting to B2B. */
+const withState = (b: any) => {
+  const out: any = { ...b };
+  if ('gstin' in b) out.gstin = b.gstin ? String(b.gstin).trim().toUpperCase().replace(/\s+/g, '') || null : null;
+  out.state_code = out.gstin && /^\d{2}/.test(out.gstin) ? out.gstin.slice(0, 2) : (b.state_code ?? undefined);
+  if ('billing_pincode' in b) out.billing_pincode = String(b.billing_pincode ?? '').replace(/\D/g, '').slice(0, 6) || null;
+  if ('billing_city' in b) out.billing_city = String(b.billing_city ?? '').trim() || null;
+  if ('gst_supply_type' in b && !b.gst_supply_type) out.gst_supply_type = 'B2B';
+  return out;
+};
 const canEdit = roles('account_manager');
 
 export default async function crmRoutes(app: FastifyInstance) {

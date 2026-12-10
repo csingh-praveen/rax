@@ -3,6 +3,7 @@ import { useState } from 'react';
 import { useRouter } from 'next/navigation';
 import { api } from '@/lib/api';
 import { Alert, Badge, Button, Card, Empty, Field, Loading, Modal, Page, Stat, date, inr, useAction, useApi } from '@/lib/ui';
+import { EINV_BADGE, ProblemList, RecordIrnModal, downloadEInvoiceJson } from '@/components/EInvoice';
 
 const monthBounds = (m: string) => { const [y, mo] = m.split('-').map(Number); return [`${m}-01`, new Date(Date.UTC(y, mo, 0)).toISOString().slice(0, 10)]; };
 const lastMonth = () => { const d = new Date(); d.setDate(1); d.setMonth(d.getMonth() - 1); return d.toISOString().slice(0, 7); };
@@ -17,11 +18,38 @@ export default function InvoicesPage() {
   const [client, setClient] = useState('');
   const [made, setMade] = useState<any[] | null>(null);
   const a = useAction();
+  const settings = useApi('/settings');
+  const einvOn = settings.data ? settings.data.company.einvoice_enabled !== 'no' : false;
+  const [sel, setSel] = useState<number[]>([]);
+  const [problems, setProblems] = useState<any[] | null>(null);
+  const [importing, setImporting] = useState(false);
+  const [note, setNote] = useState<string | null>(null);
+  const ex = useAction();
+  const registrable = (i: any) => !['draft', 'cancelled'].includes(i.status) && i.einv_status !== 'registered' && i.einv_status !== 'cancelled';
+  const pending = (data ?? []).filter(registrable);
+  const toggle = (id: number) => setSel((v) => (v.includes(id) ? v.filter((x) => x !== id) : [...v, id]));
   const b = ageing.data?.buckets;
   return (
     <Page title="Invoices & receivables" subtitle="Invoices are generated from approved timesheets with GST (CGST+SGST in-state, IGST inter-state)"
-      actions={<Button kind="primary" onClick={() => { setMade(null); setRun(true); }}>Run invoicing</Button>}>
-      <Alert>{error}</Alert>
+      actions={<>
+        {einvOn && <Button onClick={() => setImporting(true)} title="Bring back the IRN, Ack No and signed QR from the IRP or your GSP">Import IRP response</Button>}
+        <Button kind="primary" onClick={() => { setMade(null); setRun(true); }}>Run invoicing</Button></>}>
+      <Alert>{error}</Alert><Alert>{ex.error}</Alert><Alert tone="good">{note}</Alert>
+      {einvOn && pending.length > 0 && <Alert tone="info">
+        <div className="spread" style={{ gap: 12 }}>
+          <span><b>{pending.length}</b> issued invoice{pending.length > 1 ? 's are' : ' is'} not registered for GST e-invoicing yet. Tick them below and download one JSON for the IRP bulk upload.</span>
+          <span className="row" style={{ gap: 6 }}>
+            <Button small onClick={() => setSel(pending.map((i) => i.id))}>Select all {pending.length}</Button>
+            <Button small kind="primary" disabled={!sel.length} busy={ex.busy} onClick={() => ex.run(async () => {
+              setProblems(null); setNote(null);
+              const r = await downloadEInvoiceJson(sel);
+              if (r.problems) setProblems(r.problems); else if (r.error) throw new Error(r.error);
+              else { setNote(`e-Invoice JSON for ${sel.length} invoice(s) downloaded. Upload it on the IRP (Bulk Upload), then use "Import IRP response" with the result.`); setSel([]); reload(); }
+            })}>Download e-invoice JSON{sel.length ? ` (${sel.length})` : ''}</Button>
+          </span>
+        </div>
+      </Alert>}
+      {problems && <Alert tone="warn"><b>Not downloaded: fix these first</b> (open an invoice to see links to the fix)<div style={{ marginTop: 6 }}><ProblemList problems={problems} /></div></Alert>}
       {b && <div className="grid g4" style={{ marginBottom: 16, gridTemplateColumns: 'repeat(5, minmax(0,1fr))' }}>
         <Stat label="Not yet due" value={inr(b.current)} /><Stat label="1–30 days late" value={inr(b.d1_30)} tone={b.d1_30 ? 'warn' : undefined} />
         <Stat label="31–60 days late" value={inr(b.d31_60)} tone={b.d31_60 ? 'warn' : undefined} /><Stat label="61–90 days late" value={inr(b.d61_90)} tone={b.d61_90 ? 'bad' : undefined} />
@@ -29,15 +57,18 @@ export default function InvoicesPage() {
       <Card pad={false}>
         {!data ? <Loading /> : !data.length ? <Empty>No invoices yet. Approve timesheets, then run invoicing for the month.</Empty> : (
           <div className="table-wrap"><table className="t">
-            <thead><tr><th>Number</th><th>Client</th><th>Period</th><th>Issued</th><th>Due</th><th className="n">Subtotal</th><th className="n">GST</th><th className="n">Total</th><th className="n">Outstanding</th><th>Status</th></tr></thead>
+            <thead><tr>{einvOn && <th style={{ width: 28 }}></th>}<th>Number</th><th>Client</th><th>Period</th><th>Issued</th><th>Due</th><th className="n">Subtotal</th><th className="n">GST</th><th className="n">Total</th><th className="n">Outstanding</th><th>Status</th>{einvOn && <th>e-Invoice</th>}</tr></thead>
             <tbody>{data.map((i) => (
               <tr key={i.id} className="click" onClick={() => router.push(`/invoices/${i.id}`)}>
+                {einvOn && <td onClick={(ev) => ev.stopPropagation()}>{registrable(i) && <input type="checkbox" checked={sel.includes(i.id)} onChange={() => toggle(i.id)} aria-label={`Select ${i.number}`} />}</td>}
                 <td className="mono">{i.number}</td><td>{i.client}</td><td className="small">{date(i.period_start)} – {date(i.period_end)}</td><td className="small">{date(i.issue_date)}</td><td className="small">{date(i.due_date)}</td>
                 <td className="n">{inr(i.subtotal)}</td><td className="n">{inr(i.cgst + i.sgst + i.igst)}</td><td className="n"><b>{inr(i.total)}</b></td><td className="n">{inr(i.outstanding)}</td><td><Badge>{i.status}</Badge></td>
+                {einvOn && <td>{i.einv_status ? <Badge tone={EINV_BADGE[i.einv_status][0]}>{i.einv_status === 'exported' ? 'IRN pending' : i.einv_status === 'registered' ? 'IRN ✓' : 'IRN cancelled'}</Badge> : registrable(i) ? <span className="small muted">not registered</span> : null}</td>}
               </tr>))}</tbody>
           </table></div>
         )}
       </Card>
+      {importing && <RecordIrnModal onClose={() => setImporting(false)} onDone={(m) => { setImporting(false); setNote(m); reload(); }} />}
       {run && (
         <Modal title="Run invoicing" onClose={() => setRun(false)}>
           <Alert>{a.error}</Alert>

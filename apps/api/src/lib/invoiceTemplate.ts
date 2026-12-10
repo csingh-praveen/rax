@@ -8,6 +8,7 @@ import { promisify } from 'node:util';
 import { q, one, insert } from '../db/index.js';
 import { getSettings } from './settings.js';
 import { saveFile, readFile } from './storage.js';
+import { qrPng } from './einvoice.js';
 import { fillTemplate, sanitizeTemplate, listPlaceholders, inrInWords, type Value } from './xlsxTemplate.js';
 
 const run = promisify(execFile);
@@ -44,6 +45,8 @@ export const PLACEHOLDER_HELP: { key: string; label: string }[] = [
   { key: 'total_in_words', label: 'Rupees Three Lakh … Only' },
   { key: 'bank_name / bank_account / bank_ifsc', label: 'Your bank details' },
   { key: 'col_base / col_rate / col_unit_rate / col_qty', label: 'Column headings that switch between monthly and hourly billing' },
+  { key: 'einvoice_qr', label: 'e-Invoice QR code: put it alone in the cell where the QR should start (about 1.4 inch square). Without it the QR goes at the top right.' },
+  { key: 'irn / ack_no / ack_date', label: 'e-Invoice IRN, acknowledgement number and date. Without them they are printed under the invoice.' },
   { key: 'line.no', label: 'Line number (line row)' },
   { key: 'line.contractor / line.role / line.doj', label: 'Contractor, role, date of joining (line row)' },
   { key: 'line.billing_note', label: 'Billing for the month of Nov 2026 / Overtime … (line row)' },
@@ -119,7 +122,11 @@ export async function invoiceTemplateData(id: number) {
     col_unit_rate: monthly ? 'Per Day Rate \n(in INR)' : 'Rate per Hour \n(in INR)',
     col_qty: monthly ? 'No. of Days Billed' : 'No. of Hours Billed',
   };
-  return { inv, fields, lines };
+  const e = inv.einv_status === 'registered' && inv.irn ? await one('SELECT signed_qr FROM invoice_einvoice WHERE invoice_id = $1', [id]) : null;
+  const ack = inv.ack_date ? new Date(inv.ack_date) : null;
+  const ackText = ack ? ack.toLocaleString('en-IN', { timeZone: 'Asia/Kolkata', day: '2-digit', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit', hour12: false }) : '';
+  Object.assign(fields, { irn: e ? inv.irn : '', ack_no: e ? inv.ack_no ?? '' : '', ack_date: e ? ackText : '' });
+  return { inv, fields, lines, signedQr: (e?.signed_qr as string | undefined) ?? null };
 }
 
 /** Client's own template if set, else the master. */
@@ -136,11 +143,20 @@ const fileBase = (inv: any, d: Record<string, Value>) =>
   `Invoice ${inv.number} ${d.client_name}`.replace(/[^\p{L}\p{N} ._-]+/gu, '-').replace(/\s+/g, ' ').trim();
 
 export async function renderInvoiceXlsx(id: number) {
-  const { inv, fields, lines } = await invoiceTemplateData(id);
+  const { inv, fields, lines, signedQr } = await invoiceTemplateData(id);
   const t = await templateFor(inv.client_id);
-  const buf = await fillTemplate(await templateBytes(t), { fields, lines });
+  const einv = signedQr ? {
+    images: { einvoice_qr: { png: await qrPng(signedQr), inches: 1.8, name: 'e-Invoice QR' } },
+    imageFallbackTopRight: ['einvoice_qr'],
+    appendText: { lines: [`e-Invoice IRN: ${fields.irn}`, `Ack No: ${fields.ack_no}    Ack Date: ${fields.ack_date}`], unlessKeys: ['irn'] },
+  } : {};
+  const buf = await fillTemplate(await templateBytes(t), { fields, lines, ...einv });
   return { buf, filename: `${fileBase(inv, fields)}.xlsx`, template: t?.name ?? 'built-in' };
 }
+
+/** Keep pictures sharp in the PDF: by default LibreOffice shrinks them to 300 dpi and JPEG-compresses them,
+ *  which smudges the dense e-invoice QR code past what a scanner can read. */
+const PDF_FILTER = 'pdf:calc_pdf_Export:' + JSON.stringify({ ReduceImageResolution: { type: 'boolean', value: 'false' }, UseLosslessCompression: { type: 'boolean', value: 'true' } });
 
 /** PDF through LibreOffice (installed in the API image). Null when it is not available. */
 export async function renderInvoicePdf(id: number) {
@@ -149,7 +165,7 @@ export async function renderInvoicePdf(id: number) {
   try {
     const src = path.join(dir, 'invoice.xlsx');
     await fs.writeFile(src, x.buf);
-    await run('soffice', ['--headless', '--norestore', `-env:UserInstallation=file://${dir}/profile`, '--convert-to', 'pdf', '--outdir', dir, src], { timeout: 90_000 });
+    await run('soffice', ['--headless', '--norestore', `-env:UserInstallation=file://${dir}/profile`, '--convert-to', PDF_FILTER, '--outdir', dir, src], { timeout: 90_000 });
     return { buf: await fs.readFile(path.join(dir, 'invoice.pdf')), filename: x.filename.replace(/\.xlsx$/, '.pdf') };
   } catch (e: any) {
     if (e.code === 'ENOENT') return null;

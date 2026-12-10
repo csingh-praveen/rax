@@ -66,7 +66,7 @@ test('auth: rejects missing token and wrong password, enforces roles', async () 
 });
 
 test('CRM: client with GSTIN-derived state, contacts, hourly contract', async () => {
-  const c = await call('POST', '/clients', { name: 'Globex', gstin: '27AAACG2222C1Z9', payment_terms_days: 30 });
+  const c = await call('POST', '/clients', { name: 'Globex', gstin: '27AAACG2222C1ZC', payment_terms_days: 30 });
   assert.equal(c.body.state_code, '27');
   ctx.client = c.body;
   ctx.spoc = (await call('POST', '/contacts', { client_id: c.body.id, name: 'Neha', email: 'neha@globex.test', role: 'hiring' })).body;
@@ -310,6 +310,98 @@ test('accounting: inter-state IGST invoice, pay-when-paid payouts, payment relea
   assert.equal(paid.status, 'paid');
   const rem = (await call('GET', `/messages?ref_type=payout&ref_id=${pays[0].id}`)).body;
   assert.ok(rem.some((m: any) => m.template === 'payout_remittance' && /₹2,09,160\.00/.test(m.body)));
+});
+
+/** A stand-in for the IRP's signed JWT (header.payload.signature); the app reads it, the IRP signs it. */
+const fakeSigned = (data: any) => ['eyJhbGciOiJSUzI1NiJ9', Buffer.from(JSON.stringify({ data: JSON.stringify(data), iss: 'NIC' })).toString('base64url'), 'c2ln'].join('.');
+
+test('GST e-invoice: checks, INV-01 JSON, IRP response import, QR on the invoice, IRN cancellation', async () => {
+  const { gstinProblem, parseIrpResponse } = await import('../src/lib/einvoice.js');
+  const { gstSplit } = await import('../src/lib/accounting.js');
+  assert.equal(gstinProblem('27AAPFU0939F1ZV'), null);
+  assert.match(gstinProblem('27AAPFU0939F1ZW')!, /check digit/);
+  assert.deepEqual(gstSplit(1000, '29', '29', 18, 'SEZWOP'), { cgst: 0, sgst: 0, igst: 0 });
+  assert.deepEqual(gstSplit(1000, '29', '29', 18, 'SEZWP'), { cgst: 0, sgst: 0, igst: 180 });
+
+  const inv = ctx.inv;
+  // nothing about addresses yet: the check says exactly what is missing and where to fix it
+  let e = (await call('GET', `/invoices/${inv.id}/einvoice`)).body;
+  assert.equal(e.einv_status, null);
+  const fields = e.check.errors.map((x: any) => x.field);
+  assert.ok(fields.includes('SellerDtls.Pin') && fields.includes('BuyerDtls.Pin') && fields.includes('BuyerDtls.Loc'), JSON.stringify(e.check.errors));
+  assert.equal((await call('GET', `/einvoice/json?ids=${inv.id}`)).status, 400);
+
+  await call('PUT', '/settings', { company_name: 'Demo Staffing', company_legal_name: 'Demo Staffing Private Limited', company_address: '100 Feet Road, Indiranagar, Bengaluru 560038', company_city: 'Bengaluru', company_pincode: '560038', company_email: 'billing@demo.test' });
+  await call('PATCH', `/clients/${ctx.client.id}`, { legal_name: 'Globex Retail Pvt Ltd', billing_address: 'G Block, Bandra Kurla Complex\nMumbai 400051' });
+  e = (await call('GET', `/invoices/${inv.id}/einvoice`)).body;
+  assert.deepEqual(e.check.errors, []);
+  const p = e.check.payload;
+  assert.equal(p.Version, '1.1');
+  assert.deepEqual(p.TranDtls, { TaxSch: 'GST', SupTyp: 'B2B', RegRev: 'N', EcmGstin: null, IgstOnIntra: 'N' });
+  assert.equal(p.DocDtls.No, 'RAX/26-27/001');
+  assert.match(p.DocDtls.Dt, /^\d{2}\/\d{2}\/\d{4}$/);
+  assert.equal(p.SellerDtls.Pin, 560038); assert.equal(p.SellerDtls.Loc, 'Bengaluru'); assert.equal(p.SellerDtls.Stcd, '29');
+  assert.equal(p.SellerDtls.Addr1, '100 Feet Road, Indiranagar');
+  assert.equal(p.BuyerDtls.Gstin, '27AAACG2222C1ZC'); assert.equal(p.BuyerDtls.Pos, '27'); assert.equal(p.BuyerDtls.Pin, 400051); assert.equal(p.BuyerDtls.Loc, 'Mumbai');
+  assert.equal(p.ItemList.length, 2);
+  assert.deepEqual([p.ItemList[1].Qty, p.ItemList[1].UnitPrice, p.ItemList[1].TotAmt], [4, 2700, 10800]); // overtime line
+  assert.equal(p.ItemList[0].HsnCd, '998314'); assert.equal(p.ItemList[0].IsServc, 'Y'); assert.equal(p.ItemList[0].GstRt, 18);
+  const igst = p.ItemList.reduce((a: number, it: any) => a + it.IgstAmt, 0);
+  assert.equal(Math.round(igst * 100) / 100, 53784);
+  assert.deepEqual(p.ValDtls, { AssVal: 298800, CgstVal: 0, SgstVal: 0, IgstVal: 53784, CesVal: 0, StCesVal: 0, Discount: 0, OthChrg: 0, RndOffAmt: 0, TotInvVal: 352584 });
+  assert.deepEqual(p.RefDtls.ContrDtls, [{ PORefr: 'PO-1' }]);
+
+  // JSON for the IRP's bulk upload
+  const dl = await app.inject({ method: 'GET', url: `/einvoice/json?ids=${inv.id}`, headers: H() });
+  assert.equal(dl.statusCode, 200, dl.body);
+  assert.match(String(dl.headers['content-disposition']), /e-invoice RAX-26-27-001\.json/);
+  assert.equal(JSON.parse(dl.body).length, 1);
+  assert.equal((await call('GET', `/invoices/${inv.id}/einvoice`)).body.einv_status, 'exported');
+
+  // the IRP's answer, as a GSP wraps it: Status 1 + Data (a JSON string)
+  const irn = 'a'.repeat(32) + '0123456789abcdef0123456789abcdef';
+  const qr = fakeSigned({ SellerGstin: '29AAACD1234E1Z5', BuyerGstin: '27AAACG2222C1ZC', DocNo: 'RAX/26-27/001', DocTyp: 'INV', DocDt: p.DocDtls.Dt, TotInvVal: 352584, ItemCnt: 2, MainHsnCode: '998314', Irn: irn, IrnDt: '2026-12-10 15:20:00' });
+  const answer = JSON.stringify({ Status: 1, Data: JSON.stringify({ AckNo: 112610000123456, AckDt: '2026-12-10 15:20:00', Irn: irn, SignedInvoice: fakeSigned({ DocDtls: { No: 'RAX/26-27/001' } }), SignedQRCode: qr, Status: 'ACT' }) });
+  const imp = (await call('POST', '/einvoice/import', { text: answer })).body;
+  assert.equal(imp.saved.length, 1, JSON.stringify(imp));
+  assert.deepEqual(imp.saved[0].mismatch, []);
+  e = (await call('GET', `/invoices/${inv.id}/einvoice`)).body;
+  assert.equal(e.einv_status, 'registered'); assert.equal(e.irn, irn); assert.equal(e.ack_no, '112610000123456'); assert.equal(e.has_qr, true);
+  assert.equal(new Date(e.ack_date).toISOString(), '2026-12-10T09:50:00.000Z'); // IST
+  // a rejection and a duplicate are reported, not saved
+  const dup = parseIrpResponse({ Status: 0, ErrorDetails: [{ ErrorCode: '2150', ErrorMessage: 'Duplicate IRN' }], InfoDtls: [{ InfCd: 'DUPIRN', Desc: { AckNo: 1, AckDt: '2026-12-10 15:20:00', Irn: irn } }] });
+  assert.equal(dup.failures[0].messages[0], '2150: Duplicate IRN');
+  assert.equal(dup.results[0].irn, irn);
+  // the same IRN cannot go on another invoice
+  const other = await db.insert('invoices', { number: 'RAX/26-27/900', client_id: ctx.client.id, period_start: '2026-11-01', period_end: '2026-11-30', due_date: '2026-12-31', status: 'issued', subtotal: 100, igst: 18, total: 118 });
+  assert.equal((await call('POST', `/invoices/${other.id}/einvoice/register`, { irn, ack_no: '112610000123457', ack_date: '2026-12-10 15:30:00' })).status, 400);
+  assert.match((await call('POST', `/invoices/${other.id}/einvoice/register`, { signed_qr: qr, ack_date: '2026-12-10 15:30:00' })).body.error, /different IRN|not RAX\/26-27\/900|already recorded/);
+
+  // the QR and IRN print on the Excel invoice and the HTML view
+  const xl = await app.inject({ method: 'GET', url: `/invoices/${inv.id}/xlsx`, headers: H() });
+  const zip = await JSZip.loadAsync(xl.rawPayload);
+  assert.ok(zip.file('xl/media/rax-picture1.png'), 'QR picture in the workbook');
+  const drawing = Object.keys(zip.files).find((f) => /^xl\/drawings\/drawing\d+\.xml$/.test(f))!;
+  assert.match(await zip.file(drawing)!.async('string'), /e-Invoice QR/);
+  assert.match(await zip.file('[Content_Types].xml')!.async('string'), /Extension="png"/);
+  const sheet = await zip.file('xl/worksheets/sheet1.xml')!.async('string');
+  assert.match(sheet, new RegExp(`e-Invoice IRN: ${irn}`));
+  assert.match(sheet, /<drawing r:id=/);
+  const html = (await app.inject({ method: 'GET', url: `/invoices/${inv.id}/html`, headers: H() })).body;
+  assert.match(html, new RegExp(irn)); assert.match(html, /data:image\/png;base64/);
+  const png = await app.inject({ method: 'GET', url: `/invoices/${inv.id}/einvoice/qr.png`, headers: H() });
+  assert.equal(png.headers['content-type'], 'image/png');
+
+  // an invoice with a live IRN cannot just be cancelled in the app; the IRN is cancelled first (within 24 hours)
+  await db.q(`UPDATE invoices SET einv_status = 'registered', irn = $2, ack_no = '1', ack_date = now() - interval '2 days' WHERE id = $1`, [other.id, 'b'.repeat(64)]);
+  assert.match((await call('POST', `/invoices/${other.id}/cancel`)).body.error, /Cancel the IRN/);
+  assert.match((await call('POST', `/invoices/${other.id}/einvoice/cancel`, { reason: '2', remark: 'Wrong rate' })).body.error, /within 24 hours/);
+  await db.q(`UPDATE invoices SET ack_date = now() - interval '2 hours' WHERE id = $1`, [other.id]);
+  assert.equal((await call('POST', `/invoices/${other.id}/einvoice/cancel`, { reason: '2', remark: '' })).status, 400);
+  assert.equal((await call('POST', `/invoices/${other.id}/einvoice/cancel`, { reason: '2', remark: 'Wrong rate' })).body.ok, true);
+  assert.equal((await call('POST', `/invoices/${other.id}/cancel`)).body.status, 'cancelled');
+  const hist = (await call('GET', `/invoices/${other.id}/einvoice`)).body;
+  assert.equal(hist.einv_status, 'cancelled'); assert.equal(hist.cancel_reason_label, 'Data entry mistake');
 });
 
 test('invoice templates: upload a client override, sample, master fallback', async () => {

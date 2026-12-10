@@ -4,7 +4,8 @@ import { api, fileUrl, getUser } from '@/lib/api';
 import { Alert, Badge, Button, Card, Field, Loading, Modal, Page, useAction, useApi, useForm } from '@/lib/ui';
 
 const FIELDS: [string, string, string?][] = [
-  ['company_name', 'Company name'], ['company_gstin', 'Company GSTIN'], ['company_pan', 'Company PAN', 'Defaults to the PAN inside the GSTIN'], ['company_state_code', 'GST state code', 'e.g. 29 for Karnataka'], ['company_address', 'Address'],
+  ['company_name', 'Company name', 'Trade name, as printed on invoices'], ['company_legal_name', 'Legal name', 'Exactly as on your GST registration (used for e-invoices)'], ['company_gstin', 'Company GSTIN'], ['company_pan', 'Company PAN', 'Defaults to the PAN inside the GSTIN'], ['company_state_code', 'GST state code', 'e.g. 29 for Karnataka'], ['company_address', 'Address', 'Building and street'],
+  ['company_city', 'City'], ['company_pincode', 'PIN code', 'Must be in your GST state, or the IRP rejects e-invoices'], ['company_phone', 'Phone (optional)'], ['company_email', 'Billing email (optional)'],
   ['invoice_prefix', 'Invoice prefix', 'e.g. SD'], ['invoice_number_format', 'Invoice number format', '{prefix}/{fy_short}/{seq:3} gives SD/26-27/038. Also {fy} = 2026-27'],
   ['invoice_next_seq', 'Next invoice number', 'Optional: continue from your old series, e.g. 39'],
   ['gst_rate', 'GST rate (%)'], ['sac_code', 'SAC code', 'Confirm with your CA'], ['service_description', 'Service description (on invoices)'], ['min_margin_pct', 'Minimum margin (%)', 'Offers below this need account manager approval'],
@@ -32,6 +33,11 @@ export default function SettingsPage() {
           await api('/settings', { method: 'PUT', body: Object.fromEntries(Object.entries(f.v).map(([k, v]) => [k, num.includes(k) ? Number(v) : k === 'invoice_next_seq' ? (v ? Number(v) : null) : v])) }); setSaved(true); reload(); })}>Save</Button>}>
           <Alert>{a.error}</Alert>{saved && <Alert tone="good">Saved</Alert>}
           <div className="form">{FIELDS.map(([k, l, h]) => <Field key={k} label={l} hint={h}><input value={f.v[k] ?? ''} onChange={f.set(k)} disabled={!isAdmin} /></Field>)}
+            <Field label="GST e-invoicing" hint="Prepare INV-01 JSON for the IRP and print the IRN and QR on invoices"><select value={f.v.einvoice_enabled ?? 'yes'} onChange={f.set('einvoice_enabled')} disabled={!isAdmin}>
+              <option value="yes">On</option><option value="no">Off</option></select></Field>
+            <Field label="Annual turnover ₹10 crore or more?" hint="Then the IRP refuses invoices older than 30 days, and the app blocks them"><select value={f.v.einvoice_30_day_limit ?? 'no'} onChange={f.set('einvoice_30_day_limit')} disabled={!isAdmin}>
+              <option value="no">No (warn only)</option><option value="yes">Yes (30-day limit applies)</option></select></Field>
+            <Field label="e-Invoice schema version" hint="1.1 today; change only when the GSTN asks for a newer version"><input value={f.v.einvoice_schema_version ?? '1.1'} onChange={f.set('einvoice_schema_version')} disabled={!isAdmin} /></Field>
             <Field label="Invoice per" hint="Clients can override this"><select value={f.v.invoice_grouping ?? 'per_contractor'} onChange={f.set('invoice_grouping')} disabled={!isAdmin}>
               <option value="per_contractor">Contractor (one invoice each)</option><option value="per_po">Client PO (all contractors together)</option></select></Field>
           </div>

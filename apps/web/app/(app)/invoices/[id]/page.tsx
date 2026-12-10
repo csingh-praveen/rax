@@ -3,6 +3,7 @@ import { use, useState } from 'react';
 import Link from 'next/link';
 import { api, fileUrl } from '@/lib/api';
 import { Alert, Badge, Button, Card, Empty, Field, Loading, Modal, Page, Stat, date, inr, useAction, useApi, useForm } from '@/lib/ui';
+import { EInvoiceCard } from '@/components/EInvoice';
 
 export default function InvoiceDetail({ params }: { params: Promise<{ id: string }> }) {
   const { id } = use(params);
@@ -23,7 +24,7 @@ export default function InvoiceDetail({ params }: { params: Promise<{ id: string
         <a className="btn" href={fileUrl(`/invoices/${id}/pdf`)} target="_blank" rel="noreferrer">PDF</a>
         {i.status === 'draft' && <Button kind="primary" busy={a.busy} onClick={() => a.run(async () => { await api(`/invoices/${id}/issue`, { body: {} }); reload(); })}>Issue invoice</Button>}
         {['issued', 'part_paid'].includes(i.status) && <><Button onClick={() => a.run(async () => { await api(`/invoices/${id}/remind`, { body: {} }); setInfo('Payment reminder emailed to the client AP contact'); })}>Send reminder</Button><Button kind="primary" onClick={() => setPay(true)}>Record payment</Button></>}
-        {['draft', 'issued'].includes(i.status) && i.amount_received === 0 && <Button kind="danger" onClick={() => confirm('Cancel this invoice? Its timesheets become billable again.') && a.run(async () => { await api(`/invoices/${id}/cancel`, { body: {} }); reload(); })}>Cancel</Button>}
+        {['draft', 'issued'].includes(i.status) && i.amount_received === 0 && i.einv_status !== 'registered' && <Button kind="danger" onClick={() => confirm('Cancel this invoice? Its timesheets become billable again.') && a.run(async () => { await api(`/invoices/${id}/cancel`, { body: {} }); reload(); })}>Cancel</Button>}
       </>}>
       <Alert>{a.error}</Alert><Alert tone="good">{info}</Alert>
       {tpl.data && <p className="small muted" style={{ marginTop: 0 }}>Excel and PDF use the <b>{tpl.data.name}</b> template{tpl.data.is_master ? ' (master)' : ` (set for ${i.client})`}. Change it on the <Link href={`/clients/${i.client_id}`}>client</Link> or in <Link href="/settings">Settings</Link>.</p>}
@@ -31,6 +32,7 @@ export default function InvoiceDetail({ params }: { params: Promise<{ id: string
         <Stat label="Total (incl. GST)" value={inr(i.total, 2)} /><Stat label="Received" value={inr(i.amount_received, 2)} />
         <Stat label="TDS deducted by client" value={inr(i.tds_received, 2)} hint="Reconcile with Form 26AS" /><Stat label="Outstanding" value={inr(outstanding, 2)} tone={outstanding > 1 && new Date(i.due_date) < new Date() ? 'bad' : undefined} hint={`due ${date(i.due_date)}`} />
       </div>
+      <div style={{ marginBottom: 16 }}><EInvoiceCard invoiceId={Number(id)} clientId={i.client_id} invoiceStatus={i.status} onChanged={reload} /></div>
       <div className="grid g2">
         <Card title="Lines" pad={false}>
           <table className="t"><thead><tr><th>Description</th><th className="n">Qty</th><th className="n">Rate</th><th className="n">Amount</th></tr></thead><tbody>

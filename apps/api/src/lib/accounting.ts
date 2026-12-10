@@ -3,13 +3,17 @@ import { getSettings } from './settings.js';
 import { sendMessage, notifyPerson } from './messaging.js';
 import { decrypt } from './crypto.js';
 import { periodLabel } from './hr.js';
+import { qrDataUrl } from './einvoice.js';
 
 const r2 = (n: number) => Math.round(n * 100) / 100;
 export const inr = (n: number) => `₹${Number(n).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 
-/** Intra-state supply -> CGST + SGST; inter-state -> IGST. State code = first two digits of GSTIN. */
-export function gstSplit(subtotal: number, clientState: string | null, companyState: string, rate: number) {
+/** Intra-state supply -> CGST + SGST; inter-state -> IGST. State code = first two digits of GSTIN.
+ *  SEZ and exports are always inter-state (IGST), and nil when supplied under LUT (without payment of tax). */
+export function gstSplit(subtotal: number, clientState: string | null, companyState: string, rate: number, supplyType = 'B2B') {
+  if (supplyType === 'SEZWOP' || supplyType === 'EXPWOP') return { cgst: 0, sgst: 0, igst: 0 };
   const tax = r2(subtotal * rate / 100);
+  if (supplyType !== 'B2B' && supplyType !== 'DEXP') return { cgst: 0, sgst: 0, igst: tax };
   if (clientState && clientState === companyState) return { cgst: r2(tax / 2), sgst: r2(tax - r2(tax / 2)), igst: 0 };
   return { cgst: 0, sgst: 0, igst: tax };
 }
@@ -57,7 +61,7 @@ async function nextInvoiceNumber(c: any, s: any, fy: string) {
 export async function runInvoices(periodStart: string, periodEnd: string, clientId?: number, issueDate = new Date()) {
   const s = await getSettings();
   const rows = await q(`SELECT ts.*, pl.client_id, pl.rate_unit, pl.bill_rate, pl.role_title, p.full_name, coalesce(ct.po_number, '') AS po,
-      coalesce(ct.ot_multiplier, 1.5) AS ot_multiplier, c.state_code, c.gstin, c.payment_terms_days, c.invoice_grouping
+      coalesce(ct.ot_multiplier, 1.5) AS ot_multiplier, c.state_code, c.gstin, c.payment_terms_days, c.invoice_grouping, c.gst_supply_type
     FROM timesheets ts JOIN placements pl ON pl.id = ts.placement_id JOIN persons p ON p.id = pl.person_id
     JOIN clients c ON c.id = pl.client_id LEFT JOIN contracts ct ON ct.id = pl.contract_id
     WHERE ts.status = 'approved' AND ts.invoice_id IS NULL AND ts.period_start >= $1 AND ts.period_end <= $2 ${clientId ? 'AND pl.client_id = $3' : ''}
@@ -74,7 +78,7 @@ export async function runInvoices(periodStart: string, periodEnd: string, client
       const lines = items.flatMap((ts) => timesheetLines(ts, ts, Number(ts.bill_rate), Number(ts.ot_multiplier)).map((l) => ({ ...l, timesheet_id: ts.id, placement_id: ts.placement_id })));
       const subtotal = r2(lines.reduce((a, l) => a + l.amount, 0));
       const clientState = first.state_code ?? (first.gstin ? String(first.gstin).slice(0, 2) : null);
-      const g = gstSplit(subtotal, clientState, s.company_state_code, s.gst_rate);
+      const g = gstSplit(subtotal, clientState, s.company_state_code, s.gst_rate, first.gst_supply_type ?? 'B2B');
       const total = r2(subtotal + g.cgst + g.sgst + g.igst);
       const due = new Date(issueDate.getTime() + Number(first.payment_terms_days) * 864e5);
       const inv = (await c.query(`INSERT INTO invoices (number, client_id, period_start, period_end, issue_date, due_date, po_number, subtotal, cgst, sgst, igst, total, fy, seq)
@@ -174,16 +178,21 @@ export async function invoiceHtml(id: number) {
   const lines = await q('SELECT * FROM invoice_lines WHERE invoice_id = $1 ORDER BY id', [id]);
   const e = (v: any) => String(v ?? '').replace(/[&<>"]/g, (ch) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[ch]!));
   const row = (l: any) => `<tr><td>${e(l.description)}</td><td>${s.sac_code}</td><td class=n>${l.qty} ${e(l.unit)}</td><td class=n>${inr(l.rate)}</td><td class=n>${inr(l.amount)}</td></tr>`;
+  const ei = inv.einv_status === 'registered' && inv.irn ? await one('SELECT signed_qr FROM invoice_einvoice WHERE invoice_id = $1', [id]) : null;
+  const qr = ei?.signed_qr ? await qrDataUrl(ei.signed_qr) : null;
+  const ackAt = inv.ack_date ? new Date(inv.ack_date).toLocaleString('en-IN', { timeZone: 'Asia/Kolkata', day: '2-digit', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit', hour12: false }) : '';
+  const einvBlock = ei ? `<div class=einv>${qr ? `<img src="${qr}" alt="e-Invoice QR code" width=150 height=150>` : ''}<div><b>e-Invoice</b><br><span class=muted>IRN</span> <span class=irn>${e(inv.irn)}</span><br><span class=muted>Ack No</span> ${e(inv.ack_no)} · <span class=muted>Ack Date</span> ${e(ackAt)}</div></div>` : '';
   const tax = inv.igst > 0 ? `<tr><td colspan=4>IGST @ ${s.gst_rate}%</td><td class=n>${inr(inv.igst)}</td></tr>`
     : `<tr><td colspan=4>CGST @ ${s.gst_rate / 2}%</td><td class=n>${inr(inv.cgst)}</td></tr><tr><td colspan=4>SGST @ ${s.gst_rate / 2}%</td><td class=n>${inr(inv.sgst)}</td></tr>`;
   return `<!DOCTYPE html><html><head><meta charset="utf-8"><title>${e(inv.number)}</title><style>
   body{font:13px/1.5 system-ui,sans-serif;color:#222;max-width:820px;margin:32px auto;padding:0 24px}h1{font-size:22px;margin:0}
   table{width:100%;border-collapse:collapse;margin-top:16px}td,th{border-bottom:1px solid #ddd;padding:8px;text-align:left}.n{text-align:right}
-  .grid{display:flex;justify-content:space-between;gap:24px;margin-top:16px}.muted{color:#666}.tot td{font-weight:600;border-top:2px solid #222}
+  .grid{display:flex;justify-content:space-between;gap:24px;margin-top:16px}.einv{display:flex;gap:14px;align-items:center;margin-top:14px;padding:10px;border:1px solid #ddd;border-radius:6px}.irn{font-family:monospace;font-size:11px;word-break:break-all}.muted{color:#666}.tot td{font-weight:600;border-top:2px solid #222}
   @media print{button{display:none}}</style></head><body>
   <button onclick="print()">Print / Save as PDF</button>
   <div class=grid><div><h1>Tax Invoice</h1><div class=muted>${e(inv.number)}</div></div>
   <div style="text-align:right"><b>${e(s.company_name)}</b><br>${e(s.company_address)}<br>GSTIN: ${e(s.company_gstin)}</div></div>
+  ${einvBlock}
   <div class=grid><div><div class=muted>Bill to</div><b>${e(inv.legal_name ?? inv.client)}</b><br>${e(inv.billing_address)}<br>GSTIN: ${e(inv.gstin)}</div>
   <div style="text-align:right">Issue date: ${inv.issue_date}<br>Due date: ${inv.due_date}<br>Period: ${inv.period_start} to ${inv.period_end}${inv.po_number ? `<br>PO: ${e(inv.po_number)}` : ''}</div></div>
   <table><thead><tr><th>Description</th><th>SAC</th><th class=n>Qty</th><th class=n>Rate</th><th class=n>Amount</th></tr></thead><tbody>

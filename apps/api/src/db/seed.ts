@@ -30,11 +30,11 @@ export async function seed(demo = false) {
     const u = (await one('SELECT id FROM users WHERE email = $1', [email])) ?? (await insert('users', { email, name, role, password_hash: await hashPassword('demo123') }));
     users[role] = u.id;
   }
-  await saveSettings({ company_name: 'Demo Staffing Pvt Ltd', company_gstin: '29AAACD1234E1Z5', company_state_code: '29', company_address: 'Indiranagar, Bengaluru 560038' });
+  await saveSettings({ company_name: 'Demo Staffing Pvt Ltd', company_gstin: '29AAACD1234E1Z5', company_state_code: '29', company_address: '100 Feet Road, Indiranagar, Bengaluru 560038', company_legal_name: 'Demo Staffing Private Limited', company_city: 'Bengaluru', company_pincode: '560038' });
 
   if (await one('SELECT 1 FROM clients LIMIT 1')) return console.log('demo data already present');
-  const acme = await insert('clients', { name: 'Acme Manufacturing', legal_name: 'Acme Manufacturing Ltd', gstin: '29AAACA1111B1Z2', state_code: '29', billing_address: 'Whitefield, Bengaluru', payment_terms_days: 45, account_manager_id: users.account_manager, stage: 'active' });
-  const globex = await insert('clients', { name: 'Globex Retail', legal_name: 'Globex Retail Pvt Ltd', gstin: '27AAACG2222C1Z9', state_code: '27', billing_address: 'BKC, Mumbai', payment_terms_days: 30, account_manager_id: users.account_manager, stage: 'active' });
+  const acme = await insert('clients', { name: 'Acme Manufacturing', legal_name: 'Acme Manufacturing Ltd', gstin: '29AAACA1111B1ZM', state_code: '29', billing_address: 'ITPL Main Road, Whitefield, Bengaluru 560066', billing_city: 'Bengaluru', billing_pincode: '560066', payment_terms_days: 45, account_manager_id: users.account_manager, stage: 'active' });
+  const globex = await insert('clients', { name: 'Globex Retail', legal_name: 'Globex Retail Pvt Ltd', gstin: '27AAACG2222C1ZC', state_code: '27', billing_address: 'G Block, Bandra Kurla Complex, Mumbai 400051', billing_city: 'Mumbai', billing_pincode: '400051', payment_terms_days: 30, account_manager_id: users.account_manager, stage: 'active' });
   const acmeHm = await insert('contacts', { client_id: acme.id, name: 'Ravi Kulkarni', email: 'ravi.k@acme.example', phone: '+919811111111', role: 'hiring' });
   await insert('contacts', { client_id: acme.id, name: 'Acme Accounts Payable', email: 'ap@acme.example', role: 'finance' });
   const globexHm = await insert('contacts', { client_id: globex.id, name: 'Neha Shah', email: 'neha.s@globex.example', phone: '+919822222222', role: 'hiring' });

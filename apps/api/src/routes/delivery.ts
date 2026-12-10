@@ -6,6 +6,8 @@ import { runInvoices, recordPayment, runPayouts, markPayoutPaid, payoutBankCsv, 
 import { notifyPerson } from '../lib/messaging.js';
 import { saveFile, readFile } from '../lib/storage.js';
 import { periodLabel } from '../lib/hr.js';
+import { getSettings } from '../lib/settings.js';
+import { buildEInvoice, einvoiceInfo, markExported, readIrpFile, importIrpResults, saveRegistration, recordCancellation, decodeSigned, parseIrpDate, qrPng, CANCEL_REASONS, SUPPLY_TYPES } from '../lib/einvoice.js';
 import { renderInvoiceXlsx, renderInvoicePdf, listTemplates, uploadTemplate, setMaster, deleteTemplate, previewTemplate, templateBytes, templateFor, PLACEHOLDER_HELP, templateWarnings } from '../lib/invoiceTemplate.js';
 
 const XLSX = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
@@ -150,10 +152,89 @@ export default async function deliveryRoutes(app: FastifyInstance) {
     return one(`UPDATE invoices SET status = 'issued', issue_date = CURRENT_DATE,
       due_date = CURRENT_DATE + (SELECT payment_terms_days FROM clients WHERE id = invoices.client_id) WHERE id = $1 AND status = 'draft' RETURNING *`, [id]);
   });
-  app.post('/invoices/:id/cancel', { preHandler: fin }, async (req) => {
+  app.post('/invoices/:id/cancel', { preHandler: fin }, async (req, reply) => {
     const id = Number((req.params as any).id);
+    const inv = await one('SELECT * FROM invoices WHERE id = $1', [id]);
+    if (!inv) return reply.code(404).send({ error: 'Not found' });
+    if (Number(inv.amount_received) > 0) return reply.code(400).send({ error: 'Payments are recorded against this invoice' });
+    if (inv.einv_status === 'registered') return reply.code(400).send({ error: 'This invoice has an e-invoice IRN. Cancel the IRN on the IRP (within 24 hours of registration) and record it here first, or issue a credit note.' });
     await q(`UPDATE timesheets SET invoice_id = NULL WHERE invoice_id = $1`, [id]);
-    return one(`UPDATE invoices SET status = 'cancelled' WHERE id = $1 AND amount_received = 0 RETURNING *`, [id]);
+    return one(`UPDATE invoices SET status = 'cancelled' WHERE id = $1 RETURNING *`, [id]);
+  });
+
+  // ---------------- GST e-invoicing (INV-01 JSON out, IRN + signed QR back in)
+  app.get('/invoices/:id/einvoice', { preHandler: fin }, async (req, reply) => {
+    const id = Number((req.params as any).id);
+    const info = await einvoiceInfo(id);
+    if (!info) return reply.code(404).send({ error: 'Not found' });
+    const s: any = await getSettings();
+    const check = info.einv_status === 'registered' ? null : await buildEInvoice(id).then(({ payload, errors, warnings }) => ({ payload, errors, warnings }));
+    const { signed_qr, ...rest } = info as any;
+    return { ...rest, has_qr: !!signed_qr, check, enabled: s.einvoice_enabled !== 'no', applies_30_day: s.einvoice_30_day_limit === 'yes', cancel_reasons: CANCEL_REASONS, supply_types: SUPPLY_TYPES };
+  });
+  /** INV-01 JSON for one or more invoices, ready for the IRP's bulk upload (or a GSP). Refuses if any has errors. */
+  app.get('/einvoice/json', { preHandler: fin }, async (req, reply) => {
+    const ids = String((req.query as any).ids ?? '').split(',').map(Number).filter(Boolean);
+    if (!ids.length) return reply.code(400).send({ error: 'Choose invoices' });
+    const problems: any[] = [], payloads = new Map<number, any>(), numbers: string[] = [];
+    for (const id of ids) {
+      const b = await buildEInvoice(id);
+      if (b.invoice.einv_status === 'registered') { problems.push({ id, number: b.invoice.number, errors: [{ field: 'IRN', message: 'Already registered on the IRP' }] }); continue; }
+      if (b.errors.length) problems.push({ id, number: b.invoice.number, errors: b.errors });
+      else { payloads.set(id, b.payload); numbers.push(b.invoice.number); }
+    }
+    if (problems.length) return reply.code(400).send({ error: `${problems.length} invoice(s) need fixing before they can be registered`, problems });
+    await markExported([...payloads.keys()], payloads, req.user!.id);
+    const name = ids.length === 1 ? `e-invoice ${numbers[0].replace(/[/\\]/g, '-')}.json` : `e-invoices ${numbers.length} ${new Date().toISOString().slice(0, 10)}.json`;
+    reply.header('content-type', 'application/json; charset=utf-8').header('content-disposition', disposition(name));
+    return reply.send(JSON.stringify([...payloads.values()], null, 2));
+  });
+  /** The IRP's or GSP's answer: JSON (single, wrapped or bulk), the bulk result as Excel/CSV, or a signed QR code. */
+  app.post('/einvoice/import', { preHandler: fin }, async (req, reply) => {
+    let buf: Buffer, name = '';
+    let invoiceId: number | undefined;
+    if (req.isMultipart()) {
+      const file = await req.file();
+      if (!file) return reply.code(400).send({ error: 'Choose the file the IRP gave you' });
+      buf = await file.toBuffer(); name = file.filename;
+      const f = (file.fields as any)?.invoice_id; invoiceId = f?.value ? Number(f.value) : undefined;
+    } else {
+      const b = (req.body ?? {}) as any;
+      if (!String(b.text ?? '').trim()) return reply.code(400).send({ error: 'Paste what the IRP returned' });
+      buf = Buffer.from(String(b.text)); invoiceId = b.invoice_id ? Number(b.invoice_id) : undefined;
+    }
+    let parsed;
+    try { parsed = await readIrpFile(buf, name); } catch (e: any) { return reply.code(400).send({ error: e.message }); }
+    if (!parsed.results.length && !parsed.failures.length) return reply.code(400).send({ error: 'No IRN found. Use the response the IRP or your GSP gave after registering: it contains Irn, AckNo, AckDt and SignedQRCode.' });
+    return importIrpResults(parsed, req.user!.id, invoiceId);
+  });
+  /** Typed in from the IRP screen: IRN, Ack No, Ack Date and the Signed QR Code. */
+  app.post('/invoices/:id/einvoice/register', { preHandler: fin }, async (req, reply) => {
+    const id = Number((req.params as any).id);
+    const b = (req.body ?? {}) as any;
+    const signedQr = String(b.signed_qr ?? '').trim() || null;
+    const qrData = signedQr ? decodeSigned(signedQr) : null;
+    if (signedQr && !qrData) return reply.code(400).send({ error: 'The Signed QR Code could not be read. Copy all of it: three long parts separated by dots.' });
+    const irn = String(b.irn ?? qrData?.Irn ?? '').trim().toLowerCase();
+    if (!/^[0-9a-f]{64}$/.test(irn)) return reply.code(400).send({ error: 'The IRN is 64 letters and digits (0-9, a-f)' });
+    const ackNo = String(b.ack_no ?? '').replace(/\s/g, '') || null;
+    if (ackNo && !/^\d{10,20}$/.test(ackNo)) return reply.code(400).send({ error: 'The Ack No is a number of 10 to 20 digits' });
+    const ackDate = parseIrpDate(b.ack_date) ?? parseIrpDate(qrData?.IrnDt);
+    if (!ackDate) return reply.code(400).send({ error: 'Add the Ack Date' });
+    try {
+      return await saveRegistration(id, { docNo: qrData?.DocNo ?? null, sellerGstin: qrData?.SellerGstin ?? null, irn, ackNo, ackDate, signedQr, signedInvoice: null, qrData, status: 'ACT', raw: { entered: true } }, req.user!.id);
+    } catch (e: any) { return reply.code(400).send({ error: e.message }); }
+  });
+  app.post('/invoices/:id/einvoice/cancel', { preHandler: fin }, async (req, reply) => {
+    const b = (req.body ?? {}) as any;
+    try { return await recordCancellation(Number((req.params as any).id), String(b.reason ?? ''), String(b.remark ?? ''), req.user!.id, b.cancelled_at ? parseIrpDate(b.cancelled_at) ?? undefined : undefined); }
+    catch (e: any) { return reply.code(400).send({ error: e.message }); }
+  });
+  app.get('/invoices/:id/einvoice/qr.png', { preHandler: fin }, async (req, reply) => {
+    const e = await one(`SELECT ie.signed_qr, i.number FROM invoice_einvoice ie JOIN invoices i ON i.id = ie.invoice_id WHERE ie.invoice_id = $1 AND i.einv_status = 'registered'`, [Number((req.params as any).id)]);
+    if (!e?.signed_qr) return reply.code(404).send({ error: 'No signed QR code for this invoice' });
+    reply.header('content-type', 'image/png').header('content-disposition', disposition(`e-invoice QR ${e.number.replace(/[/\\]/g, '-')}.png`));
+    return reply.send(await qrPng(e.signed_qr));
   });
   app.post('/invoices/:id/payments', { preHandler: fin }, async (req, reply) => {
     const b = req.body as any;

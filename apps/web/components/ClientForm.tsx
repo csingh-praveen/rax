@@ -33,6 +33,13 @@ export function ClientForm({ initial, onSaved, onClose }: { initial?: any; onSav
             <option value="">Company default (Settings)</option><option value="per_contractor">One invoice per contractor</option><option value="per_po">One invoice per PO, all contractors</option>
           </select></Field>
         <Field label="Billing address" span={2} hint="One line per row as it should print on the invoice"><textarea style={{ minHeight: 60 }} value={f.v.billing_address ?? ''} onChange={f.set('billing_address')} /></Field>
+        <Field label="Billing city" hint="For GST e-invoices"><input value={f.v.billing_city ?? ''} onChange={f.set('billing_city')} placeholder="Taken from the address if empty" /></Field>
+        <Field label="Billing PIN code" hint="Must be in the client's GST state"><input inputMode="numeric" maxLength={6} value={f.v.billing_pincode ?? ''} onChange={f.set('billing_pincode')} placeholder="Taken from the address if empty" /></Field>
+        <Field label="GST supply type" span={2} hint="Decides the tax on invoices and the e-invoice type. SEZ and exports are always IGST; under LUT they carry no GST.">
+          <select value={f.v.gst_supply_type ?? 'B2B'} onChange={f.set('gst_supply_type')}>
+            <option value="B2B">Registered business in India (B2B)</option><option value="SEZWP">SEZ unit, with IGST</option><option value="SEZWOP">SEZ unit, without IGST (LUT)</option>
+            <option value="EXPWP">Export, with IGST</option><option value="EXPWOP">Export, without IGST (LUT)</option><option value="DEXP">Deemed export</option>
+          </select></Field>
       </div>
       <div className="modal-foot"><Button onClick={onClose}>Cancel</Button><Button kind="primary" busy={a.busy} onClick={save} disabled={!f.v.name}>Save</Button></div>
     </Modal>
