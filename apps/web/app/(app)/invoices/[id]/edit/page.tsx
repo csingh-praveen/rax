@@ -1,8 +1,9 @@
 'use client';
 /**
- * Edit an invoice on a page laid out exactly like its Excel/PDF output (the client's invoice template).
- * Click a value to change it. Values that come from a master record (client, company settings, contractor,
- * assignment, contract) are kept on this invoice only or written back to the master: you are asked on save.
+ * Edit an invoice in a form, with a live preview laid out exactly like its Excel/PDF output (the client's template).
+ * Every value is a field, including each line's Particulars wording. Values that come from a master record
+ * (client, company settings, contractor, assignment, contract) are kept on this invoice only or written back to
+ * the master: you are asked on save.
  */
 import { use, useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react';
 import Link from 'next/link';
@@ -22,6 +23,7 @@ interface Editor {
   tax: { rate: number; supplyType: string; companyState: string; companyGstin: string; clientState: string | null; clientGstin: string; intraNow: boolean };
   states: Record<string, string>; layout: SheetLayout; template: { id: number | null; name: string; placeholders: { fields: string[]; lineFields: string[] } };
   history: { id: number; changes: any[]; totals_before: any; totals_after: any; created_at: string; user_name: string | null }[];
+  particulars: string | null;
 }
 
 const DATE_FIELDS = ['invoice_date', 'due_date', 'period_start', 'period_end'];
@@ -48,13 +50,13 @@ function InvoiceEditor({ id, ed, onSaved, result, setResult }: { id: string; ed:
   const [lines, setLines] = useState<EditLine[]>(initLines);
   const [layout, setLayout] = useState<SheetLayout>(ed.layout);
   const [layoutLines, setLayoutLines] = useState(ed.lines.length);
-  const [zoom, setZoom] = useState(1);
-  const [pop, setPop] = useState<{ ph: Ph; x: number; y: number } | null>(null);
-  const [lineModal, setLineModal] = useState<number | null>(null);
+  const [zoom, setZoom] = useState<number | 'fit'>('fit');
+  const previewBox = useRef<HTMLDivElement>(null);
+  const [boxW, setBoxW] = useState(560);
+  useEffect(() => { const el = previewBox.current; if (!el) return; const ro = new ResizeObserver(() => setBoxW(el.clientWidth - 24)); ro.observe(el); return () => ro.disconnect(); }, []);
   const [asking, setAsking] = useState(false);
   const [showHistory, setShowHistory] = useState(false);
   const a = useAction();
-  const wrap = useRef<HTMLDivElement>(null);
   const editable = ed.editable;
 
   // more or fewer lines than the page was drawn for: ask the API for the template laid out with that many rows
@@ -141,6 +143,7 @@ function InvoiceEditor({ id, ed, onSaved, result, setResult }: { id: string; ed:
     return (c: LayoutCell): Shown | null => {
       if (c.f) { const v = valueOf(c.ref); return { kind: 'value', value: v instanceof Err ? v.code : v }; }
       if (c.tpl) {
+        if (c.line !== undefined && c.line !== null && ed.particulars && c.tpl === ed.particulars && lines[c.line]?.values.particulars) return { kind: 'text', pieces: [{ t: str(lines[c.line].values.particulars), ph: { key: 'particulars', line: c.line } }] };
         const only = /^\s*\{\{\s*([\w.]+)\s*\}\}\s*$/.exec(c.tpl);
         if (only && !c.runs) {
           const k = only[1]; const ph: Ph = k.startsWith('line.') ? { key: k.slice(5), line: c.line ?? null } : { key: k, line: null };
@@ -174,22 +177,18 @@ function InvoiceEditor({ id, ed, onSaved, result, setResult }: { id: string; ed:
     if (ph.key === 'doj' ? !sameVal(l.values.doj, srv.values.doj) : ph.key === 'amount' ? lineAmount(l.values.rate, l.values.base, l.values.qty) !== Number(srv.values.amount) : !sameVal(l.values[ph.key], srv.values[ph.key])) return true;
     return srv.changed.includes(ph.key);
   }
+  /** In the preview, a value: highlighted when changed; click it to go to its field in the form. */
   const renderPh = (ph: Ph, text: string, font: CSSProperties): ReactNode => {
-    const can = isEditable(ph);
     const changed = isChanged(ph);
-    const cls = ['ph', can ? 'ph-edit' : 'ph-ro', changed ? 'ph-changed' : '', !str(text).trim() && can ? 'ph-empty' : ''].join(' ');
-    const title = ph.line === null ? ed.fields[ph.key]?.label : `Line ${ph.line + 1}: ${ed.lineDefs[ph.key]?.label ?? ph.key}`;
+    const target = ph.line === null ? `fld-${ph.key}` : `fld-${ph.line}-${ph.key}`;
+    const can = isEditable(ph);
     return (
-      <span className={cls} style={font} title={title} role={can ? 'button' : undefined} tabIndex={can ? 0 : undefined}
-        onClick={(e) => openPop(ph, e.currentTarget)} onKeyDown={(e) => { if (can && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); openPop(ph, e.currentTarget); } }}>
-        {str(text).trim() ? text : can ? '   ' : ''}
+      <span className={['ph', can ? 'ph-link' : '', changed ? 'ph-changed' : ''].join(' ')} style={font} title={can ? 'Go to this field' : undefined}
+        onClick={() => { if (!can) return; const el = document.getElementById(target) ?? document.getElementById(`${target}-box`); el?.scrollIntoView({ behavior: 'smooth', block: 'center' }); (el as HTMLInputElement | null)?.focus?.(); }}>
+        {text}
       </span>
     );
   };
-  function openPop(ph: Ph, el: HTMLElement) {
-    const box = wrap.current!.getBoundingClientRect(), r = el.getBoundingClientRect();
-    setPop({ ph, x: r.left - box.left + wrap.current!.scrollLeft, y: r.bottom - box.top + wrap.current!.scrollTop + 4 });
-  }
 
   // ---------------------------------------------------------------- changes
   const setField = (k: string, v: any) => setFields((f) => ({ ...f, [k]: v }));
@@ -205,7 +204,6 @@ function InvoiceEditor({ id, ed, onSaved, result, setResult }: { id: string; ed:
   });
   const removed = ed.lines.filter((l) => !lines.some((x) => x.id === l.id));
   const dirty = fieldChanges.length + lineChanges.length + removed.length > 0;
-  useEffect(() => { if (!pop) return; const h = () => setPop(null); document.addEventListener('mousedown', h); return () => document.removeEventListener('mousedown', h); }, [pop]);
   useEffect(() => { if (dirty) setResult(null); }, [dirty, setResult]);
   useEffect(() => {
     if (!dirty) return;
@@ -253,17 +251,58 @@ function InvoiceEditor({ id, ed, onSaved, result, setResult }: { id: string; ed:
     onSaved(r.editor);
   }
 
-  const reset = () => { setFields(initFields()); setLines(initLines()); setPop(null); };
-  const lineTop = (i: number) => { const ys = layout.cells.filter((c) => c.line === i).map((c) => c.r); if (!ys.length) return null; const r = Math.min(...ys); return layout.rows.slice(0, r - 1).reduce((s, h) => s + h, 0); };
-  const notOnPage = ['invoice_number', 'invoice_date', 'due_date', 'period_start', 'period_end', 'po_number', 'period_label'].filter((k) => !ed.template.placeholders.fields.includes(k));
+  const reset = () => { setFields(initFields()); setLines(initLines()); };
+  const used = new Set(ed.template.placeholders.fields);
+  const usedLine = new Set(ed.template.placeholders.lineFields.map((k) => k.replace(/^line\./, '')));
   const i = ed.invoice;
+  const scale = zoom === 'fit' ? Math.min(1, Math.max(0.3, boxW / layout.width)) : zoom;
+
+  /** the Particulars wording a line prints when it has none of its own: the template's sentence with the line's values */
+  const defaultParticulars = (k: number) => (ed.particulars ? ed.particulars.replace(/\{\{\s*([\w.]+)\s*\}\}/g, (_, key: string) => str(key.startsWith('line.') ? phValue(key.slice(5), k) : phValue(key, null))) : '');
+
+  const F = ({ k, wide, rows }: { k: string; wide?: boolean; rows?: number }) => {
+    const f = ed.fields[k];
+    if (!f) return null;
+    const changedNow = !sameVal(fields[k], f.value);
+    const differs = !sameVal(fields[k], f.original) && f.editable;
+    const val = f.editable ? str(fields[k]) : str(calc.f[k]);
+    return (
+      <label className={`field ief${changedNow ? ' ief-changed' : differs ? ' ief-differs' : ''}`} style={wide ? { gridColumn: '1 / -1' } : undefined}>
+        <span className="field-label">{f.label}{f.master && <span className={`ief-src src-${f.master.kind}`} title={`From the ${f.master.label}${f.master.kind !== 'settings' ? ` (${f.master.name})` : ''}`}>{f.master.kind === 'settings' ? 'Settings' : f.master.label}</span>}{!used.has(k) && f.editable && <span className="ief-note" title="This template does not print it; it is still saved with the invoice">not printed</span>}</span>
+        {!f.editable ? <input id={`fld-${k}`} value={val} disabled title={f.derived ?? undefined} />
+          : f.type === 'longtext' || rows ? <textarea id={`fld-${k}`} rows={rows ?? 2} value={val} onChange={(e) => setField(k, e.target.value)} disabled={!editable} />
+          : <input id={`fld-${k}`} type={f.type === 'date' ? 'date' : 'text'} inputMode={f.type === 'number' ? 'decimal' : undefined} value={val} onChange={(e) => setField(k, e.target.value)} disabled={!editable} />}
+        {(f.derived && !f.editable) ? <span className="field-hint">{f.derived}</span>
+          : differs && editable ? <span className="field-hint">{f.master ? <>Master: <i>{f.type === 'date' ? dmy(str(f.original)) : str(f.original) || '(blank)'}</i></> : <>Was: <i>{str(f.original)}</i></>} · <button type="button" className="linklike" onClick={() => setField(k, f.original)}>{f.master ? 'use master value' : 'restore'}</button></span> : null}
+      </label>
+    );
+  };
+
+  const L = ({ k, n, type, wide, label }: { k: string; n: number; type?: string; wide?: boolean; label?: string }) => {
+    const l = lines[n];
+    const srv = l.id ? ed.lines.find((x) => x.id === l.id) : null;
+    const d = ed.lineDefs[k];
+    const m = srv?.masters[k];
+    const t = type ?? d?.type ?? 'text';
+    const changedNow = srv ? !sameVal(l.values[k], srv.values[k]) : false;
+    const differs = srv && !sameVal(l.values[k], srv.original[k]);
+    return (
+      <label className={`field ief${changedNow ? ' ief-changed' : differs ? ' ief-differs' : ''}`} style={wide ? { gridColumn: '1 / -1' } : undefined}>
+        <span className="field-label">{label ?? d?.label}{m && <span className={`ief-src src-${m.kind}`} title={`From the ${m.label} (${m.name})`}>{m.label}</span>}{!usedLine.has(k) && <span className="ief-note">not printed</span>}</span>
+        <input id={`fld-${n}-${k}`} type={t === 'date' ? 'date' : 'text'} inputMode={t === 'number' ? 'decimal' : undefined} value={str(l.values[k])} disabled={!editable}
+          onChange={(e) => setLineVal(n, k, t === 'number' ? e.target.value.replace(/[^\d.\-]/g, '') : e.target.value)}
+          onBlur={(e) => { if (t === 'number') setLineVal(n, k, e.target.value === '' ? 0 : Number(e.target.value) || 0); }} />
+        {differs && editable && <span className="field-hint">{m ? 'Master' : srv?.timesheet_id && ['base', 'qty'].includes(k) ? 'Timesheet' : 'Was'}: <i>{t === 'date' ? dmy(str(srv!.original[k])) : str(srv!.original[k])}</i> · <button type="button" className="linklike" onClick={() => setLineVal(n, k, srv!.original[k])}>restore</button></span>}
+      </label>
+    );
+  };
+
+  const addressSingle = used.has('client_address') && !['client_address_1', 'client_address_2', 'client_address_3'].some((k) => used.has(k));
 
   return (
-    <Page title={`${editable ? 'Edit' : 'View'} invoice ${i.number}`} subtitle={<><Link href={`/invoices/${id}`}>Back to invoice</Link> · <Link href={`/clients/${i.client_id}`}>{i.client}</Link> · laid out with the <b>{ed.template.name}</b> template</>}
+    <Page title={`${editable ? 'Edit' : 'View'} invoice ${i.number}`} subtitle={<><Link href={`/invoices/${id}`}>Back to invoice</Link> · <Link href={`/clients/${i.client_id}`}>{i.client}</Link> · preview uses the <b>{ed.template.name}</b> template</>}
       actions={<>
         <Badge>{i.status}</Badge>
-        <select value={zoom} onChange={(e) => setZoom(Number(e.target.value))} aria-label="Zoom" style={{ width: 'auto' }}>{[0.75, 0.9, 1, 1.25, 1.5].map((z) => <option key={z} value={z}>{Math.round(z * 100)}%</option>)}</select>
-        {editable && <Button onClick={addLine}>Add line</Button>}
         {editable && dirty && <Button onClick={reset}>Undo changes</Button>}
         {!dirty && <><a className="btn" href={fileUrl(`/invoices/${id}/xlsx`)}>Excel</a><a className="btn" href={fileUrl(`/invoices/${id}/pdf`)} target="_blank" rel="noreferrer">PDF</a></>}
         {editable && <Button kind="primary" busy={a.busy} disabled={!dirty} onClick={() => (questions.length ? setAsking(true) : save([]))}>Save changes</Button>}
@@ -272,66 +311,102 @@ function InvoiceEditor({ id, ed, onSaved, result, setResult }: { id: string; ed:
       {ed.lock && <Alert tone="warn">{ed.lock}</Alert>}
       {ed.warning && <Alert tone="warn">{ed.warning}</Alert>}
       {result && <>{result.ok.length > 0 && <Alert tone="good">{result.ok.map((m, k) => <div key={k}>{m}</div>)}</Alert>}{result.warn.length > 0 && <Alert tone="warn">{result.warn.map((m, k) => <div key={k}>{m}</div>)}</Alert>}</>}
-      {editable && <p className="small muted" style={{ marginTop: 0 }}>Click a value to change it. <span className="ph ph-edit">Underlined</span> values can be edited, <span className="ph ph-changed">highlighted</span> ones differ from the master record or from what was saved. Totals, tax and amounts in words follow as you type. Fixed text such as the terms and bank block is part of the template: change it in <Link href="/settings">Settings → Invoice templates</Link>.</p>}
 
-      {editable && notOnPage.length > 0 && (
-        <Card title="Not shown on this template" style={{ marginBottom: 12 }}>
-          <div className="form" style={{ gridTemplateColumns: 'repeat(auto-fill, minmax(170px, 1fr))' }}>
-            {notOnPage.map((k) => (
-              <Field key={k} label={ed.fields[k].label}>
-                <input type={ed.fields[k].type === 'date' ? 'date' : 'text'} className={!sameVal(fields[k], ed.fields[k].value) ? 'changed-input' : undefined} value={str(fields[k])} onChange={(e) => setField(k, e.target.value)} />
-              </Field>
-            ))}
-          </div>
-        </Card>
-      )}
-
-      <div className="sheet-wrap" ref={wrap} onScroll={() => setPop(null)}>
-        <div style={{ display: 'flex', gap: 8, alignItems: 'flex-start', position: 'relative' }}>
-          {editable && (
-            <div className="sheet-gutter" style={{ height: layout.height * zoom }}>
-              {lines.map((l, k) => { const y = lineTop(k); return y === null ? null : (
-                <div key={l.key} className="sheet-gutter-line" style={{ top: y * zoom }}>
-                  <span className="small muted">#{k + 1}</span>
-                  <button className="btn ghost small" title={`All fields of line ${k + 1}`} onClick={() => setLineModal(k)}>✎</button>
-                  <button className="btn ghost small" title={`Remove line ${k + 1}`} disabled={lines.length === 1} onClick={() => removeLine(k)}>✕</button>
-                </div>
-              ); })}
+      <div className="ie-layout">
+        <div className="ie-form">
+          <Card title="Invoice">
+            <div className="form ie-grid">
+              {F({ k: "invoice_number" })}{F({ k: "invoice_date" })}{F({ k: "due_date" })}{F({ k: "po_number" })}
+              {F({ k: "period_start" })}{F({ k: "period_end" })}{F({ k: "period_label" })}
             </div>
-          )}
-          <div className="sheet-paper">
-            <SheetView layout={layout} shown={shown} renderPh={renderPh} zoom={zoom} />
-          </div>
+          </Card>
+
+          <Card title={<>Customer <span className="small muted" style={{ fontWeight: 400 }}>· from the client {ed.fields.client_name.master?.name}</span></>}>
+            <div className="form ie-grid">
+              {F({ k: "client_name", wide: true })}
+              {addressSingle ? F({ k: "client_address", wide: true, rows: 3 }) : <>{F({ k: "client_address_1", wide: true })}{F({ k: "client_address_2", wide: true })}{F({ k: "client_address_3", wide: true })}</>}
+              {F({ k: "client_gstin" })}{F({ k: "client_pan" })}{F({ k: "place_of_supply" })}
+            </div>
+          </Card>
+
+          <Card title={<>Your company <span className="small muted" style={{ fontWeight: 400 }}>· from Settings</span></>}>
+            <div className="form ie-grid">
+              {F({ k: "company_name", wide: true })}{F({ k: "company_address", wide: true })}{F({ k: "company_gstin" })}{F({ k: "company_pan" })}
+              {F({ k: "sac_code" })}{F({ k: "service_description" })}
+              {F({ k: "bank_name" })}{F({ k: "bank_account" })}{F({ k: "bank_ifsc" })}
+            </div>
+          </Card>
+
+          <Card title={`Lines (${lines.length})`} actions={editable && <Button small onClick={addLine}>Add line</Button>}>
+            {lines.map((l, n) => {
+              const srv = l.id ? ed.lines.find((x) => x.id === l.id) : null;
+              const dflt = defaultParticulars(n);
+              const own = !!str(l.values.particulars).trim();
+              const amount = lineAmount(l.values.rate, l.values.base, l.values.qty);
+              return (
+                <div key={l.key} className={`ie-line${!l.id ? ' new' : ''}`}>
+                  <div className="spread" style={{ marginBottom: 8 }}>
+                    <b>Line {n + 1}</b>
+                    <span className="row" style={{ gap: 8 }}>
+                      <span className="small muted">{srv?.timesheet_id ? 'from a timesheet' : l.id ? 'added by hand' : 'new line'}</span>
+                      {editable && <Button small kind="ghost" disabled={lines.length === 1} title={lines.length === 1 ? 'An invoice needs at least one line' : 'Remove this line'} onClick={() => { if (srv?.timesheet_id && !confirm(`Remove line ${n + 1}? Its timesheet becomes billable again.`)) return; removeLine(n); }}>Remove</Button>}
+                    </span>
+                  </div>
+                  <label className={`field ief${own ? ' ief-differs' : ''}`} id={`fld-${n}-particulars-box`}>
+                    <span className="field-label">Particulars{ed.particulars ? '' : ' (line description)'}{own && <span className="ief-note">own wording</span>}</span>
+                    <textarea id={`fld-${n}-particulars`} rows={3} disabled={!editable} value={own ? str(l.values.particulars) : dflt}
+                      onChange={(e) => setLineVal(n, 'particulars', e.target.value === dflt ? '' : e.target.value)} />
+                    <span className="field-hint">{own ? <>Printed exactly as typed. <button type="button" className="linklike" onClick={() => setLineVal(n, 'particulars', '')}>Use the template wording</button> (it follows the contractor, joining date and billing note below).</> : 'From the template, filled with the contractor, joining date and billing note below. Type here to change the wording.'}</span>
+                  </label>
+                  <div className="form ie-grid" style={{ marginTop: 10 }}>
+                    {L({ k: "contractor", n: n })}{L({ k: "role", n: n })}{L({ k: "doj", n: n })}{L({ k: "billing_note", n: n })}
+                    {L({ k: "uom", n: n })}{L({ k: "base", n: n, label: l.values.uom === 'Working Days' ? 'Working days in the month' : 'Billing unit (1 for hourly)' })}
+                    {L({ k: "rate", n: n, label: l.values.uom === 'Working Days' ? 'Monthly rate (₹)' : 'Rate (₹)' })}{L({ k: "qty", n: n, label: l.values.uom === 'Working Days' ? 'Days billed' : 'Hours / quantity billed' })}
+                    <label className="field"><span className="field-label">Value</span><input value={inr(amount, 2)} disabled /><span className="field-hint">Rate ÷ {l.values.uom === 'Working Days' ? 'working days' : 'unit'} × billed</span></label>
+                  </div>
+                </div>
+              );
+            })}
+            {editable && <Button onClick={addLine}>+ Add line</Button>}
+          </Card>
+
+          <Card title="Totals">
+            <table className="t"><tbody>
+              <tr><td>Sub total</td><td className="n">{inr(calc.subtotal, 2)}</td></tr>
+              {calc.g.igst > 0 && <tr><td>{calc.f.tax1_label}</td><td className="n">{inr(calc.g.igst, 2)}</td></tr>}
+              {calc.g.cgst > 0 && <><tr><td>{calc.f.tax1_label}</td><td className="n">{inr(calc.g.cgst, 2)}</td></tr><tr><td>{calc.f.tax2_label}</td><td className="n">{inr(calc.g.sgst, 2)}</td></tr></>}
+              <tr><td><b>Total</b><div className="small muted">{calc.f.total_in_words}</div></td><td className="n"><b>{inr(calc.total, 2)}</b>{calc.total !== i.total && <div className="small muted">was {inr(i.total, 2)}</div>}</td></tr>
+            </tbody></table>
+            <p className="small muted" style={{ marginBottom: 0 }}>Tax, totals and amount in words are worked out from the lines and the customer&apos;s GSTIN. Fixed text on the template (terms, bank block) is changed by uploading a template in <Link href="/settings">Settings</Link>.</p>
+          </Card>
+
+          <Card title="Edit history" actions={ed.history.length > 0 && <Button small kind="ghost" onClick={() => setShowHistory(!showHistory)}>{showHistory ? 'Hide' : `Show (${ed.history.length})`}</Button>}>
+            {!ed.history.length ? <p className="small muted" style={{ margin: 0 }}>Not edited yet.</p> : !showHistory ? <p className="small muted" style={{ margin: 0 }}>Last edited {dateTime(ed.history[0].created_at)}{ed.history[0].user_name ? ` by ${ed.history[0].user_name}` : ''}.</p> : (
+              <div className="small">{ed.history.map((h) => (
+                <div key={h.id} style={{ marginBottom: 10 }}>
+                  <b>{dateTime(h.created_at)}</b>{h.user_name ? ` · ${h.user_name}` : ''} · total {inr(h.totals_before?.total, 2)} → {inr(h.totals_after?.total, 2)}
+                  <ul style={{ margin: '4px 0 0 18px', padding: 0 }}>{h.changes.map((c: any, k: number) => <li key={k}>{c.lineNo ? `Line ${c.lineNo}: ` : ''}{c.label}{c.from !== null && c.to !== null ? <>: <s>{str(c.from)}</s> → {str(c.to)}</> : c.to ? `: ${c.to}` : c.from ? `: ${c.from}` : ''}{c.scope === 'master' ? <Badge tone="info">{c.master} updated</Badge> : null}</li>)}</ul>
+                </div>
+              ))}</div>
+            )}
+          </Card>
+          {editable && <div className="row sticky-actions" style={{ justifyContent: 'flex-end', gap: 8 }}>
+            {dirty && <Button onClick={reset}>Undo changes</Button>}
+            <Button kind="primary" busy={a.busy} disabled={!dirty} onClick={() => (questions.length ? setAsking(true) : save([]))}>Save changes</Button>
+          </div>}
         </div>
-        {pop && <Popover key={`${pop.ph.key}:${pop.ph.line}`} pop={pop} ed={ed} editable={isEditable(pop.ph)} value={pop.ph.line === null ? fields[pop.ph.key] : lines[pop.ph.line]?.values[pop.ph.key]}
-          shownValue={phValue(pop.ph.key, pop.ph.line)}
-          line={pop.ph.line === null ? null : lines[pop.ph.line]}
-          onApply={(v) => { if (pop.ph.line === null) setField(pop.ph.key, v); else setLineVal(pop.ph.line, pop.ph.key, v); setPop(null); }}
-          onClose={() => setPop(null)} />}
+
+        <div className="ie-preview" ref={previewBox}>
+          <div className="spread" style={{ marginBottom: 8 }}>
+            <b className="small">Preview{dirty ? ' (unsaved)' : ''}</b>
+            <select value={String(zoom)} onChange={(e) => setZoom(e.target.value === 'fit' ? 'fit' : Number(e.target.value))} aria-label="Preview size" style={{ width: 'auto', padding: '2px 6px', minHeight: 0 }}>
+              <option value="fit">Fit</option>{[0.5, 0.75, 1].map((z) => <option key={z} value={z}>{Math.round(z * 100)}%</option>)}</select>
+          </div>
+          <div className="ie-paper-wrap"><div className="sheet-paper"><SheetView layout={layout} shown={shown} renderPh={renderPh} zoom={scale} /></div></div>
+          <p className="small muted" style={{ marginBottom: 0 }}>Highlighted values are changed. Click a value to jump to its field.</p>
+        </div>
       </div>
 
-      <div className="grid g2" style={{ marginTop: 16 }}>
-        <Card title="Totals">
-          <table className="t"><tbody>
-            <tr><td>Sub total</td><td className="n">{inr(calc.subtotal, 2)}</td></tr>
-            {calc.g.igst > 0 && <tr><td>IGST</td><td className="n">{inr(calc.g.igst, 2)}</td></tr>}
-            {calc.g.cgst > 0 && <><tr><td>CGST</td><td className="n">{inr(calc.g.cgst, 2)}</td></tr><tr><td>SGST</td><td className="n">{inr(calc.g.sgst, 2)}</td></tr></>}
-            <tr><td><b>Total</b></td><td className="n"><b>{inr(calc.total, 2)}</b>{calc.total !== i.total && <div className="small muted">was {inr(i.total, 2)}</div>}</td></tr>
-          </tbody></table>
-        </Card>
-        <Card title="Edit history" actions={ed.history.length > 0 && <Button small kind="ghost" onClick={() => setShowHistory(!showHistory)}>{showHistory ? 'Hide' : `Show (${ed.history.length})`}</Button>}>
-          {!ed.history.length ? <p className="small muted" style={{ margin: 0 }}>Not edited yet.</p> : !showHistory ? <p className="small muted" style={{ margin: 0 }}>Last edited {dateTime(ed.history[0].created_at)}{ed.history[0].user_name ? ` by ${ed.history[0].user_name}` : ''}.</p> : (
-            <div className="small">{ed.history.map((h) => (
-              <div key={h.id} style={{ marginBottom: 10 }}>
-                <b>{dateTime(h.created_at)}</b>{h.user_name ? ` · ${h.user_name}` : ''} · total {inr(h.totals_before?.total, 2)} → {inr(h.totals_after?.total, 2)}
-                <ul style={{ margin: '4px 0 0 18px', padding: 0 }}>{h.changes.map((c: any, k: number) => <li key={k}>{c.lineNo ? `Line ${c.lineNo}: ` : ''}{c.label}{c.from !== null && c.to !== null ? <>: <s>{str(c.from)}</s> → {str(c.to)}</> : c.to ? `: ${c.to}` : c.from ? `: ${c.from}` : ''}{c.scope === 'master' ? <Badge tone="info">{c.master} updated</Badge> : null}</li>)}</ul>
-              </div>
-            ))}</div>
-          )}
-        </Card>
-      </div>
-
-      {lineModal !== null && lines[lineModal] && <LineModal n={lineModal} line={lines[lineModal]} ed={ed} onClose={() => setLineModal(null)} onSave={(values) => { setLines((ls) => ls.map((l, j) => (j === lineModal ? { ...l, values } : l))); setLineModal(null); }} />}
       {asking && <MasterQuestions questions={questions} busy={a.busy} error={a.error} onCancel={() => setAsking(false)} onSave={save} />}
     </Page>
   );
@@ -346,76 +421,6 @@ const EFFECT: Record<string, string> = {
   'placement:role': "Changes the contractor's role on the assignment.",
   'placement:doj': "Changes the assignment's start date.",
 };
-
-// ---------------------------------------------------------------- popover editor for one value
-function Popover({ pop, ed, editable, value, shownValue, line, onApply, onClose }: { pop: { ph: Ph; x: number; y: number }; ed: Editor; editable: boolean; value: any; shownValue: any; line: EditLine | null; onApply: (v: any) => void; onClose: () => void }) {
-  const { ph } = pop;
-  const isLine = ph.line !== null;
-  const f = isLine ? null : ed.fields[ph.key];
-  const ld = isLine ? ed.lineDefs[ph.key] : null;
-  const srv = isLine && line?.id ? ed.lines.find((l) => l.id === line.id) : null;
-  const type = (f?.type ?? ld?.type ?? 'text') as string;
-  const [v, setV] = useState(str(value));
-  const ref = useRef<HTMLInputElement & HTMLTextAreaElement>(null);
-  useEffect(() => { ref.current?.focus(); ref.current?.select?.(); }, []);
-  useEffect(() => { const h = (e: KeyboardEvent) => e.key === 'Escape' && onClose(); window.addEventListener('keydown', h); return () => window.removeEventListener('keydown', h); }, [onClose]);
-  const master = f?.master ?? (srv ? srv.masters[ph.key] : undefined);
-  const original = f ? f.original : srv ? srv.original[ph.key] : undefined;
-  const label = f?.label ?? (ld ? `Line ${ph.line! + 1}: ${ld.label}` : ph.key);
-  const derived = f?.derived ?? ld?.derived;
-  const apply = () => onApply(type === 'number' ? (v.trim() === '' ? 0 : Number(v.replace(/[,₹\s]/g, ''))) : v);
-  const bad = type === 'number' && v.trim() !== '' && !Number.isFinite(Number(v.replace(/[,₹\s]/g, '')));
-  return (
-    <div className="ph-pop" style={{ left: Math.max(4, pop.x - 8), top: pop.y }} onMouseDown={(e) => e.stopPropagation()}>
-      <div className="ph-pop-title">{label}</div>
-      {!editable ? (
-        <div className="small">{str(shownValue) || '—'}<div className="muted" style={{ marginTop: 4 }}>{derived ? derived : ed.lock ?? 'Cannot be changed here.'}</div></div>
-      ) : (
-        <>
-          {type === 'longtext' ? <textarea ref={ref} rows={3} value={v} onChange={(e) => setV(e.target.value)} onKeyDown={(e) => { if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) apply(); }} />
-            : <input ref={ref} type={type === 'date' ? 'date' : 'text'} inputMode={type === 'number' ? 'decimal' : undefined} value={v} onChange={(e) => setV(e.target.value)} onKeyDown={(e) => { if (e.key === 'Enter' && !bad) apply(); }} />}
-          {bad && <div className="small" style={{ color: 'var(--bad, #b42318)' }}>Enter a number</div>}
-          <div className="small muted" style={{ marginTop: 6 }}>
-            {master ? <>From the {master.label}{master.kind !== 'settings' ? <> · <b>{master.name}</b></> : null}{!sameVal(original, v) ? <>: <span style={{ whiteSpace: 'pre-wrap' }}>{type === 'date' ? dmy(str(original)) : str(original) || '(blank)'}</span></> : null}. You choose on save whether to update it.</>
-              : f?.own ? 'Saved on this invoice.' : isLine && srv?.timesheet_id && ['base', 'qty'].includes(ph.key) ? `From the timesheet (${str(original)}). Changed on this invoice only; the timesheet stays as approved.` : derived ?? 'Saved on this invoice.'}
-            {ADDRESS.includes(ph.key) && ' The address lines are saved together as the billing address.'}
-          </div>
-          <div style={{ display: 'flex', gap: 6, marginTop: 8, flexWrap: 'wrap' }}>
-            <Button small kind="primary" disabled={bad} onClick={apply}>Apply</Button>
-            {original !== undefined && !sameVal(original, value) && <Button small onClick={() => onApply(original)}>{master ? 'Use master value' : 'Restore'}</Button>}
-            <Button small kind="ghost" onClick={onClose}>Cancel</Button>
-          </div>
-        </>
-      )}
-    </div>
-  );
-}
-
-// ---------------------------------------------------------------- every field of a line
-function LineModal({ n, line, ed, onClose, onSave }: { n: number; line: EditLine; ed: Editor; onClose: () => void; onSave: (v: Record<string, any>) => void }) {
-  const [v, setV] = useState<Record<string, any>>({ ...line.values });
-  const srv = line.id ? ed.lines.find((l) => l.id === line.id) : null;
-  const keys = Object.keys(ed.lineDefs).filter((k) => !ed.lineDefs[k].derived);
-  const amount = lineAmount(Number(v.rate), Number(v.base), Number(v.qty));
-  return (
-    <Modal title={`Line ${n + 1}${srv?.timesheet_id ? ' (from a timesheet)' : line.id ? '' : ' (new)'}`} onClose={onClose}>
-      <div className="form">
-        {keys.map((k) => {
-          const d = ed.lineDefs[k];
-          const m = srv?.masters[k];
-          return (
-            <Field key={k} label={d.label} span={d.type === 'longtext' ? 2 : undefined} hint={m ? `From the ${m.label} (${m.name})` : srv?.timesheet_id && ['base', 'qty'].includes(k) ? `Timesheet: ${str(srv.original[k])}` : undefined}>
-              {d.type === 'longtext' ? <textarea rows={2} value={str(v[k])} onChange={(e) => setV({ ...v, [k]: e.target.value })} />
-                : <input type={d.type === 'date' ? 'date' : 'text'} inputMode={d.type === 'number' ? 'decimal' : undefined} value={str(v[k])} onChange={(e) => setV({ ...v, [k]: d.type === 'number' ? e.target.value.replace(/[^\d.\-]/g, '') : e.target.value })} />}
-            </Field>
-          );
-        })}
-      </div>
-      <p className="small muted">Line value = rate ÷ working days × days billed = <b>{inr(amount, 2)}</b>. For hourly or one-off lines keep working days at 1.</p>
-      <div className="modal-foot"><Button onClick={onClose}>Cancel</Button><Button kind="primary" onClick={() => onSave(Object.fromEntries(Object.entries(v).map(([k, x]) => [k, ed.lineDefs[k]?.type === 'number' ? Number(x) || 0 : x])))}>Apply</Button></div>
-    </Modal>
-  );
-}
 
 // ---------------------------------------------------------------- update the master records?
 function MasterQuestions({ questions, busy, error, onCancel, onSave }: { questions: { key: string; label: string; from: string; to: string; master: { kind: string; name: string; label: string }; effect: string }[]; busy: boolean; error: string | null; onCancel: () => void; onSave: (master: string[]) => void }) {

@@ -83,6 +83,7 @@ export const LINE_DEFS: Record<string, FieldDef> = {
   role: { label: 'Role', type: 'text', master: 'placement', masterColumn: 'role_title' },
   doj: { label: 'Date of joining', type: 'date', master: 'placement', masterColumn: 'start_date' },
   billing_note: { label: 'Billing note', type: 'text' },
+  particulars: { label: 'Particulars (as printed)', type: 'longtext' },
   description: { label: 'Line description', type: 'longtext' },
   uom: { label: 'Unit (UOM)', type: 'text' },
   base: { label: 'Working days in the month (1 for hourly)', type: 'number' },

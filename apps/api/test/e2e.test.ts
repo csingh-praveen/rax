@@ -853,3 +853,23 @@ test('client codes: invoices numbered CODE/FY/running number from the client\'s 
   await call('PATCH', `/clients/${cl.id}`, { invoice_start_seq: 300 });
   assert.deepEqual((await call('POST', '/invoices/run', body)).body.map((x: any) => x.number), [`IBS/${fyS}/300`]);
 });
+
+test('invoice form: a line\'s Particulars wording is printed as typed and becomes its description; clearing it goes back to the template sentence', async () => {
+  const inv = (await db.q(`SELECT id FROM invoices WHERE status = 'draft' ORDER BY id LIMIT 1`))[0];
+  let ed = (await call('GET', `/invoices/${inv.id}/editor`)).body;
+  assert.match(ed.particulars, /\{\{line\.contractor\}\}/);
+  const l = ed.lines[0];
+  const r = await call('PUT', `/invoices/${inv.id}/editor`, { lines: [{ id: l.id, values: { ...l.values, particulars: 'Cloud migration support – November 2026' } }] });
+  assert.equal(r.status, 200, JSON.stringify(r.body));
+  ed = r.body.editor;
+  assert.equal(ed.lines[0].values.particulars, 'Cloud migration support – November 2026');
+  assert.equal(ed.lines[0].values.description, 'Cloud migration support – November 2026');
+  const sheet = await (await JSZip.loadAsync((await app.inject({ method: 'GET', url: `/invoices/${inv.id}/xlsx`, headers: H() })).rawPayload)).file('xl/worksheets/sheet1.xml')!.async('string');
+  assert.match(sheet, /Cloud migration support – November 2026/);
+  assert.doesNotMatch(sheet, /Resource on Contract - [^<]*\(DOJ/);
+  // back to the template's sentence
+  const back = (await call('PUT', `/invoices/${inv.id}/editor`, { lines: [{ id: l.id, values: { ...ed.lines[0].values, particulars: '' } }] })).body.editor;
+  assert.equal(back.lines[0].values.particulars, undefined);
+  const sheet2 = await (await JSZip.loadAsync((await app.inject({ method: 'GET', url: `/invoices/${inv.id}/xlsx`, headers: H() })).rawPayload)).file('xl/worksheets/sheet1.xml')!.async('string');
+  assert.match(sheet2, /Resource on Contract - /);
+});

@@ -11,7 +11,7 @@ import { pool, tx } from '../db/index.js';
 import { getSettings } from './settings.js';
 import { fillTemplate } from './xlsxTemplate.js';
 import { sheetLayout } from './sheetLayout.js';
-import { listPlaceholders, type TraceCell } from './xlsxTemplate.js';
+import { listPlaceholders, particularsColumn, type TraceCell } from './xlsxTemplate.js';
 import {
   FIELD_DEFS, LINE_DEFS, ADDRESS_KEYS, GST_STATES, loadInvoiceState, gstSplit, lineAmount, isoDay, monYear, r2,
   type InvoiceState, type MasterKind,
@@ -51,7 +51,10 @@ export async function editorLayout(id: number, lineCount?: number) {
   } : {};
   const trace = new Map<string, TraceCell>();
   const filled = await fillTemplate(bytes, { fields, lines: ls, trace, ...einv });
-  return { layout: await sheetLayout(filled, trace), template: { id: t?.id ?? null, name: t?.name ?? 'Standard invoice (built-in)', placeholders: await listPlaceholders(bytes) } };
+  const layout = await sheetLayout(filled, trace);
+  const first = layout.cells.filter((c) => c.line === 0 && c.tpl);
+  const col = particularsColumn(first.map((c) => ({ col: c.c, text: c.tpl ?? null })));
+  return { layout, particulars: first.find((c) => c.c === col)?.tpl ?? null, template: { id: t?.id ?? null, name: t?.name ?? 'Standard invoice (built-in)', placeholders: await listPlaceholders(bytes) } };
 }
 
 function fieldInfo(st: InvoiceState) {
@@ -70,7 +73,7 @@ function fieldInfo(st: InvoiceState) {
 
 export async function invoiceEditor(id: number) {
   const st = await loadInvoiceState(id);
-  const { layout, template } = await editorLayout(id);
+  const { layout, template, particulars } = await editorLayout(id);
   const lock = editLock(st.inv);
   const history = (await pool.query(`SELECT e.id, e.changes, e.totals_before, e.totals_after, e.created_at, u.name AS user_name FROM invoice_edits e LEFT JOIN users u ON u.id = e.user_id WHERE e.invoice_id = $1 ORDER BY e.id DESC LIMIT 20`, [id])).rows;
   return {
@@ -82,7 +85,7 @@ export async function invoiceEditor(id: number) {
     lines: st.lines.map((l) => ({ id: l.id, kind: l.kind, timesheet_id: l.timesheet_id, values: l.values, original: l.original, masters: Object.fromEntries(Object.entries(l.masters).map(([k, m]) => [k, m && { ...m, label: MASTER_NAMES[m.kind] }])), changed: Object.keys(l.overrides).filter((k) => k === 'description' ? false : String(l.overrides[k] ?? '') !== String(l.original[k] ?? '')).concat(l.masters.rate && Number(l.values.rate) !== Number(l.original.rate) ? ['rate'] : []) })),
     tax: { rate: Number(st.s.gst_rate), supplyType: st.supplyType, companyState: String(st.s.company_state_code), companyGstin: st.s.company_gstin ?? '', clientState: st.client.state_code ?? (st.client.gstin ? String(st.client.gstin).slice(0, 2) : null), clientGstin: st.client.gstin ?? '', intraNow: Number(st.inv.igst) === 0 && Number(st.inv.cgst) + Number(st.inv.sgst) > 0 },
     states: GST_STATES,
-    layout, template, history,
+    layout, template, history, particulars,
   };
 }
 
@@ -234,6 +237,7 @@ export async function saveInvoiceEdit(id: number, input: EditInput, userId?: num
         if (k === 'rate') {
           if (toMaster) masterOps.push({ kind: 'placement', id: m!.id, column: 'bill_rate', value: v, label: `Line ${idx + 1} rate`, name: m!.name });
         } else if (k === 'description') lov.description = v;
+        else if (k === 'particulars') { if (v) lov.particulars = v; else delete lov.particulars; }
         else if (toMaster) {
           delete lov[k];
           masterOps.push({ kind: m!.kind, id: m!.id, column: LINE_DEFS[k].masterColumn!, value: k === 'doj' ? v || null : v, label: `Line ${idx + 1} ${LINE_DEFS[k].label.toLowerCase()}`, name: m!.name });
@@ -252,8 +256,10 @@ export async function saveInvoiceEdit(id: number, input: EditInput, userId?: num
         description = old.kind === 'overtime' ? `${vals.contractor} – overtime – ${month}` : unit === 'month' ? `${vals.contractor} – ${vals.role} – ${month} (${vals.qty}/${vals.base} days)` : `${vals.contractor} – ${vals.role} – ${month}`;
       }
       if (!old && !description) description = [vals.contractor, vals.role, vals.billing_note].filter(Boolean).join(' – ') || 'Services';
+      if (lov.particulars) description = String(lov.particulars).replace(/\s+/g, ' ').trim(); // the printed wording is the line's description everywhere
       if (!old) lov.description = description;
       if (!old) for (const k of ['contractor', 'role', 'doj', 'billing_note', 'uom', 'base', 'qty']) lov[k] = vals[k];
+      if (!old && vals.particulars) lov.particulars = vals.particulars;
       if (!old) changes.push({ field: 'line', label: 'Line added', lineNo: idx + 1, from: null, to: `${description}: ${amount}`, scope: 'invoice' });
       lineRows.push({ id: old?.id, kind: old?.kind ?? 'manual', unit, description, qty, rate: Number(vals.rate), amount, overrides: lov, timesheet_id: old?.timesheet_id, placement_id: old?.placement_id });
     });

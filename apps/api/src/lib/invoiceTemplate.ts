@@ -62,7 +62,7 @@ export function templateValues(st: InvoiceState) {
   const DATE_KEYS = ['invoice_date', 'due_date', 'period_start', 'period_end'];
   const fields: Record<string, Value> = {};
   for (const [k, v] of Object.entries(st.fields)) fields[k] = DATE_KEYS.includes(k) ? toDate(v) : v;
-  const lines = st.lines.map((l, i) => ({ ...l.values, no: i + 1, doj: dmy(l.values.doj) }));
+  const lines = st.lines.map((l, i) => ({ ...l.values, no: i + 1, doj: dmy(l.values.doj), __particulars: l.values.particulars || undefined }));
   return { fields, lines };
 }
 

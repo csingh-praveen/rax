@@ -213,6 +213,22 @@ export async function listPlaceholders(buf: Buffer): Promise<{ fields: string[];
   return { fields: [...found].filter((k) => !k.startsWith('line.')).sort(), lineFields: [...found].filter((k) => k.startsWith('line.')).sort() };
 }
 
+/**
+ * The line row's description cell ("Particulars"): the cell whose template has the most wording around
+ * {{line.…}} placeholders, or the {{line.description}} / {{line.billing_note}} cell.
+ */
+export function particularsColumn(cells: { col: number; text: string | null }[]): number | null {
+  let best: { col: number; score: number } | null = null;
+  for (const c of cells) {
+    if (!c.text || !/\{\{\s*line\./.test(c.text)) continue;
+    const only = /^\s*\{\{\s*line\.(\w+)\s*\}\}\s*$/.exec(c.text);
+    if (only && !['description', 'billing_note', 'contractor', 'particulars'].includes(only[1])) continue;
+    const score = c.text.replace(/\{\{[^}]*\}\}/g, '').trim().length * 10 + (/(line\.(description|billing_note))/.test(c.text) ? 5 : 0) + (/line\.contractor/.test(c.text) ? 2 : 0);
+    if (!best || score > best.score) best = { col: c.col, score };
+  }
+  return best?.col ?? null;
+}
+
 // ---------------------------------------------------------------- main
 export async function fillTemplate(buf: Buffer, data: TemplateData): Promise<Buffer> {
   const zip = await JSZip.loadAsync(buf);
@@ -256,6 +272,7 @@ export async function fillTemplate(buf: Buffer, data: TemplateData): Promise<Buf
     const protoMerges = [...tail.matchAll(/<mergeCell ref="([A-Z]+)(\d+):([A-Z]+)(\d+)"\/>/g)].filter((m) => Number(m[2]) === proto.r && Number(m[4]) === proto.r);
     const map2 = rowByNum();
     const protoCells = proto.cells.map((c) => ({ ...c })); // pristine copy: line 1 fills the prototype in place
+    const textCol = particularsColumn(protoCells.map((c) => ({ col: c.col, text: cellText(c, shared) })));
     lines.forEach((line, i) => {
       const r = proto.r + i;
       let row = map2.get(r);
@@ -272,7 +289,16 @@ export async function fillTemplate(buf: Buffer, data: TemplateData): Promise<Buf
         }
       }
       const vars = (k: string) => (k.startsWith('line.') ? line[k.slice(5)] : data.fields[k]);
-      for (const c of row.cells) { const t = cellText(c, shared), f = cellFormula(c); data.trace?.set(`${numToCol(c.col)}${r}`, { text: t, formula: f, line: i, runs: cellRuns(c) }); writeCell(c, t, f, vars); }
+      for (const c of row.cells) {
+        const t = cellText(c, shared), f = cellFormula(c);
+        data.trace?.set(`${numToCol(c.col)}${r}`, { text: t, formula: f, line: i, runs: cellRuns(c) });
+        // the line's own wording for its particulars cell, typed on the invoice, replaces the template's sentence
+        const own = line.__particulars;
+        if (own !== undefined && own !== null && own !== '' && textCol !== null && c.col === textCol) {
+          c.attrs = setAttr(c.attrs, 't', 'inlineStr'); c.inner = `<is><t xml:space="preserve">${xmlEsc(String(own))}</t></is>`; continue;
+        }
+        writeCell(c, t, f, vars);
+      }
     });
     if (!lines.length) for (const c of proto.cells) { data.trace?.set(`${numToCol(c.col)}${proto.r}`, { text: null, formula: null, line: null }); writeCell(c, cellText(c, shared), cellFormula(c), () => null); }
     tail = tail.replace(/<mergeCells count="\d+"/, () => `<mergeCells count="${(tail.match(/<mergeCell ref=/g) ?? []).length}"`);
