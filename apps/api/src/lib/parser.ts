@@ -1,6 +1,7 @@
 import { findSkills, canonicalSkill, practiceFromSkills, seniorityFromMonths } from './skills.js';
 import { llmJson, aiOnImport } from './llm.js';
 import { structureResume } from './resumeProfile.js';
+import { recordExample } from './learned.js';
 
 // ---------------------------------------------------------------- document classification
 export const DOC_CLASSES = ['resume', 'contract', 'offer_letter', 'timesheet', 'invoice', 'id_proof', 'bank', 'certificate', 'other'] as const;
@@ -322,12 +323,12 @@ const LLM_SCHEMA = `{
 }`;
 
 /** Parse with the LLM when configured, validated against and merged with the heuristic result. */
-export async function parseResume(text: string, today = new Date(), useAi?: boolean): Promise<ParsedResume> {
+export async function parseResume(text: string, today = new Date(), useAi?: boolean, feature = 'resume_parsing'): Promise<ParsedResume> {
   const base = parseResumeHeuristic(text, today);
   if (!(useAi ?? (await aiOnImport())) || text.length < 80) return base;
   try {
     const j: any = await llmJson(
-      `Extract structured data from this resume. Use only facts written in it; use null when absent. Return JSON exactly matching:\n${LLM_SCHEMA}\n\nRESUME:\n${text.slice(0, 24000)}`, 4000, { feature: 'resume_parsing' },
+      `Extract structured data from this resume. Use only facts written in it; use null when absent. Return JSON exactly matching:\n${LLM_SCHEMA}\n\nRESUME:\n${text.slice(0, 24000)}`, 4000, { feature },
     );
     const emp: ParsedEmployment[] = (j.employment ?? []).filter((e: any) => e && (e.employer || e.title)).map((e: any) => ({
       employer: e.employer ?? undefined, title: e.title ?? undefined,
@@ -339,6 +340,12 @@ export async function parseResume(text: string, today = new Date(), useAi?: bool
     // Guardrail: keep only skills that literally appear in the resume text
     const lowered = text.toLowerCase();
     const llmSkills = (j.skills ?? []).map((s: string) => canonicalSkill(s)).filter((s: string) => lowered.includes(s.toLowerCase()) || findSkills(text).includes(s));
+    // what AI read as employers and titles, next to what the rules read: the learned rules use both
+    void recordExample('resume_parse', null, 'ai', {
+      ai: emp.map((e) => ({ employer: e.employer ?? null, title: e.title ?? null, start: e.start ?? null })),
+      rules: base.employment.map((e) => ({ employer: e.employer ?? null, title: e.title ?? null, start: e.start ?? null })),
+      skills_ai: (j.skills ?? []).slice(0, 40), name_ai: j.full_name ?? null, name_rules: base.full_name ?? null,
+    });
     const merged: ParsedResume = {
       ...base,
       method: 'llm',

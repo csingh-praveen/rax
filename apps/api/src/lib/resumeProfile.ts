@@ -4,6 +4,7 @@
  * Nothing is dropped: lines that fit no known section are kept under their own heading. Rules only, no AI credits.
  */
 import { findMention, findSkills, canonicalSkill } from './skills.js';
+import { knownEmployer, knownTitle } from './learned.js';
 
 export const PROFILE_VERSION = 1;
 
@@ -206,10 +207,15 @@ function splitHeader(h: string): { title?: string; employer?: string; location?:
   if (at) return { title: at[1].trim(), employer: at[2].trim() };
   const parts = s.split(/\s*(?:\||–|—|\s-\s|,\s(?=[A-Z]))\s*/).map((x) => x.trim()).filter(Boolean);
   if (parts.length >= 2) {
-    const ti = parts.findIndex((x) => ROLE_WORDS.test(x));
-    const ei = parts.findIndex((x, i) => i !== ti && (ORG_WORDS.test(x) || !ROLE_WORDS.test(x)));
+    // employers and titles learned from the database (and from AI reads) settle which part is which
+    const ki = parts.findIndex((x) => knownEmployer(x));
+    const kt = parts.findIndex((x, i) => i !== ki && knownTitle(x));
+    const ti = kt >= 0 ? kt : parts.findIndex((x, i) => i !== ki && ROLE_WORDS.test(x));
+    const ei = ki >= 0 ? ki : parts.findIndex((x, i) => i !== ti && (ORG_WORDS.test(x) || !ROLE_WORDS.test(x)));
     return { title: ti >= 0 ? parts[ti] : parts[1], employer: ei >= 0 ? parts[ei] : parts[0], location: parts.length > 2 ? parts.find((x, i) => i !== ti && i !== ei) : undefined };
   }
+  if (knownEmployer(s)) return { employer: s };
+  if (knownTitle(s)) return { title: s };
   return ROLE_WORDS.test(s) && !ORG_WORDS.test(s) ? { title: s } : { employer: s };
 }
 

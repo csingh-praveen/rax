@@ -26,6 +26,7 @@ function optsFor(job: any): IngestOptions {
     source: job.kind === 'drive' ? 'drive' : job.kind === 'local' ? 'local' : 'upload', importJobId: job.id,
     ownerId: job.options?.ownerId ?? job.created_by ?? undefined, sourceLabel: job.options?.sourceLabel,
     sendConsent: job.options?.sendConsent === true, requirementId: job.options?.requirementId ?? undefined,
+    useAi: job.options?.useAi === true ? true : undefined,
   };
 }
 
@@ -49,8 +50,8 @@ export async function processImportJob(jobId: number) {
           await q('ANALYZE persons'); await q('ANALYZE person_skills'); await q('ANALYZE documents');
           // look for duplicates among the people this import created or updated
           const { startTask } = await import('./tasks.js');
-          await startTask('quality_scan', { importJobId: jobId, ai: await (await import('./llm.js')).aiOnImport() }).catch(() => undefined);
-          await startTask('dedupe_scan', { importJobId: jobId }).catch(() => undefined);
+          await startTask('quality_scan', { importJobId: jobId, ai: job?.options?.useAi === true || await (await import('./llm.js')).aiOnImport() }).catch(() => undefined);
+          await startTask('dedupe_scan', { importJobId: jobId, ai: job?.options?.useAi === true ? true : undefined }).catch(() => undefined);
         }
         else await update('import_jobs', jobId, { counts: await jobCounts(jobId) });
         return;

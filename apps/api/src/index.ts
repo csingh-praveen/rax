@@ -32,6 +32,8 @@ if (config.workerEnabled) {
     if (r.n && (await taskStatus('folders_relink')).status === 'idle') await startTask('folders_relink', {});
     // candidate names repaired once after this upgrade (headings and file names that became names)
     if (r.n && (await taskStatus('names_fix')).status === 'idle') await startTask('names_fix', {});
+    // the rules learn from earlier AI and human decisions first, so the passes below already use what they learned
+    if (r.n) await startTask('learn_rules', {});
     if (r.roles) await startTask('roles_reclassify', {});
     if (r.profiles) await startTask('profiles_refresh', {});
     if (r.n > 1 && (await taskStatus('dedupe_scan')).status === 'idle') await startTask('dedupe_scan', { ai: false });
@@ -41,5 +43,7 @@ if (config.workerEnabled) {
     // one free pass: LinkedIn links already inside existing resumes (text and clickable links in the files). No web search.
     if (r.n && (await taskStatus('linkedin_scan_files')).status === 'idle') await startTask('linkedin_scan_files', {});
   }, 5000);
+  // and again once a day
+  setInterval(() => { void import('./lib/tasks.js').then((t) => t.startTask('learn_rules', {})).catch(() => undefined); }, 24 * 3600_000).unref();
 }
 await app.listen({ port: config.port, host: '0.0.0.0' });

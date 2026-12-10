@@ -1,4 +1,5 @@
 'use client';
+import { useAiAvailable } from '@/lib/ai';
 import { useEffect, useRef, useState } from 'react';
 import Link from 'next/link';
 import { api } from '@/lib/api';
@@ -18,6 +19,8 @@ export function UploadResumes({ requirementId, onClose, onDone }: { requirementI
   const [owner, setOwner] = useState('');
   const [req, setReq] = useState(requirementId ? String(requirementId) : '');
   const [sendConsent, setSendConsent] = useState(false);
+  const [useAi, setUseAi] = useState(false);
+  const aiOn = useAiAvailable();
   const [out, setOut] = useState<any>(null);
   const [review, setReview] = useState<number | null>(null);
   const [bulk, setBulk] = useState<BulkProgress | null>(null);
@@ -79,6 +82,7 @@ export function UploadResumes({ requirementId, onClose, onDone }: { requirementI
   const startDirect = () => a.run(async () => {
     const fd = new FormData();
     fd.append('send_consent', String(sendConsent)); fd.append('source', source);
+    if (useAi) fd.append('use_ai', 'true');
     if (owner) fd.append('owner_id', owner);
     if (req) fd.append('requirement_id', req);
     supported.forEach((f) => fd.append('files', f.file, f.file.name));
@@ -88,7 +92,7 @@ export function UploadResumes({ requirementId, onClose, onDone }: { requirementI
   });
   const startBulk = () => a.run(async () => {
     cancel.current = { cancelled: false };
-    await bulkUpload(supported, { source, ownerId: owner, requirementId: req, sendConsent, folderName }, setBulk, cancel.current);
+    await bulkUpload(supported, { source, ownerId: owner, requirementId: req, sendConsent, folderName, useAi }, setBulk, cancel.current);
   });
 
   if (review) return <PersonReview personId={review} onClose={() => { setReview(null); onClose(); }} />;
@@ -181,6 +185,7 @@ export function UploadResumes({ requirementId, onClose, onDone }: { requirementI
             {!requirementId && <Field label="Add to requirement (optional)"><select value={req} onChange={(e) => setReq(e.target.value)}><option value="">—</option>{(reqs.data ?? []).map((r) => <option key={r.id} value={r.id}>{r.client}: {r.title}</option>)}</select></Field>}
           </div>
           <label className="check-line"><input type="checkbox" checked={sendConsent} onChange={(e) => setSendConsent(e.target.checked)} /> Send new people a consent and confirmation message (only for people you have not worked with or contacted before)</label>
+          {aiOn && <label className="check-line"><input type="checkbox" checked={useAi} onChange={(e) => setUseAi(e.target.checked)} /> Read these resumes with AI and have AI check new duplicates and junk (uses credits for every file; the built-in rules are used otherwise)</label>}
           <div className="modal-foot"><Button onClick={onClose}>Cancel</Button>
             <Button kind="primary" busy={a.busy} disabled={!supported.length} onClick={isBulk ? startBulk : startDirect}>
               {isBulk ? `Import ${supported.length} files` : `Upload ${supported.length || ''} file${supported.length === 1 ? '' : 's'}`}</Button></div>

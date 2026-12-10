@@ -242,7 +242,7 @@ export default async function recruitingRoutes(app: FastifyInstance) {
         source: 'upload', importJobId: job.id, ownerId: Number(fields.owner_id || req.user!.id), sourceLabel: fields.source || 'upload',
         requirementId: fields.requirement_id ? Number(fields.requirement_id) : undefined,
         personId: fields.person_id ? Number(fields.person_id) : undefined,
-        sendConsent: fields.send_consent === 'true',
+        sendConsent: fields.send_consent === 'true', useAi: fields.use_ai === 'true' ? true : undefined,
       }, f.mime)) });
     }
     const counts = { found: results.length, processed: results.filter((r) => r.status === 'processed').length, review: results.filter((r) => r.status === 'review').length,
@@ -256,7 +256,7 @@ export default async function recruitingRoutes(app: FastifyInstance) {
     const b = req.body as any;
     return insert('import_jobs', { kind: 'upload', status: 'uploading', folder_ref: b.folder_name ?? null, created_by: req.user!.id,
       options: { sourceLabel: b.source || 'bulk_upload', sendConsent: b.send_consent === true, ownerId: b.owner_id ? Number(b.owner_id) : req.user!.id,
-        requirementId: b.requirement_id ? Number(b.requirement_id) : null, totalFiles: Number(b.total_files ?? 0), uploadComplete: false } });
+        requirementId: b.requirement_id ? Number(b.requirement_id) : null, totalFiles: Number(b.total_files ?? 0), uploadComplete: false, useAi: b.use_ai === true } });
   });
   // multipart: a 'meta' field (JSON array of {path, lastModified} in file order) followed by the files
   app.post('/imports/:id/files', { preHandler: canRecruit }, async (req, reply) => {
@@ -353,7 +353,7 @@ export default async function recruitingRoutes(app: FastifyInstance) {
   app.post('/imports', { preHandler: canRecruit }, async (req) => {
     const b = req.body as any;
     if (!['drive', 'local'].includes(b.kind)) return { error: 'kind must be drive or local' };
-    const job = await insert('import_jobs', { kind: b.kind, folder_ref: b.folder_ref, created_by: req.user!.id, options: { sendConsent: b.send_consent === true, sourceLabel: b.source ?? (b.kind === 'drive' ? 'google_drive' : 'folder_import') } });
+    const job = await insert('import_jobs', { kind: b.kind, folder_ref: b.folder_ref, created_by: req.user!.id, options: { sendConsent: b.send_consent === true, useAi: b.use_ai === true, sourceLabel: b.source ?? (b.kind === 'drive' ? 'google_drive' : 'folder_import') } });
     // run in the background; progress is visible via GET /imports
     void queueImport(job.id);
     return job;

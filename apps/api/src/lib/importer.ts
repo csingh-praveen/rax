@@ -83,7 +83,7 @@ async function runImportJobInner(jobId: number) {
   if (!job) throw new Error('import job not found');
   await update('import_jobs', jobId, { status: 'running', error: null });
   const counts = emptyCounts();
-  const opts = { importJobId: jobId, ownerId: job.created_by ?? undefined, sendConsent: job.options?.sendConsent === true, sourceLabel: job.options?.sourceLabel };
+  const opts = { importJobId: jobId, ownerId: job.created_by ?? undefined, sendConsent: job.options?.sendConsent === true, sourceLabel: job.options?.sourceLabel, useAi: job.options?.useAi === true ? true : undefined };
   const flush = () => update('import_jobs', jobId, { counts });
   try {
     if (job.kind === 'drive') {
@@ -110,7 +110,7 @@ async function runImportJobInner(jobId: number) {
     }
     await update('import_jobs', jobId, { status: 'done', counts, finished_at: new Date() });
     const { startTask } = await import('./tasks.js');
-    await startTask('dedupe_scan', { importJobId: jobId }).catch(() => undefined); // links repurposed resumes to originals first
+    await startTask('dedupe_scan', { importJobId: jobId, ai: job.options?.useAi === true ? true : undefined }).catch(() => undefined); // links repurposed resumes to originals first
   } catch (e: any) {
     await update('import_jobs', jobId, { status: 'failed', counts, error: String(e?.message ?? e).slice(0, 500), finished_at: new Date() });
   }

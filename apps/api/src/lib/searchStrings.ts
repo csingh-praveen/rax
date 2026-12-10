@@ -5,6 +5,7 @@
 import { SKILL_ALIASES, findMention } from './skills.js';
 import { scoreRoles } from './roles.js';
 import { llmEnabled, llmJson } from './llm.js';
+import { recordExample, learnedSearchTitles } from './learned.js';
 
 export interface SearchInputs { titles: string[]; skills: string[][]; optional: string[]; locations: string[]; exclude: string[]; expMin?: number | null; expMax?: number | null }
 export interface SearchString { id: string; label: string; where: 'linkedin' | 'recruiter' | 'google'; text: string; note?: string; url?: string; field?: string }
@@ -98,7 +99,7 @@ export function rankSkills(skills: string[], jd = '') {
 export function defaultInputs(r: any): SearchInputs {
   const must: string[] = rankSkills(r.must_skills ?? [], r.jd_text ?? '');
   const syn = synonymsFor(`${r.title ?? ''}`);
-  const titles = [...titleVariants(r.title ?? '', must), ...syn.titles].filter((t, i, a) => a.findIndex((x) => x.toLowerCase() === t.toLowerCase()) === i).slice(0, 5);
+  const titles = [...titleVariants(r.title ?? '', must), ...learnedSearchTitles(r.title ?? ''), ...syn.titles].filter((t, i, a) => a.findIndex((x) => x.toLowerCase() === t.toLowerCase()) === i).slice(0, 5);
   return {
     titles,
     skills: must.slice(0, 4).map((s) => skillTerms(s)),
@@ -160,6 +161,7 @@ JD:
 ${String(r.jd_text ?? '').slice(0, 5000)}`, 1200, { feature: 'search_strings', requirement_id: r.id });
   const clean = (a: any, n: number) => (Array.isArray(a) ? a.map((x) => String(x).replace(/["()]/g, '').trim()).filter((x) => x && x.length <= 40).slice(0, n) : []);
   const skills = Array.isArray(res.skills) ? res.skills.map((g: any) => clean(g, 3)).filter((g: string[]) => g.length).slice(0, 4) : [];
+  if (clean(res.titles, 5).length) await recordExample('search_titles', null, 'ai', { title: r.title, titles: clean(res.titles, 5), exclude: clean(res.exclude, 6) });
   return {
     ...base,
     titles: clean(res.titles, 5).length ? clean(res.titles, 5) : base.titles,

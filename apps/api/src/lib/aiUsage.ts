@@ -17,6 +17,8 @@ export const FEATURES: Record<string, { label: string; what: string }> = {
   search_strings: { label: 'LinkedIn search strings', what: 'AI improves job titles, spellings and exclusions for a JD' },
   resume_polish: { label: 'Resume polish on export', what: 'AI rephrases an exported client resume (checked: no new skills)' },
   linkedin_lookup: { label: 'LinkedIn look-up', what: 'AI with web search finds a candidate\'s LinkedIn profile' },
+  resume_reread: { label: 'Re-reading a resume', what: 'AI reads one candidate\'s stored resume again, on request' },
+  jd_parsing: { label: 'Reading a JD', what: 'AI reads a job description for skills, experience, location and timings, on request' },
   other: { label: 'Other', what: 'Anything not tagged with a feature' },
 };
 

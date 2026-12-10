@@ -43,6 +43,7 @@ export default function QualityPage() {
         actions={sel.size > 0 && <>
           {tab !== 'archived' && <Button small kind="danger" onClick={() => act('/quality/archive', { ids, reason: 'junk' }, (r) => `Archived ${r.archived}${r.skipped_on_assignment ? ` (${r.skipped_on_assignment} on assignment were kept)` : ''}.`)}>Archive</Button>}
           {tab !== 'archived' && tab !== 'verified' && <Button small onClick={() => act('/quality/keep', { ids }, (r) => `${r.verified} confirmed as real candidates.`)}>They are real</Button>}
+          {s?.ai_enabled && tab !== 'archived' && <Button small kind="ghost" onClick={() => act('/ai/quality', { ids }, (r) => `AI checked ${r.reviewed ?? r.checked ?? ids.length}: ${(r.results ?? []).filter((x: any) => x.quality === 'junk').length} junk, ${(r.results ?? []).filter((x: any) => x.quality !== 'junk').length} real or doubtful.`)}>Ask AI (credits)</Button>}
           {tab === 'archived' && <Button small onClick={() => act('/quality/restore', { ids }, (r) => `Restored ${r.restored}.`)}>Restore</Button>}
           {tab === 'archived' && isAdmin && <Button small kind="danger" onClick={() => confirm(`Delete ${ids.length} archived record(s) and their files for good?`) && act('/quality/erase', { ids }, (r) => `Deleted ${r.erased}.${r.kept ? ` ${r.kept} kept (linked to assignments).` : ''}`)}>Delete permanently</Button>}
         </>}>

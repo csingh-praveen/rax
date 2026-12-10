@@ -9,6 +9,7 @@
 import { q, one } from '../db/index.js';
 import { llmEnabled, llmJson } from './llm.js';
 import { isPlausibleName, tidyName, bestName } from './names.js';
+import { junkProbability, refreshLearned } from './learned.js';
 
 const BAD_NAME = /\b(resume|résumé|curriculum|vitae|\bcv\b|biodata|bio-data|profile|template|sample|format|untitled|document|unknown|candidate|applicant|job|description|jd|requirement|vacancy|opening|position|invoice|offer|letter|agreement|contract|policy|company|pvt|ltd|limited|llp|inc|technologies|solutions|services|consulting|page|copy|final|draft|updated|new|scan|img|image|doc|docx|pdf)\b/i;
 const JD_TEXT = /(we are (looking|hiring|seeking)|job description|roles? (and|&) responsibilities|key responsibilities|requirements?:|qualifications?:|what you('| wi)ll do|who you are|about the (role|company|job)|apply (now|at|by)|interested candidates|equal opportunity employer|ctc offered|no\. of positions|notice period:? immediate joiners|job location|job type|we offer)/gi;
@@ -78,6 +79,12 @@ export function ruleCheck(p: any, extra: { jobs: number; skills: number; docClas
   if (extra.jobs >= 2) s -= 20;
   if (extra.skills >= 5) s -= 10;
   if (p.status && p.status !== 'candidate') s -= 40; // anyone you placed is real
+  // learned from documents AI or people already judged: the words of this one against both piles
+  const pj = junkProbability(`${extra.filenames.join(' ')}\n${text}`);
+  if (pj != null) {
+    if (pj >= 0.97 && s < 70) { s += 25; reasons.push('reads like documents judged junk before (learned)'); }
+    else if (pj <= 0.03 && s > 0) { s -= 15; }
+  }
   const score = Math.max(0, Math.min(100, Math.round(s)));
   if (score < 35 && type === 'resume') reasons.length = 0;
   return { score, reasons, type: score >= 35 ? (type === 'resume' ? 'other' : type) : 'resume', verdict: score >= 70 ? 'junk' : score >= 35 ? 'suspect' : 'real' };
@@ -98,6 +105,7 @@ async function extras(ids: number[]) {
 
 /** Rules pass. Leaves AI and manual decisions alone unless `force`. */
 export async function checkQuality(ids?: number[], force = false) {
+  await refreshLearned();
   const people = await q(`SELECT id, full_name, email, phone, linkedin_url, resume_text, status, quality_source FROM persons
     WHERE archived_at IS NULL ${ids ? 'AND id = ANY($1)' : ''} ${force ? '' : "AND coalesce(quality_source, 'rules') = 'rules'"} ORDER BY id`, ids ? [ids] : []);
   const counts = { real: 0, suspect: 0, junk: 0 };

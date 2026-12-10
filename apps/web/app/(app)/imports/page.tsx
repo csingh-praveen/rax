@@ -1,4 +1,5 @@
 'use client';
+import { useAiAvailable } from '@/lib/ai';
 import { useEffect, useState } from 'react';
 import Link from 'next/link';
 import { api, fileUrl, getUser } from '@/lib/api';
@@ -17,6 +18,8 @@ export default function ImportsPage() {
   const [kind, setKind] = useState<'drive' | 'local'>('drive');
   const [folder, setFolder] = useState('');
   const [consent, setConsent] = useState(false);
+  const [useAi, setUseAi] = useState(false);
+  const aiOn = useAiAvailable();
   const [reviewId, setReviewId] = useState<number | null>(null);
   const [upload, setUpload] = useState(false);
   const [info, setInfo] = useState<string | null>(null);
@@ -29,7 +32,7 @@ export default function ImportsPage() {
   // one or more folders, one per line: each becomes its own import (they run one after another)
   const folderList = folder.split(/\n+/).map((f) => f.trim()).filter(Boolean);
   const start = () => a.run(async () => {
-    for (const f of folderList) await api('/imports', { body: { kind, folder_ref: f, send_consent: consent } });
+    for (const f of folderList) await api('/imports', { body: { kind, folder_ref: f, send_consent: consent, use_ai: useAi } });
     setInfo(folderList.length > 1 ? `Started ${folderList.length} imports.` : null);
     setFolder(''); jobs.reload(); setTab('jobs');
   });
@@ -49,6 +52,7 @@ export default function ImportsPage() {
               <textarea rows={3} value={folder} onChange={(e) => setFolder(e.target.value)} placeholder={kind === 'drive' ? 'https://drive.google.com/drive/folders/…\nhttps://drive.google.com/drive/folders/…' : 'contractors/java\ncontractors/sap'} />
             </Field>
             <label className="check-line"><input type="checkbox" checked={consent} onChange={(e) => setConsent(e.target.checked)} /> Send new people a consent and confirmation message (leave off for contractors you already work with)</label>
+            {aiOn && <label className="check-line"><input type="checkbox" checked={useAi} onChange={(e) => setUseAi(e.target.checked)} /> Read these resumes with AI (uses credits for every file; the built-in rules are used otherwise)</label>}
             <div><Button kind="primary" busy={a.busy} disabled={!folderList.length || (kind === 'drive' && !driveReady)} onClick={start}>{folderList.length > 1 ? `Start ${folderList.length} imports` : 'Start import'}</Button></div>
           </div>
         </Card>

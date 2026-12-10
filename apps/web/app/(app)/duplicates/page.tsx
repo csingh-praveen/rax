@@ -57,6 +57,8 @@ export default function DuplicatesPage() {
           {c.reasons.slice(0, 6).map((r: string) => <span key={r} className="pill" style={{ fontWeight: 500 }}>{r}</span>)}
           {c.conflicts.map((r: string) => <span key={r} className="pill" style={{ color: 'var(--bad)', fontWeight: 500 }}>{r}</span>)}
         </span>} actions={<>
+          {s?.ai_enabled && <Button small kind="ghost" onClick={() => a.run(async () => { const r = await api('/ai/duplicates', { body: { ids: c.members.map((m: any) => m.id) } });
+            setInfo(`AI: ${(r.verdicts ?? []).map((v: any) => `${v.verdict}${v.reason ? ` (${v.reason})` : ''}`).join('; ') || 'no verdict'}`); reload(); })}>Ask AI (credits)</Button>}
           <Button small onClick={() => a.run(async () => { await api('/duplicates/dismiss', { body: { ids: c.members.map((m: any) => m.id) } }); setInfo('Marked as different people. They will not be suggested again.'); reload(); })}>Not the same</Button>
           <Button small kind="primary" onClick={() => setMerge(c)}>Review & merge</Button></>}>
           {c.ai.length > 0 && <div className="small" style={{ marginBottom: 8 }}>{c.ai.map((x: any, i: number) => <div key={i}><b>{x.by === 'rules' ? 'Rules' : 'AI'}:</b> {x.verdict === 'same' ? 'same person' : x.verdict === 'different' ? 'different people' : 'unsure'} ({Math.round(x.confidence * 100)}%) · {x.reason}</div>)}</div>}

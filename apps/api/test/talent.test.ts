@@ -609,3 +609,81 @@ test('AI usage: every call logged with feature, tokens and cost; report by featu
     await call('PUT', '/ai-usage/prices', { reset: true });
   } finally { globalThis.fetch = realFetch; config.llm.anthropicKey = key; }
 });
+
+test('rules learn from AI and human decisions: duplicates, company names, junk, roles, employers; per-item AI options', async () => {
+  const { learnAll } = await import('../src/lib/learn.js');
+  const { refreshLearned, knownEmployer } = await import('../src/lib/learned.js');
+  const { loadProfiles, ruleVerdict, sameCompany, normOrg } = await import('../src/lib/dedupe.js');
+  const { ruleCheck } = await import('../src/lib/quality.js');
+  const { allRoles } = await import('../src/lib/roles.js');
+  await db.q(`DELETE FROM training_examples`);
+  // duplicates: earlier decisions where the same name + same education + many shared skills meant the same person
+  const same = [1, 0, 0, 0, 0, 0, 0, 0.25, 0, 0, 0, 0.7, 1, 1, 0.05], diff = [1, 0, 0, 0, 0, 0, 0, 0.25, 0, 0, 0, 0.05, 0, 0, 0.5];
+  for (let i = 0; i < 25; i++) {
+    await db.q(`INSERT INTO training_examples (kind, label, source, data) VALUES ('dedupe_pair','same','ai',$1), ('dedupe_pair','different','human',$2)`,
+      [JSON.stringify({ x: same.map((v) => v + (i % 3) * 0.01), a: 9000 + i, b: 9100 + i, confidence: 0.9 }), JSON.stringify({ x: diff.map((v) => v + (i % 3) * 0.01), a: 9200 + i, b: 9300 + i })]);
+  }
+  // company names AI grouped as one company
+  await db.q(`INSERT INTO training_examples (kind, source, data) VALUES ('company_alias','ai',$1)`, [JSON.stringify({ a: normOrg('Quantra Analytics'), b: normOrg('QA Data Labs') })]);
+  // junk: documents AI judged junk vs real
+  for (let i = 0; i < 16; i++) await db.insert('persons', { full_name: `Vendor Doc ${i}`, status: 'candidate', quality: 'junk', quality_source: 'ai', resume_text: `Purchase quotation for vendor ${i}. Delivery schedule, unit rate, quotation validity, freight charges, warranty terms, vendor code ${i}. Quotation reference.` });
+  for (let i = 0; i < 30; i++) await db.insert('persons', { full_name: `Real Person ${i}`, status: 'candidate', quality: 'real', quality_source: 'ai', resume_text: `Professional experience as developer. Skills: Java, SQL. Education: B.Tech. Projects: billing system ${i}. Responsibilities included coding and testing.` });
+  // roles: people placed under one role by hand share unusual skills and a title word
+  const role = (await allRoles())[0].name;
+  for (let i = 0; i < 10; i++) {
+    const p = await db.insert('persons', { full_name: `Widget Person ${i}`, status: 'candidate', current_designation: 'Widget Engineer', roles_source: 'manual', tech_roles: [role] });
+    for (const sk of ['Foo Tool', 'Bar Kit', 'Baz Lang']) await db.q('INSERT INTO person_skills (person_id, skill, months) VALUES ($1,$2,30)', [p.id, sk]);
+  }
+  // employers that appear in many histories
+  for (let i = 0; i < 3; i++) await person({ full_name: `Zyx Person ${i}` }, [['Zyxcorp Labs', 'Analyst', '2020-01-01', null]], []);
+
+  const report = await learnAll();
+  assert.equal(report.dedupe.status, 'trained'); assert.ok(report.dedupe.accuracy >= 0.9, JSON.stringify(report.dedupe));
+  assert.equal(report.junk.status, 'trained');
+  assert.ok(report.roles.roles_learned >= 1, JSON.stringify(report.roles));
+  await refreshLearned(true);
+
+  // a pair the hand-written rules are unsure about is now decided by what was learned
+  const a = await person({ full_name: 'Learn Kumar', city: 'Pune', education: JSON.stringify([{ text: 'B.E. Computer Science, Pune University' }]) }, [['Acme', 'Developer', '2018-01-01', '2020-01-01']], [['Java', 20], ['SQL', 20], ['Spring Boot', 20], ['Kafka', 10]]);
+  const b = await person({ full_name: 'Learn Kumar', city: 'Pune', education: JSON.stringify([{ text: 'B.E. Computer Science, Pune University' }]) }, [['Acme', 'Software Developer', '2018-09-01', '2020-01-01']], [['Java', 20], ['SQL', 20], ['Spring Boot', 20], ['Kafka', 10]]);
+  const P = await loadProfiles([a.id, b.id]);
+  assert.equal(ruleVerdict(P.get(a.id)!, P.get(b.id)!, false).verdict, 'unsure');
+  const v = ruleVerdict(P.get(a.id)!, P.get(b.id)!);
+  assert.equal(v.verdict, 'same'); assert.ok(v.learned);
+  // learned company names, junk words, roles, employers
+  assert.ok(sameCompany(normOrg('Quantra Analytics'), normOrg('QA Data Labs')));
+  const j = ruleCheck({ full_name: 'Anita Desai', email: 'anita@x.com', resume_text: 'Purchase quotation for vendor 99. Delivery schedule, unit rate, quotation validity, freight charges, warranty terms.' }, { jobs: 0, skills: 0, docClasses: [], filenames: ['q.pdf'] });
+  assert.ok(j.reasons.some((r) => /learned/.test(r)), JSON.stringify(j));
+  const w = await person({ full_name: 'New Widget', current_designation: 'Widget Engineer' }, [], [['Foo Tool', 24], ['Bar Kit', 24]]);
+  assert.ok(w.tech_roles.includes(role), JSON.stringify(w.tech_roles));
+  assert.ok(knownEmployer('Zyxcorp Labs'));
+  // the page
+  const L = (await call('GET', '/learning')).body;
+  assert.ok(L.trained_at && L.report.dedupe.examples >= 50);
+  assert.ok(L.examples.some((e: any) => e.kind === 'dedupe_pair'));
+  // switched off: the rules go back to hand-written only
+  await call('PUT', '/learning', { enabled: false }); await refreshLearned(true);
+  assert.equal(ruleVerdict(P.get(a.id)!, P.get(b.id)!).verdict, 'unsure');
+  await call('PUT', '/learning', { enabled: true }); await refreshLearned(true);
+
+  // per-item AI, on request (stand-in model)
+  const { config } = await import('../src/config.js');
+  const realFetch = globalThis.fetch; const key = config.llm.anthropicKey; config.llm.anthropicKey = 'test-key';
+  const reply = (obj: any) => new Response(JSON.stringify({ model: 'claude-sonnet-5-5', usage: { input_tokens: 1000, output_tokens: 200 }, content: [{ type: 'text', text: JSON.stringify(obj) }] }), { status: 200 });
+  try {
+    globalThis.fetch = (async () => reply({ title: 'Data Engineer', must_skills: ['Databricks', 'Snowflake', 'Teleportation'], nice_skills: [], exp_min: 5, exp_max: 8, work_mode: 'hybrid', locations: [{ city: 'Pune' }], work_shift: 'uk', work_start: '13:30', work_end: '22:30' })) as any;
+    const jd = (await call('POST', '/ai/parse-jd', { jd_text: 'Data Engineer, 5-8 years, Pune hybrid. Must: Databricks, PySpark. Snowflake a must. UK shift 1:30 PM to 10:30 PM IST.' })).body;
+    assert.ok(jd.must_skills.includes('Snowflake') && !jd.must_skills.includes('Teleportation'), JSON.stringify(jd.must_skills)); // nothing that is not in the JD
+    assert.equal(jd.work_start, '13:30');
+    globalThis.fetch = (async () => reply({ full_name: 'Learn Kumar', employment: [{ employer: 'Acme Corp', title: 'Senior Developer', start: '2018-01-01', end: null, skills_used: ['Java'] }], skills: ['Java'] })) as any;
+    await db.q(`UPDATE persons SET resume_text = 'Learn Kumar\nlearn.kumar@example.com\nSenior Developer, Acme Corp, Jan 2018 - Present\nBuilt Java services and SQL reports for the billing platform.\nSkills: Java, SQL' WHERE id = $1`, [a.id]);
+    const rr = (await call('POST', `/ai/reread/${a.id}`, {})).body;
+    assert.equal(rr.after[0].employer, 'Acme Corp');
+    assert.equal((await db.one('SELECT parse_source FROM persons WHERE id = $1', [a.id])).parse_source, 'ai');
+    const feats = (await call('GET', '/ai-usage')).body.by_feature.map((f: any) => f.feature);
+    assert.ok(feats.includes('jd_parsing') && feats.includes('resume_reread'), JSON.stringify(feats));
+    assert.ok((await db.one(`SELECT count(*)::int AS n FROM training_examples WHERE kind = 'resume_parse'`)).n >= 1);
+  } finally { globalThis.fetch = realFetch; config.llm.anthropicKey = key; }
+  const apply = (await call('POST', '/tasks/learn_and_apply?wait=1', {})).body.result;
+  assert.ok(apply.learned && apply.duplicates);
+});

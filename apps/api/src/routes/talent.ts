@@ -2,6 +2,7 @@ import type { FastifyInstance } from 'fastify';
 import { q, one } from '../db/index.js';
 import { roles } from '../lib/auth.js';
 import { llmEnabled, aiOnImport, clearAiCache } from '../lib/llm.js';
+import { relearnSoon } from './learning.js';
 import { roleTree, allRoles, reclassifyAll, placeUnplaced, aiClassify, rawCustomRoles, saveCustomRoles, ROLES } from '../lib/roles.js';
 import { scanDuplicates, aiReviewPairs, ruleReviewPairs, clusters, mergePlan, mergeCluster, mergeAllSafe, dismissPairs } from '../lib/dedupe.js';
 import { refreshProfile, aiProfile, groupExperience, buildResumeProfile, buildAllResumeProfiles, experienceWithDetails } from '../lib/profile.js';
@@ -85,7 +86,7 @@ defineTask('folders_relink', async () => {
 });
 defineTask('quality_ai', async (args) => aiQuality({ all: !!args?.all, limit: Number(args?.limit ?? 2000) }));
 defineTask('quality_archive_junk', async (args) => archiveAllJunk(args?.userId));
-const TASKS = ['roles_place_rules', 'resume_profiles', 'names_fix', 'folders_relink', 'linkedin_find', 'linkedin_scan_files', 'quality_scan', 'quality_ai', 'quality_archive_junk', 'dedupe_scan', 'dedupe_ai', 'dedupe_merge_safe', 'roles_reclassify', 'roles_ai', 'profiles_refresh', 'profiles_ai'];
+const TASKS = ['learn_rules', 'learn_and_apply', 'roles_place_rules', 'resume_profiles', 'names_fix', 'folders_relink', 'linkedin_find', 'linkedin_scan_files', 'quality_scan', 'quality_ai', 'quality_archive_junk', 'dedupe_scan', 'dedupe_ai', 'dedupe_merge_safe', 'roles_reclassify', 'roles_ai', 'profiles_refresh', 'profiles_ai'];
 
 export default async function talentRoutes(app: FastifyInstance) {
   app.get('/tasks/:name', async (req) => taskStatus((req.params as any).name));
@@ -118,6 +119,7 @@ export default async function talentRoutes(app: FastifyInstance) {
     const list = ((req.body as any)?.roles ?? []).filter((r: string) => names.has(r)).slice(0, 5);
     if ((req.body as any)?.auto) { await q(`UPDATE persons SET roles_source = 'rules' WHERE id = $1`, [id]); await refreshTags(id); return one('SELECT tech_roles, roles_source FROM persons WHERE id = $1', [id]); }
     if (!list.length && (req.body as any)?.roles?.length) return reply.code(400).send({ error: 'Unknown role' });
+    relearnSoon();
     return one(`UPDATE persons SET tech_roles = $2, roles_source = 'manual' WHERE id = $1 RETURNING tech_roles, roles_source`, [id, list]);
   });
 
@@ -179,9 +181,9 @@ export default async function talentRoutes(app: FastifyInstance) {
 
   // ---------------- Real candidates vs junk
   app.get('/quality', async (req) => { const { filter, offset } = req.query as any; return { ...(await qualityList(filter ?? 'junk', 200, Number(offset ?? 0))), scan: await taskStatus('quality_scan'), ai: await taskStatus('quality_ai') }; });
-  app.post('/quality/archive', { preHandler: canRecruit }, async (req) => archive(((req.body as any).ids ?? []).map(Number), String((req.body as any).reason ?? 'junk'), req.user?.id));
-  app.post('/quality/restore', { preHandler: canRecruit }, async (req) => restore(((req.body as any).ids ?? []).map(Number)));
-  app.post('/quality/keep', { preHandler: canRecruit }, async (req) => markReal(((req.body as any).ids ?? []).map(Number)));
+  app.post('/quality/archive', { preHandler: canRecruit }, async (req) => { relearnSoon(); return archive(((req.body as any).ids ?? []).map(Number), String((req.body as any).reason ?? 'junk'), req.user?.id); });
+  app.post('/quality/restore', { preHandler: canRecruit }, async (req) => { relearnSoon(); return restore(((req.body as any).ids ?? []).map(Number)); });
+  app.post('/quality/keep', { preHandler: canRecruit }, async (req) => { relearnSoon(); return markReal(((req.body as any).ids ?? []).map(Number)); });
   // permanent removal of archived junk (admin only)
   app.post('/quality/erase', { preHandler: roles() }, async (req) => {
     const ids = ((req.body as any).ids ?? []).map(Number);
@@ -201,8 +203,8 @@ export default async function talentRoutes(app: FastifyInstance) {
   });
   app.post('/duplicates/merge', { preHandler: canRecruit }, async (req, reply) => {
     const b = req.body as any;
-    try { return await mergeCluster(Number(b.primary), (b.ids ?? []).map(Number), { choices: b.choices, useAi: !!b.ai, userId: req.user?.id }); }
+    try { const r = await mergeCluster(Number(b.primary), (b.ids ?? []).map(Number), { choices: b.choices, useAi: !!b.ai, userId: req.user?.id }); relearnSoon(); return r; }
     catch (e: any) { return reply.code(400).send({ error: e.message }); }
   });
-  app.post('/duplicates/dismiss', { preHandler: canRecruit }, async (req) => dismissPairs(((req.body as any).ids ?? []).map(Number), req.user?.id));
+  app.post('/duplicates/dismiss', { preHandler: canRecruit }, async (req) => { relearnSoon(); return dismissPairs(((req.body as any).ids ?? []).map(Number), req.user?.id); });
 }

@@ -1,4 +1,5 @@
 'use client';
+import { useAiAvailable } from '@/lib/ai';
 import { useState } from 'react';
 import Link from 'next/link';
 import { api, fileUrl } from '@/lib/api';
@@ -79,6 +80,8 @@ export function LinkedInProfile({ data, onChanged, canEdit, finance, compact, hi
             {canEdit && <div className="row" style={{ marginTop: 12 }}>
               <Button small onClick={() => setEdit(true)}>Edit headline & About</Button>
               {x?.ai_enabled && <Button small busy={a.busy} onClick={() => a.run(async () => { await api(`/persons/${p.id}/profile/ai`, { body: {} }); reload(); })}>Write with AI (uses credits)</Button>}
+              {x?.ai_enabled && p.resume_text && <Button small kind="ghost" busy={a.busy} onClick={() => confirm('Read this resume again with AI? Work history, dates, skills and education are replaced with what AI reads. Uses credits.') && a.run(async () => { await api(`/ai/reread/${p.id}`, { body: {} }); reload(); })}>Re-read resume with AI (credits)</Button>}
+              {p.parse_source === 'ai' && <span className="small muted">Work history read by AI</span>}
               {x?.profile_source && x.profile_source !== 'auto' && <Button small kind="ghost" onClick={() => a.run(async () => { await api(`/persons/${p.id}/profile`, { method: 'PATCH', body: { reset: true } }); reload(); })}>Rewrite from resume (free)</Button>}
               {x?.profile_source && <span className="small muted">{x.profile_source === 'ai' ? 'Written by AI from the resume' : x.profile_source === 'edited' ? 'Edited by your team' : 'Generated from the imported resume'}</span>}
             </div>}
@@ -268,6 +271,7 @@ function EditRoles({ id, current, source, onClose, onSaved }: any) {
   const [sel, setSel] = useState<string[]>(current);
   const [q, setQ] = useState('');
   const a = useAction();
+  const aiOn = useAiAvailable();
   const all = (tree.data?.categories ?? []).flatMap((c: any) => c.roles.map((r: any) => ({ ...r, category: c.category }))).filter((r: any) => !q || r.name.toLowerCase().includes(q.toLowerCase()));
   return <Modal title="Technical roles" onClose={onClose}><Alert>{a.error}</Alert>
     <p className="small muted">Pick up to 5. Your choice stays even when the profile is re-scanned{source === 'manual' ? '' : ''}. “Automatic” hands it back to the rules.</p>
@@ -276,6 +280,7 @@ function EditRoles({ id, current, source, onClose, onSaved }: any) {
     <div style={{ maxHeight: 280, overflow: 'auto', marginTop: 8 }} className="nav-tree">{all.map((r: any) => (
       <div key={r.name} className={`role ${sel.includes(r.name) ? 'on' : ''}`} style={{ paddingLeft: 10 }} onClick={() => setSel(sel.includes(r.name) ? sel.filter((x) => x !== r.name) : [...sel, r.name].slice(0, 5))}>
         <span>{r.name}</span><span className="n">{r.category}</span></div>))}</div>
-    <div className="modal-foot"><Button kind="ghost" onClick={() => a.run(async () => { await api(`/persons/${id}/roles`, { method: 'PUT', body: { auto: true } }); onSaved(); })}>Automatic</Button><span style={{ flex: 1 }} />
+    <div className="modal-foot"><Button kind="ghost" onClick={() => a.run(async () => { await api(`/persons/${id}/roles`, { method: 'PUT', body: { auto: true } }); onSaved(); })}>Automatic</Button>
+      {aiOn && <Button kind="ghost" busy={a.busy} onClick={() => a.run(async () => { await api('/ai/roles', { body: { ids: [id] } }); onSaved(); })}>Let AI choose (credits)</Button>}<span style={{ flex: 1 }} />
       <Button onClick={onClose}>Cancel</Button><Button kind="primary" busy={a.busy} onClick={() => a.run(async () => { await api(`/persons/${id}/roles`, { method: 'PUT', body: { roles: sel } }); onSaved(); })}>Save</Button></div></Modal>;
 }

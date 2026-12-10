@@ -11,6 +11,7 @@ import { enqueue } from './jobs.js';
 
 export interface IngestOptions {
   source: 'upload' | 'drive' | 'local' | 'email';
+  useAi?: boolean;           // read these resumes with AI (credits); unset = the Settings switch decides
   sourceRef?: string;        // Drive file id, message id, local path
   sourcePath?: string;       // folder path hint (e.g. Clients/Acme/2024)
   importJobId?: number;
@@ -117,7 +118,8 @@ export async function processDocument(docId: number, opts: IngestOptions, bufIn?
     }
 
     // 4. Parse resume
-    const parsed = await parseResume(ex.text, opts.today);
+    await (await import('./learned.js')).refreshLearned();
+    const parsed = await parseResume(ex.text, opts.today, opts.useAi);
     // the candidate's name from every source (resume, file name, email), so headings and file names never become names
     { const { bestName } = await import('./names.js'); parsed.full_name = bestName({ text: ex.text, filename, email: parsed.email, parsed: parsed.full_name })?.name; }
     // the link is often only behind a clickable "LinkedIn" word in the file
@@ -217,7 +219,7 @@ function personFields(p: ParsedResume, text: string, opts: IngestOptions) {
     total_exp_months: p.total_exp_months, primary_stack: p.primary_stack,
     practice: p.practice, seniority: p.seniority, notice_days: p.notice_days,
     certifications: p.certifications, education: p.education,
-    resume_text: text, extraction_confidence: p.confidence,
+    resume_text: text, extraction_confidence: p.confidence, parse_source: p.method === 'llm' ? 'ai' : 'rules',
     role_family: roleFamilyOf(p.current_designation, p.headline),
   };
 }
@@ -376,4 +378,30 @@ export async function addToRequirement(requirementId: number, personId: number, 
      VALUES ($1,$2,'sourced',$3,$4,$5) ON CONFLICT (requirement_id, person_id) DO NOTHING`,
     [requirementId, personId, s.score, JSON.stringify(s.reasons), ownerId ?? null],
   );
+}
+
+/**
+ * Read one candidate's stored resume again with AI (on request, uses credits): work history, dates, skills and
+ * education are replaced with what AI read; what AI and the rules read is also kept so the rules learn from it.
+ */
+export async function reparseWithAi(personId: number) {
+  const p = await one('SELECT id, full_name, resume_text, current_org, current_designation FROM persons WHERE id = $1', [personId]);
+  if (!p) throw new Error('Person not found');
+  if (!String(p.resume_text ?? '').trim()) throw new Error('This profile has no stored resume text to read');
+  const before = await q('SELECT employer, title, start_date, end_date FROM employment_entries WHERE person_id = $1 ORDER BY start_date DESC NULLS LAST', [personId]);
+  const parsed = await parseResume(p.resume_text, new Date(), true, 'resume_reread');
+  if (parsed.method !== 'llm') throw new Error('AI could not read this resume (no key, or the call failed): nothing was changed');
+  await replaceSkillsAndEmployment(personId, parsed, false);
+  const { isPlausibleName, tidyName } = await import('./names.js');
+  const patch: Record<string, any> = {
+    parse_source: 'ai', current_org: parsed.current_org ?? p.current_org, current_designation: parsed.current_designation ?? p.current_designation,
+    current_start: parsed.current_start ?? null, total_exp_months: parsed.total_exp_months ?? null, updated_at: new Date(),
+  };
+  if (parsed.certifications?.length) patch.certifications = parsed.certifications;
+  if (parsed.education?.length) patch.education = JSON.stringify(parsed.education);
+  if (parsed.full_name && !isPlausibleName(tidyName(p.full_name ?? '')) && isPlausibleName(parsed.full_name)) patch.full_name = parsed.full_name;
+  await update('persons', personId, patch);
+  await refreshTags(personId);
+  const after = await q('SELECT employer, title, start_date, end_date FROM employment_entries WHERE person_id = $1 ORDER BY start_date DESC NULLS LAST', [personId]);
+  return { before, after, name_changed: !!patch.full_name };
 }

@@ -1,5 +1,6 @@
 'use client';
-import { useEffect } from 'react';
+import { useAiAvailable } from '@/lib/ai';
+import { useEffect, useState } from 'react';
 import { api } from '@/lib/api';
 import { Alert, Button, ChipInput, Field, Modal, useAction, useApi, useForm } from '@/lib/ui';
 
@@ -20,8 +21,11 @@ export function RequirementForm({ initial, clientId, onClose, onSaved }: { initi
 
   useEffect(() => { if (!initial && client.data?.contracts?.length === 1 && !f.v.contract_id) f.patch({ contract_id: String(client.data.contracts[0].id) }); }, [client.data]); // eslint-disable-line
 
-  const parseJd = () => parse.run(async () => {
-    const p = await api('/requirements/parse-jd', { body: { jd_text: f.v.jd_text } });
+  const aiOn = useAiAvailable();
+  const [aiNote, setAiNote] = useState<string | null>(null);
+  const parseJd = (withAi = false) => parse.run(async () => {
+    const p = await api(withAi ? '/ai/parse-jd' : '/requirements/parse-jd', { body: { jd_text: f.v.jd_text, requirement_id: initial?.id } });
+    setAiNote(withAi ? (p.ai_added?.length ? `AI added: ${p.ai_added.join(', ')}` : 'AI found nothing the rules had missed.') : null);
     f.patch({
       title: f.v.title || p.title || '', must_skills: p.must_skills, nice_skills: p.nice_skills,
       exp_min: p.exp_min != null ? String(p.exp_min) : f.v.exp_min, exp_max: p.exp_max != null ? String(p.exp_max) : f.v.exp_max,
@@ -47,7 +51,9 @@ export function RequirementForm({ initial, clientId, onClose, onSaved }: { initi
       <div className="grid g2">
         <div className="stack">
           <Field label="Job description" hint="Paste the JD, then extract skills, experience, work mode and location"><textarea style={{ minHeight: 300 }} value={f.v.jd_text ?? ''} onChange={f.set('jd_text')} /></Field>
-          <div><Button onClick={parseJd} busy={parse.busy} disabled={!f.v.jd_text}>Extract from JD</Button></div>
+          <div className="row"><Button onClick={() => parseJd(false)} busy={parse.busy} disabled={!f.v.jd_text}>Extract from JD</Button>
+            {aiOn && <Button kind="ghost" onClick={() => parseJd(true)} busy={parse.busy} disabled={!f.v.jd_text}>Extract with AI (credits)</Button>}
+            {aiNote && <span className="small muted">{aiNote}</span>}</div>
         </div>
         <div className="form">
           <Field label="Client"><select value={f.v.client_id} onChange={f.set('client_id')}><option value="">Select…</option>{(clients.data ?? []).map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}</select></Field>

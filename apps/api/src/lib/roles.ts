@@ -8,6 +8,7 @@
  */
 import { q, one } from '../db/index.js';
 import { llmEnabled, llmJson } from './llm.js';
+import { learnedRoles, refreshLearned } from './learned.js';
 
 export interface RoleDef {
   name: string;
@@ -198,6 +199,7 @@ async function roleInput(personId: number): Promise<RoleInput | null> {
 
 /** Rule-based classification; leaves AI- and manually-set roles alone unless forced. */
 export async function classifyPerson(personId: number, roles?: RoleDef[], force = false) {
+  await refreshLearned();
   const p = await one('SELECT roles_source FROM persons WHERE id = $1', [personId]);
   if (!p || (!force && (p.roles_source === 'manual' || p.roles_source === 'ai'))) return null;
   const input = await roleInput(personId);
@@ -206,11 +208,15 @@ export async function classifyPerson(personId: number, roles?: RoleDef[], force 
   let scored = scoreRoles(input, list);
   // nobody fits the strict bar: the second pass places them on title family or core skills alone
   if (!scored.length) scored = scoreRoles(input, list, 40).slice(0, 2).map((x) => ({ ...x, why: [...x.why, 'second pass'] }));
+  // still nothing: what people placed under each role by AI or by hand have in common
+  if (!scored.length) scored = learnedRoles(input).filter((x) => list.some((r) => r.name === x.role))
+    .map((x) => ({ role: x.role, category: list.find((r) => r.name === x.role)!.category, score: Math.min(70, Math.round(35 + x.score * 4)), why: x.why }));
   await q(`UPDATE persons SET tech_roles = $2, role_scores = $3, roles_source = 'rules' WHERE id = $1`,
     [personId, scored.map((s) => s.role), JSON.stringify(Object.fromEntries(scored.map((s) => [s.role, { score: s.score, why: s.why }])))]);
   return scored;
 }
 
+export async function reclassifyAllLearned() { await refreshLearned(true); return reclassifyAll(false); }
 export async function reclassifyAll(force = false) {
   const roles = await allRoles();
   const ids = await q(`SELECT id FROM persons ${force ? '' : "WHERE coalesce(roles_source, 'rules') = 'rules'"} ORDER BY id`);
@@ -224,13 +230,15 @@ export async function reclassifyAll(force = false) {
  * bar (all of a role's core skills with hands-on time, or the title family plus some skills), current role first.
  */
 export async function placeUnplaced(limit = 100000) {
+  await refreshLearned();
   const roles = await allRoles();
   const ids = (await q(`SELECT id FROM persons WHERE tech_roles = '{}' AND status <> 'do_not_engage' AND archived_at IS NULL AND coalesce(roles_source, 'rules') = 'rules' ORDER BY id LIMIT $1`, [limit])).map((r) => r.id);
   let placed = 0;
   for (const id of ids) {
     const input = await roleInput(id);
     if (!input) continue;
-    const scored = scoreRoles(input, roles, 40).slice(0, 2);
+    let scored: { role: string; category?: string; score: number; why: string[] }[] = scoreRoles(input, roles, 40).slice(0, 2);
+    if (!scored.length) scored = learnedRoles(input).filter((x) => roles.some((r) => r.name === x.role)).map((x) => ({ role: x.role, score: Math.min(70, Math.round(35 + x.score * 4)), why: x.why }));
     if (!scored.length) continue;
     await q(`UPDATE persons SET tech_roles = $2, role_scores = $3, roles_source = 'rules' WHERE id = $1`,
       [id, scored.map((x) => x.role), JSON.stringify(Object.fromEntries(scored.map((x) => [x.role, { score: x.score, why: [...x.why, 'second pass'] }])))]);

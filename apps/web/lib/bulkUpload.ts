@@ -57,12 +57,12 @@ async function patient<T>(fn: () => Promise<T>, onWait?: (msg: string) => void, 
  * second pass at the end, and anything that still fails is reported file by file so it can be sent again.
  * Parsing runs on the server while uploading continues; poll GET /imports/:id for results.
  */
-export async function bulkUpload(files: PickedFile[], options: { source: string; ownerId?: string; requirementId?: string; sendConsent: boolean; folderName: string },
+export async function bulkUpload(files: PickedFile[], options: { source: string; ownerId?: string; requirementId?: string; sendConsent: boolean; folderName: string; useAi?: boolean },
   onProgress: (p: BulkProgress) => void, signal?: { cancelled: boolean }): Promise<number> {
   const p: BulkProgress = { sent: 0, total: files.length, failedChunks: 0, failedFiles: [] };
   const wait = (msg: string) => { p.waiting = msg; onProgress({ ...p }); };
   const job = await patient(() => api('/imports/upload-session', { body: { folder_name: options.folderName, source: options.source, owner_id: options.ownerId || undefined,
-    requirement_id: options.requirementId || undefined, send_consent: options.sendConsent, total_files: files.length } }), wait);
+    requirement_id: options.requirementId || undefined, send_consent: options.sendConsent, total_files: files.length, use_ai: options.useAi === true } }), wait);
   p.jobId = job.id;
   const chunks: PickedFile[][] = [];
   let cur: PickedFile[] = []; let bytes = 0;

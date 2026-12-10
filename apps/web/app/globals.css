@@ -312,3 +312,6 @@ a.pill:hover { text-decoration: none; border-color: var(--accent); }
 .t .r, td.r, th.r { text-align: right; }
 .pill.red { background: #fde8e8; color: #b42318; }
 .seg.nowrap button { white-space: nowrap; padding: 6px 10px; }
+.lm { padding: 4px 0; }
+.lm-v { font-size: 20px; font-weight: 650; margin: 2px 0; }
+.pill.green { background: #e6f4ea; color: #137333; }

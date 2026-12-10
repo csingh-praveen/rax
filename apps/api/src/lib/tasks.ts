@@ -38,6 +38,10 @@ export async function runTaskNow(name: string, args: any = {}) {
     const result = await withAiContext({ source: args?.importJobId ? 'import' : 'task', task: name, import_job_id: args?.importJobId, user_id: args?.userId },
       () => fn(args, (p) => setStatus(name, { status: 'running', at: started, args, progress: p })));
     await setStatus(name, { status: 'done', at: started, finished: new Date().toISOString(), result });
+    // AI just judged a batch, or many records were merged: the built-in rules learn from it
+    if (['dedupe_ai', 'quality_ai', 'roles_ai', 'dedupe_merge_safe', 'quality_archive_junk'].includes(name) && Date.now() - lastLearnKick > 3 * 60_000) {
+      lastLearnKick = Date.now(); void startTask('learn_rules', {}).catch(() => undefined);
+    }
     return result;
   } catch (e: any) {
     await setStatus(name, { status: 'failed', at: started, finished: new Date().toISOString(), error: e.message });
@@ -45,4 +49,5 @@ export async function runTaskNow(name: string, args: any = {}) {
   }
 }
 
+let lastLearnKick = 0;
 registerHandler('task', async ({ name, args }) => { await runTaskNow(name, args).catch(() => undefined); });

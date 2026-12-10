@@ -12,6 +12,7 @@
  */
 import { q, one, pool } from '../db/index.js';
 import { llmEnabled, llmJson } from './llm.js';
+import { learnedPairVerdict, learnedAlias, refreshLearned, recordExample } from './learned.js';
 import { refreshTags } from './ingest.js';
 
 // ---------------------------------------------------------------- normalisers
@@ -214,15 +215,13 @@ export async function scanDuplicates(onlyIds?: number[], opts: { reconsiderDismi
  *    true (full-time at different companies over the same long stretch) = different;
  *  - a name alone is never enough: unsure.
  */
-export function ruleVerdict(a: Profile, b: Profile): { verdict: 'same' | 'different' | 'unsure'; confidence: number; reason: string } {
+/** The evidence about a pair that the review rules (and the learned model) weigh. */
+export function pairFacts(a: Profile, b: Profile) {
   const ns = nameSimilarity(a.full_name, b.full_name);
   const shared = (x: string[], y: string[]) => x.some((v) => y.includes(v));
   const sameEmail = shared(a.emails, b.emails), samePhone = shared(a.phones, b.phones);
   const samePan = !!a.pan && a.pan === b.pan, diffPan = !!a.pan && !!b.pan && a.pan !== b.pan;
   const sameLi = !!a.linkedin && a.linkedin === b.linkedin, diffLi = !!a.linkedin && !!b.linkedin && a.linkedin !== b.linkedin;
-  if (diffPan) return { verdict: 'different', confidence: 0.95, reason: 'Different PAN numbers.' };
-  const ids = [samePan && 'PAN', sameLi && 'LinkedIn', sameEmail && 'email', samePhone && 'phone'].filter(Boolean) as string[];
-  // employers and joining dates
   const orgsA = new Set(a.jobs.map((j) => j.org).filter(Boolean)), orgsB = new Set(b.jobs.map((j) => j.org).filter(Boolean));
   const common = [...orgsA].filter((o) => orgsB.has(o) || [...orgsB].some((p) => sameCompany(o, p)));
   let sameDates = 0;
@@ -230,14 +229,51 @@ export function ruleVerdict(a: Profile, b: Profile): { verdict: 'same' | 'differ
     if (!ja.org || !jb.org || ja.start == null || jb.start == null) continue;
     if ((ja.org === jb.org || sameCompany(ja.org, jb.org)) && Math.abs(ja.start - jb.start) <= 2) sameDates++;
   }
-  // two careers that cannot both be true: long stretches at different employers at the same time, neither in the other's history
   let clash = 0;
   for (const ja of a.jobs) for (const jb of b.jobs) {
     if (!ja.org || !jb.org || ja.start == null || jb.start == null || ja.end == null || jb.end == null) continue;
     if (ja.org === jb.org || sameCompany(ja.org, jb.org) || orgsB.has(ja.org) || orgsA.has(jb.org)) continue;
-    const overlap = Math.min(ja.end, jb.end) - Math.max(ja.start, jb.start);
-    if (overlap >= 18) clash++;
+    if (Math.min(ja.end, jb.end) - Math.max(ja.start, jb.start) >= 18) clash++;
   }
+  const skillsA = a.skills, skillsB = b.skills;
+  const inter = [...skillsA].filter((x) => skillsB.has(x)).length, uni = new Set([...skillsA, ...skillsB]).size;
+  const eduA = a.education.map((e) => e.toLowerCase().replace(/[^a-z]/g, '').slice(0, 24)), eduB = b.education.map((e) => e.toLowerCase().replace(/[^a-z]/g, '').slice(0, 24));
+  return {
+    ns, sameEmail, samePhone, samePan, diffPan, sameLi, diffLi, common: common.length, sameDates, clash,
+    orgsA: orgsA.size, orgsB: orgsB.size, skillJaccard: uni ? inter / uni : 0, sameEdu: eduA.some((e) => e && eduB.includes(e)),
+    sameCity: !!a.city && !!b.city && a.city.toLowerCase() === b.city.toLowerCase(), expDiff: a.total_exp_months != null && b.total_exp_months != null ? Math.abs(a.total_exp_months - b.total_exp_months) : null,
+  };
+}
+export type PairFacts = ReturnType<typeof pairFacts>;
+/** Numbers for the learned model, all scaled to about 0..1. */
+export function pairVector(f: PairFacts): number[] {
+  return [f.ns, +f.sameEmail, +f.samePhone, +f.samePan, +f.diffPan, +f.sameLi, +f.diffLi, Math.min(f.common, 4) / 4, Math.min(f.sameDates, 3) / 3, Math.min(f.clash, 2) / 2,
+    f.orgsA >= 2 && f.orgsB >= 2 && !f.common ? 1 : 0, f.skillJaccard, +f.sameEdu, +f.sameCity, f.expDiff == null ? 0.5 : Math.min(f.expDiff, 60) / 60];
+}
+export const PAIR_FEATURES = ['name similarity', 'same email', 'same phone', 'same PAN', 'different PAN', 'same LinkedIn', 'different LinkedIn', 'employers in common',
+  'jobs with the same joining date', 'careers that clash', 'no employer in common', 'skills in common', 'same education', 'same city', 'difference in experience'];
+
+/**
+ * Same or different person, from the facts on both records:
+ *  - identical email / phone / LinkedIn / PAN = same (unless another identifier clearly conflicts or the names differ);
+ *  - the same run of employers with matching joining dates = same;
+ *  - different PAN or LinkedIn, no employer in common across the whole career, or two careers that cannot both be
+ *    true (full-time at different companies over the same long stretch) = different;
+ *  - a name alone is never enough: unsure.
+ * When those rules are unsure, the model learned from earlier AI and human decisions decides if it is confident.
+ */
+export function ruleVerdict(a: Profile, b: Profile, useLearned = true): { verdict: 'same' | 'different' | 'unsure'; confidence: number; reason: string; learned?: boolean } {
+  const f = pairFacts(a, b);
+  const v = handVerdict(f);
+  if (v.verdict !== 'unsure' || !useLearned) return v;
+  const m = learnedPairVerdict(pairVector(f));
+  return m ?? v;
+}
+function handVerdict(f: PairFacts): { verdict: 'same' | 'different' | 'unsure'; confidence: number; reason: string } {
+  const { ns, sameEmail, samePhone, samePan, diffPan, sameLi, diffLi, sameDates, clash } = f;
+  const common = f.common;
+  if (diffPan) return { verdict: 'different', confidence: 0.95, reason: 'Different PAN numbers.' };
+  const ids = [samePan && 'PAN', sameLi && 'LinkedIn', sameEmail && 'email', samePhone && 'phone'].filter(Boolean) as string[];
   if (ids.length) {
     if (diffLi && !sameEmail && !samePhone) return { verdict: 'unsure', confidence: 0.5, reason: `Same ${ids.join(' and ')} but different LinkedIn profiles.` };
     if (ns < 0.5 && !samePan && !sameLi) return { verdict: 'unsure', confidence: 0.5, reason: `Same ${ids.join(' and ')} but different names (a shared or agency contact?).` };
@@ -245,18 +281,19 @@ export function ruleVerdict(a: Profile, b: Profile): { verdict: 'same' | 'differ
   }
   if (diffLi) return { verdict: 'different', confidence: 0.85, reason: 'Different LinkedIn profiles.' };
   if (sameDates >= 2 && ns >= 0.65) return { verdict: 'same', confidence: sameDates >= 3 ? 0.9 : 0.8, reason: `${sameDates} jobs at the same employers with the same joining dates.` };
-  if (common.length >= 3 && ns >= 0.8 && !clash) return { verdict: 'same', confidence: 0.75, reason: `The same run of ${common.length} employers and the same name.` };
-  if (sameDates === 1 && common.length >= 2 && ns >= 0.8) return { verdict: 'same', confidence: 0.75, reason: `Same employers (${common.length}) and a matching joining date.` };
+  if (common >= 3 && ns >= 0.8 && !clash) return { verdict: 'same', confidence: 0.75, reason: `The same run of ${common} employers and the same name.` };
+  if (sameDates === 1 && common >= 2 && ns >= 0.8) return { verdict: 'same', confidence: 0.75, reason: `Same employers (${common}) and a matching joining date.` };
   if (clash >= 1 && !sameDates) return { verdict: 'different', confidence: clash >= 2 ? 0.9 : 0.75, reason: 'The two careers overlap at different employers over the same years.' };
-  if (orgsA.size >= 2 && orgsB.size >= 2 && !common.length) return { verdict: 'different', confidence: 0.8, reason: 'No employer in common across the whole career.' };
+  if (f.orgsA >= 2 && f.orgsB >= 2 && !common) return { verdict: 'different', confidence: 0.8, reason: 'No employer in common across the whole career.' };
   if (ns < 0.5) return { verdict: 'different', confidence: 0.7, reason: 'Different names and nothing else in common.' };
-  return { verdict: 'unsure', confidence: 0.5, reason: common.length ? `Similar name and ${common.length === 1 ? 'one employer' : `${common.length} employers`} in common, but no matching dates or contact details.` : 'Only the name is similar: a name alone is not enough.' };
+  return { verdict: 'unsure', confidence: 0.5, reason: common ? `Similar name and ${common === 1 ? 'one employer' : `${common} employers`} in common, but no matching dates or contact details.` : 'Only the name is similar: a name alone is not enough.' };
 }
 
 /** Review every open pair the rules or AI have not judged yet. Free; runs after each duplicate scan. */
 export async function ruleReviewPairs(redo = false) {
   const pairs = await q(`SELECT a, b FROM dedupe_pairs WHERE status = 'open' AND ${redo ? "coalesce(verdict_by, 'rules') = 'rules'" : 'ai_verdict IS NULL'}`);
-  let same = 0, different = 0, unsure = 0;
+  let same = 0, different = 0, unsure = 0, learned = 0;
+  await refreshLearned();
   for (let i = 0; i < pairs.length; i += 400) {
     const chunk = pairs.slice(i, i + 400);
     const profiles = await loadProfiles([...new Set(chunk.flatMap((p) => [p.a, p.b]))]);
@@ -264,11 +301,12 @@ export async function ruleReviewPairs(redo = false) {
       const A = profiles.get(p.a), B = profiles.get(p.b);
       if (!A || !B) continue;
       const v = ruleVerdict(A, B);
+      if (v.learned) learned++;
       if (v.verdict === 'same') same++; else if (v.verdict === 'different') different++; else unsure++;
       await q(`UPDATE dedupe_pairs SET ai_verdict = $3, ai_confidence = $4, ai_reason = $5, verdict_by = 'rules', updated_at = now() WHERE a = $1 AND b = $2`, [p.a, p.b, v.verdict, v.confidence, v.reason]);
     }
   }
-  return { reviewed: pairs.length, same, different, unsure };
+  return { reviewed: pairs.length, same, different, unsure, by_learned_model: learned };
 }
 
 // ---------------------------------------------------------------- company names: the same company written differently
@@ -289,6 +327,7 @@ const initials = (o: string) => o.split(' ').filter((w) => w.length > 1 || /\d/.
 export function sameCompany(a: string, b: string): boolean {
   if (!a || !b) return false;
   if (a === b) return true;
+  if (learnedAlias(a, b)) return true;
   const ga = aliasOf.get(a), gb = aliasOf.get(b);
   if (ga != null && ga === gb) return true;
   const [s, l] = a.length <= b.length ? [a, b] : [b, a];
@@ -305,10 +344,12 @@ function brief(p: Profile, extra: any) {
     jobs: extra.jobs, education: extra.education, skills: [...p.skills].slice(0, 25),
   };
 }
-export async function aiReviewPairs(limit = 40, minScore = 50, maxScore = 92) {
+export async function aiReviewPairs(limit = 40, minScore = 50, maxScore = 92, onlyPeople?: number[]) {
   if (!llmEnabled()) throw new Error('AI is not configured (ANTHROPIC_API_KEY)');
-  // only what the built-in rules could not decide
-  const pairs = await q(`SELECT a, b, score FROM dedupe_pairs WHERE status = 'open' AND (ai_verdict IS NULL OR (verdict_by = 'rules' AND ai_verdict = 'unsure')) AND score BETWEEN $1 AND $2 ORDER BY score DESC LIMIT $3`, [minScore, maxScore, limit]);
+  // only what the built-in rules could not decide, or exactly the people someone asked about
+  const pairs = onlyPeople?.length
+    ? await q(`SELECT a, b, score FROM dedupe_pairs WHERE status = 'open' AND a = ANY($1) AND b = ANY($1) ORDER BY score DESC LIMIT 30`, [onlyPeople])
+    : await q(`SELECT a, b, score FROM dedupe_pairs WHERE status = 'open' AND (ai_verdict IS NULL OR (verdict_by = 'rules' AND ai_verdict = 'unsure')) AND score BETWEEN $1 AND $2 ORDER BY score DESC LIMIT $3`, [minScore, maxScore, limit]);
   if (!pairs.length) return { reviewed: 0 };
   const ids = [...new Set(pairs.flatMap((p) => [p.a, p.b]))];
   const profiles = await loadProfiles(ids);
@@ -328,6 +369,10 @@ ${JSON.stringify(batch.map((p, k) => ({ pair: k, A: brief(profiles.get(p.a)!, ex
     const res: any = await llmJson(prompt, 1500, { feature: 'dedupe_review' });
     for (const r of res.results ?? []) {
       const p = batch[r.pair];
+      if (p && (r.verdict === 'same' || r.verdict === 'different')) {
+        const A = profiles.get(p.a), B = profiles.get(p.b);
+        if (A && B) await recordExample('dedupe_pair', r.verdict, 'ai', { x: pairVector(pairFacts(A, B)), a: p.a, b: p.b, confidence: Number(r.confidence) });
+      }
       if (!p || !['same', 'different', 'unsure'].includes(r.verdict)) continue;
       await q(`UPDATE dedupe_pairs SET ai_verdict = $3, ai_confidence = $4, ai_reason = $5, verdict_by = 'ai', updated_at = now() WHERE a = $1 AND b = $2`,
         [p.a, p.b, r.verdict, Math.max(0, Math.min(1, Number(r.confidence) || 0)), String(r.reason ?? '').slice(0, 300)]);
@@ -406,6 +451,12 @@ export function suggestPrimary(members: any[]) {
 }
 
 export async function dismissPairs(ids: number[], userId?: number) {
+  // a person said these are different people: keep the evidence for the learned rules
+  const open = await q(`SELECT a, b FROM dedupe_pairs WHERE status = 'open' AND a = ANY($1) AND b = ANY($1)`, [ids]);
+  if (open.length) {
+    const P = await loadProfiles([...new Set(open.flatMap((x) => [x.a, x.b]))]);
+    for (const x of open) { const A = P.get(x.a), B = P.get(x.b); if (A && B) await recordExample('dedupe_pair', 'different', 'human', { x: pairVector(pairFacts(A, B)), a: x.a, b: x.b }); }
+  }
   await q(`UPDATE dedupe_pairs SET status = 'dismissed', decided_by = $2, updated_at = now() WHERE status = 'open' AND a = ANY($1) AND b = ANY($1)`, [ids, userId ?? null]);
   return { ok: true };
 }
@@ -513,6 +564,12 @@ ${JSON.stringify(list)}`, 1500, { feature: 'dedupe_merge_jobs' });
   const groups: number[][] = (res.groups ?? []).map((g: any[]) => g.map(Number).filter((n) => Number.isInteger(n) && n >= 0 && n < jobs.length));
   const seen = new Set(groups.flat());
   if (seen.size !== jobs.length) throw new Error('incomplete grouping');
+  // AI said these employer spellings are one company: the learned rules remember it
+  for (const g of groups) {
+    const orgs = [...new Set(g.map((k) => normOrg(jobs[k].employer)).filter(Boolean))];
+    for (let i = 0; i < orgs.length; i++) for (let j = i + 1; j < orgs.length; j++)
+      if (!sameCompany(orgs[i], orgs[j])) await recordExample('company_alias', null, 'ai', { a: orgs[i], b: orgs[j] });
+  }
   return groups.map((g) => {
     const items = g.map((k) => jobs[k]);
     const best = { ...items.sort((a, b) => String(b.description ?? '').length - String(a.description ?? '').length)[0] };
@@ -545,6 +602,7 @@ export async function mergeCluster(primary: number, others: number[], opts: { ch
     profile_basis: people.some((p) => p.profile_basis === 'original') ? 'original' : people.some((p) => p.profile_basis === 'repurposed') ? 'repurposed' : null,
     consent_at: people.map((p) => p.consent_at).filter(Boolean).sort()[0] ?? null,
   });
+  await recordMergeEvidence(primary, plan.others, opts.userId != null ? 'human' : 'ai', plan.ai_used);
   const client = await pool.connect();
   try {
     await client.query('BEGIN');
@@ -581,6 +639,28 @@ export async function mergeCluster(primary: number, others: number[], opts: { ch
   } catch (e) { await client.query('ROLLBACK'); throw e; } finally { client.release(); }
   await refreshTags(primary);
   return { ok: true, id: primary, merged: plan.others };
+}
+
+/**
+ * Before records are merged (and deleted), keep what the learned rules need: the pair evidence labelled "same", and
+ * pairs of employer names that turned out to be the same company (same joining and leaving dates, different wording).
+ */
+async function recordMergeEvidence(primary: number, others: number[], source: 'ai' | 'human', aiGrouped?: boolean) {
+  try {
+    const P = await loadProfiles([primary, ...others]);
+    const A = P.get(primary);
+    if (!A) return;
+    for (const o of others) {
+      const B = P.get(o);
+      if (!B) continue;
+      await recordExample('dedupe_pair', 'same', source, { x: pairVector(pairFacts(A, B)), a: primary, b: o });
+      for (const ja of A.jobs) for (const jb of B.jobs) {
+        if (!ja.org || !jb.org || ja.org === jb.org || ja.start == null || jb.start == null) continue;
+        if (Math.abs(ja.start - jb.start) <= 1 && ((ja.end == null && jb.end == null) || (ja.end != null && jb.end != null && Math.abs(ja.end - jb.end) <= 1)) && !sameCompany(ja.org, jb.org))
+          await recordExample('company_alias', null, aiGrouped ? 'ai' : source, { a: ja.org, b: jb.org, display: [ja.employer, jb.employer] });
+      }
+    }
+  } catch { /* learning evidence is best effort */ }
 }
 
 /** Merge every cluster the engine is sure about. */
