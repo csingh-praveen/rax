@@ -1,0 +1,168 @@
+'use client';
+import { use, useEffect, useRef, useState } from 'react';
+import Link from 'next/link';
+import { api, fileUrl, getUser } from '@/lib/api';
+import { Alert, Badge, Button, Card, Field, Loading, Modal, Page, dateTime, inr, useAction, useApi } from '@/lib/ui';
+import { TimesheetGrid, TotalsBar, dayTotals, fillWeekdays, type Day } from '@/components/TimesheetGrid';
+import { FileChecks } from '@/components/TimesheetImport';
+
+const HEADER_KEYS = ['client_employee_ref', 'project', 'client_manager', 'notes', 'leave_carry_in', 'leave_allowed', 'leave_taken', 'leave_lop', 'leave_carry_out'] as const;
+
+/** One contractor's month: header, leave balance, a row per day, totals; fill from a client file, save, submit, approve. */
+export default function TimesheetFormPage({ params }: { params: Promise<{ id: string }> }) {
+  const { id } = use(params);
+  const { data, error, reload, setData } = useApi<any>(`/timesheets/${id}/form`, [id]);
+  const [days, setDays] = useState<Day[] | null>(null);
+  const [head, setHead] = useState<Record<string, any>>({});
+  const [workingDays, setWorkingDays] = useState<string>('');
+  const [source, setSource] = useState<any>(null);
+  const [fileInfo, setFileInfo] = useState<any>(null);
+  const [dirty, setDirty] = useState(false);
+  const [approving, setApproving] = useState(false);
+  const [rejecting, setRejecting] = useState(false);
+  const [info, setInfo] = useState<string | null>(null);
+  const a = useAction();
+  const fileRef = useRef<HTMLInputElement>(null);
+  const role = getUser()?.role;
+
+  // load (and reload after saving) into the editable state
+  useEffect(() => {
+    if (!data) return;
+    setDays(data.days);
+    setHead(Object.fromEntries(HEADER_KEYS.map((k) => [k, data[k] ?? (k === 'client_employee_ref' ? data.pl_employee_ref ?? '' : k === 'client_manager' ? data.client_approver ?? '' : '')])));
+    setWorkingDays(String(Number(data.billable_days) || data.totals.working_days));
+    setDirty(false); setSource(null);
+  }, [data]);
+  useEffect(() => { const h = (e: BeforeUnloadEvent) => { if (dirty) e.preventDefault(); }; window.addEventListener('beforeunload', h); return () => window.removeEventListener('beforeunload', h); }, [dirty]);
+
+  if (error) return <Page title="Timesheet"><Alert>{error}</Alert></Page>;
+  if (!data || !days) return <Page title="Timesheet"><Loading /></Page>;
+  const hourly = data.rate_unit === 'hour';
+  const can = data.can_edit;
+  const t = dayTotals(days);
+  const counted = t.working_days;
+  const change = (d: Day[]) => { setDays(d); setDirty(true); if (Number(workingDays) === Number(data.totals.working_days) || !workingDays) setWorkingDays(String(dayTotals(d).working_days)); };
+  const setH = (k: string) => (e: any) => { setHead({ ...head, [k]: e.target.value }); setDirty(true); };
+  const body = () => ({ header: head, days, working_days: Number(workingDays) || counted, source });
+  const amount = hourly ? (t.hours + t.ot_hours * 1.5) * Number(data.bill_rate) : (Number(workingDays) || counted) ? (t.days_worked / (Number(workingDays) || counted)) * Number(data.bill_rate) : 0;
+  const run = (path: string, extra: any, msg: string, after?: () => void) => a.run(async () => {
+    const r = await api(path, { method: path.endsWith('/form') ? 'PUT' : 'POST', body: { ...body(), ...extra } });
+    setData(r); setInfo(msg); setFileInfo(null); after?.();
+  });
+
+  /** Fill the form from a client file: shows what the file says, nothing is saved until Save. */
+  const readFile = (file: File) => a.run(async () => {
+    const fd = new FormData();
+    fd.append('period', data.period_start.slice(0, 7)); fd.append('timesheet_id', String(data.id)); fd.append('files', file, file.name);
+    const r = (await api('/timesheets/import/read', { form: fd })).items[0];
+    if (r.error) throw new Error(`${file.name}: ${r.error}`);
+    if (r.same_month === false) throw new Error(`${file.name} is for ${r.parsed.period_start.slice(0, 7)}, not this month`);
+    const p = r.parsed;
+    setDays(p.days); setWorkingDays(String(r.working_days)); setDirty(true);
+    setHead({ ...head, client_employee_ref: p.employee_ref ?? head.client_employee_ref, project: p.project ?? head.project, client_manager: p.manager ?? head.client_manager,
+      ...(p.leave?.carry_in != null ? { leave_carry_in: p.leave.carry_in } : {}), ...(p.leave?.allowed != null ? { leave_allowed: p.leave.allowed } : {}), ...(p.leave?.taken != null ? { leave_taken: p.leave.taken } : {}),
+      ...(p.leave?.lop != null ? { leave_lop: p.leave.lop } : {}), ...(p.leave?.carry_out != null ? { leave_carry_out: p.leave.carry_out } : {}) });
+    setSource({ path: r.path, filename: r.filename, format: p.format });
+    setFileInfo(r);
+  });
+  const leaveSuggest = () => {
+    const taken = t.leave_days, lop = t.leave_unpaid;
+    const out = head.leave_carry_in !== '' || head.leave_allowed !== '' ? Math.max(0, Number(head.leave_carry_in || 0) + Number(head.leave_allowed || 0) - (taken - lop)) : '';
+    setHead({ ...head, leave_taken: taken, leave_lop: lop, leave_carry_out: out }); setDirty(true);
+  };
+  const month = new Date(data.period_start + 'T00:00:00Z').toLocaleString('en-GB', { month: 'long', year: 'numeric', timeZone: 'UTC' });
+
+  return (
+    <Page title={`${data.full_name} · ${month}`} subtitle={<>{data.client} · {data.role_title} · billed {hourly ? 'by the hour' : 'by the month'}{data.invoice_number && <> · invoiced on <Link href={`/invoices/${data.invoice_id}`}>{data.invoice_number}</Link></>}</>}
+      actions={<>
+        <Link className="btn" href={`/timesheets?period=${data.period_start.slice(0, 7)}`}>← Timesheets</Link>
+        <a className="btn" href={fileUrl(`/timesheets/${data.id}/form.xlsx`)} title="Download in the daily layout, to print and sign">Excel</a>
+        {can && <><Button onClick={() => fileRef.current?.click()} title="Fill the days from the client's Excel or PDF timesheet">Fill from a client file</Button>
+          <input ref={fileRef} type="file" hidden accept=".xlsx,.xls,.csv,.pdf" onChange={(e) => { const f = e.target.files?.[0]; if (f) readFile(f); e.target.value = ''; }} /></>}
+      </>}>
+      <Alert>{a.error}</Alert><Alert tone="good">{info}</Alert>
+      {data.edit_problem && <Alert tone="info">{data.edit_problem}</Alert>}
+      {data.prefilled && can && <Alert tone="info">Not filled in yet: every weekday is shown as a full working day. Mark leave and holidays, or fill it from the client&apos;s file.</Alert>}
+      {fileInfo && <Card title={<span className="row" style={{ gap: 8 }}>Read from {fileInfo.filename} <Badge tone="blue">{fileInfo.parsed.format_label}</Badge></span>}>
+        <FileChecks item={fileInfo} />
+        <p className="small muted" style={{ marginBottom: 0 }}>Check the days below, then save{data.can_approve ? ' or approve' : ''}. The file is kept with the timesheet as proof.</p>
+      </Card>}
+
+      <div className="row" style={{ alignItems: 'center', gap: 10, margin: '4px 0 12px' }}>
+        <Badge>{data.status}</Badge>
+        {data.approved_by && data.status === 'approved' && <span className="small muted">approved by {data.approved_by}{data.approved_at ? `, ${dateTime(data.approved_at)}` : ''}</span>}
+        {data.rejection_reason && data.status === 'rejected' && <span className="small" style={{ color: 'var(--bad)' }}>sent back: {data.rejection_reason}</span>}
+        {data.source_filename && <span className="small muted">from <a href={fileUrl(`/timesheets/${data.id}/source`)}>{data.source_filename}</a></span>}
+        {!data.source_filename && data.attachment_path && <span className="small muted"><a href={fileUrl(`/timesheets/${data.id}/attachment`)}>proof file</a></span>}
+        {dirty && <span className="small" style={{ color: 'var(--warn)' }}>● unsaved changes</span>}
+      </div>
+
+      <TotalsBar days={days} workingDays={Number(workingDays) || counted} hourly={hourly} />
+
+      <div className="grid g2" style={{ marginBottom: 16 }}>
+        <Card title="Details">
+          <div className="form">
+            <Field label="Client's employee ID"><input value={head.client_employee_ref ?? ''} onChange={setH('client_employee_ref')} disabled={!can} /></Field>
+            <Field label="Approving manager (client)"><input value={head.client_manager ?? ''} onChange={setH('client_manager')} disabled={!can} /></Field>
+            <Field label="Account / project" span={2}><input value={head.project ?? ''} onChange={setH('project')} disabled={!can} /></Field>
+            <Field label="Working days in the month" hint={Number(workingDays) !== counted ? `The days add up to ${counted}; the client's figure is used to work out the month` : 'From the days: weekdays less holidays'}>
+              <input type="number" min={1} max={31} step="0.5" value={workingDays} onChange={(e) => { setWorkingDays(e.target.value); setDirty(true); }} disabled={!can} /></Field>
+            <Field label="Billable this month" hint={hourly ? 'Hours × rate, overtime at 1.5×' : 'Billable days ÷ working days × monthly rate'}><input value={Number(data.bill_rate) ? inr(Math.round(amount)) : '—'} disabled /></Field>
+            <Field label="Notes" span={2}><input value={head.notes ?? ''} onChange={setH('notes')} disabled={!can} /></Field>
+          </div>
+        </Card>
+        <Card title="Leave" actions={can && <Button small kind="ghost" onClick={leaveSuggest} title="Leave taken and LOP from the days; carry forward = carried in + allowed − paid leave">Work out from the days</Button>}>
+          <div className="form" style={{ gridTemplateColumns: 'repeat(3, minmax(0, 1fr))' }}>
+            <Field label="Carried in"><input type="number" step="0.5" value={head.leave_carry_in ?? ''} onChange={setH('leave_carry_in')} disabled={!can} /></Field>
+            <Field label="Allowed this month"><input type="number" step="0.5" value={head.leave_allowed ?? ''} onChange={setH('leave_allowed')} disabled={!can} /></Field>
+            <Field label="Taken"><input type="number" step="0.5" value={head.leave_taken ?? ''} onChange={setH('leave_taken')} disabled={!can} /></Field>
+            <Field label="Loss of pay (LOP)"><input type="number" step="0.5" value={head.leave_lop ?? ''} onChange={setH('leave_lop')} disabled={!can} /></Field>
+            <Field label="Carried forward"><input type="number" step="0.5" value={head.leave_carry_out ?? ''} onChange={setH('leave_carry_out')} disabled={!can} /></Field>
+          </div>
+          <p className="small muted" style={{ marginBottom: 0 }}>{t.leave_days} leave day{t.leave_days === 1 ? '' : 's'} marked in the days{t.leave_unpaid ? `, ${t.leave_unpaid} not billed` : ''}.</p>
+        </Card>
+      </div>
+
+      <Card title="Days" pad={false} actions={can && <Button small kind="ghost" onClick={() => change(fillWeekdays(days, hourly))} title="Every weekday as a full working day, weekends off">Fill weekdays</Button>}>
+        <TimesheetGrid days={days} onChange={can ? change : undefined} hourly={hourly} editable={can} />
+      </Card>
+
+      {can && <div className="row sticky-actions" style={{ justifyContent: 'flex-end', gap: 8, marginTop: 14 }}>
+        {['submitted', 'approved'].includes(data.status) && <Button kind="danger" onClick={() => setRejecting(true)}>{data.status === 'approved' ? 'Reopen' : 'Send back'}</Button>}
+        <Button busy={a.busy} onClick={() => run(`/timesheets/${id}/form`, {}, 'Saved')}>Save</Button>
+        {!['approved', 'submitted'].includes(data.status) && <Button busy={a.busy} onClick={() => run(`/timesheets/${id}/form/submit`, {}, 'Saved and sent to the client approver')} title="Save and email the client approver for approval">Submit for approval</Button>}
+        {data.can_approve && <Button kind="primary" onClick={() => setApproving(true)}>{data.status === 'approved' ? 'Save and keep approved' : 'Approve'}</Button>}
+      </div>}
+
+      {approving && <ApproveModal data={data} defaultApprover={head.client_manager || data.client_approver || ''} totals={t} workingDays={Number(workingDays) || counted} hourly={hourly}
+        onClose={() => setApproving(false)} onApprove={(v: any) => run(`/timesheets/${id}/form/approve`, v, `Approved: ${t.days_worked} billable day${t.days_worked === 1 ? '' : 's'}${hourly ? `, ${t.hours} h` : ''}. It can be invoiced now.`, () => setApproving(false))} busy={a.busy} />}
+      {rejecting && <Modal title={data.status === 'approved' ? 'Reopen this timesheet' : 'Send back'} onClose={() => setRejecting(false)}>
+        <RejectForm busy={a.busy} onCancel={() => setRejecting(false)} onSend={(reason: string) => a.run(async () => { setData(await api(`/timesheets/${id}/form/reject`, { body: { reason } })); setRejecting(false); setInfo('Sent back'); })} />
+      </Modal>}
+    </Page>
+  );
+}
+
+function ApproveModal({ data, defaultApprover, totals, workingDays, hourly, onClose, onApprove, busy }: any) {
+  const [by, setBy] = useState(defaultApprover);
+  const [on, setOn] = useState(new Date().toISOString().slice(0, 10));
+  return (
+    <Modal title={`Approve ${data.full_name}'s timesheet`} onClose={onClose}>
+      <p className="small" style={{ marginTop: 0 }}>{hourly ? <><b>{totals.hours} hours</b>{totals.ot_hours ? ` + ${totals.ot_hours} overtime` : ''}</> : <><b>{totals.days_worked} billable days</b> of {workingDays} working days</>}. Record who approved it at the client (it is not sent to them).</p>
+      {totals.pending.length > 0 && <Alert tone="warn">{totals.pending.length} day(s) still pending at the client are not billed. Mark them “approved now” in the days first if the client has approved them.</Alert>}
+      <div className="form">
+        <Field label="Approved at the client by"><input value={by} onChange={(e) => setBy(e.target.value)} placeholder="e.g. the approving manager" /></Field>
+        <Field label="Approved on"><input type="date" value={on} max={new Date().toISOString().slice(0, 10)} onChange={(e) => setOn(e.target.value)} /></Field>
+      </div>
+      <div className="modal-foot"><Button onClick={onClose}>Cancel</Button><Button kind="primary" busy={busy} onClick={() => onApprove({ client_approver: by, approved_on: on })}>Save and approve</Button></div>
+    </Modal>
+  );
+}
+
+function RejectForm({ busy, onCancel, onSend }: any) {
+  const [reason, setReason] = useState('');
+  return <>
+    <Field label="Why"><input value={reason} onChange={(e) => setReason(e.target.value)} autoFocus placeholder="e.g. 16 Nov is missing" /></Field>
+    <div className="modal-foot"><Button onClick={onCancel}>Cancel</Button><Button kind="danger" busy={busy} disabled={!reason.trim()} onClick={() => onSend(reason)}>Send back</Button></div>
+  </>;
+}

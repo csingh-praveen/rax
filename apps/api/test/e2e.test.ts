@@ -632,3 +632,98 @@ test('admin enters and approves timesheets (client approved outside RAX), correc
   assert.ok(mine, JSON.stringify(inv.map((i: any) => i.subtotal)));
   assert.match((await call('POST', `/timesheets/${feb.id}/admin-approve`, { days_worked: 17 })).body.error, /already invoiced/);
 });
+
+/** multipart body with files (and fields) for app.inject */
+function formData(fields: Record<string, string>, files: { name: string; data: Buffer; type?: string }[], field = 'files') {
+  const boundary = '----raxts' + Math.random().toString(16).slice(2);
+  const parts: Buffer[] = [];
+  for (const [k, v] of Object.entries(fields)) parts.push(Buffer.from(`--${boundary}\r\nContent-Disposition: form-data; name="${k}"\r\n\r\n${v}\r\n`));
+  for (const f of files) parts.push(Buffer.from(`--${boundary}\r\nContent-Disposition: form-data; name="${field}"; filename="${f.name}"\r\nContent-Type: ${f.type ?? 'application/octet-stream'}\r\n\r\n`), f.data, Buffer.from('\r\n'));
+  parts.push(Buffer.from(`--${boundary}--\r\n`));
+  return { headers: { 'content-type': `multipart/form-data; boundary=${boundary}` }, payload: Buffer.concat(parts) };
+}
+
+test('timesheet files from clients: read four real layouts, match contractors, import and approve, invoice; online form edit/approve/reopen; Excel; contractor link', async () => {
+  const dir = path.join(path.dirname(new URL(import.meta.url).pathname), 'fixtures', 'timesheets');
+  const files = fs.readdirSync(dir).sort();
+  // the four contractors, on assignment in November 2026 (Mrigank by the hour)
+  const k = (await call('POST', '/contracts', { client_id: ctx.client.id, name: 'Nov 2026 DevOps', billing_model: 'monthly' })).body;
+  const people: Record<string, any> = {};
+  for (const [name, unit, bill, pay] of [['Mannoj Kumar Modi', 'month', 210000, 160000], ['Ayush Singh Tomar', 'month', 180000, 140000], ['Mrigank Bhaskar', 'hour', 1500, 1100], ['Arun Kakkar', 'month', 200000, 150000]] as const) {
+    const p = (await call('POST', '/persons', { full_name: name, email: `${name.split(' ')[0].toLowerCase()}@ts.test` })).body;
+    const pl = (await call('POST', '/placements', { person_id: p.id, client_id: ctx.client.id, contract_id: k.id, role_title: 'DevOps Engineer', start_date: '2026-10-01', bill_rate: bill, pay_rate: pay, rate_unit: unit })).body;
+    people[name] = pl;
+  }
+  // read all four files at once
+  const up = formData({ period: '2026-11' }, files.map((f) => ({ name: f, data: fs.readFileSync(path.join(dir, f)) })));
+  const read = await app.inject({ method: 'POST', url: '/timesheets/import/read', headers: { ...H(), ...up.headers }, payload: up.payload });
+  assert.equal(read.statusCode, 200, read.body);
+  const items = read.json().items;
+  const by = (n: string) => items.find((i: any) => i.parsed?.name === n);
+  for (const it of items) assert.ok(!it.error, `${it.filename}: ${it.error}`);
+  const mannoj = by('Mannoj Kumar Modi'), ayush = by('Ayush Singh Tomar'), mrigank = by('Mrigank Bhaskar'), arun = by('Arun Kakkar');
+  assert.equal(mannoj.parsed.format, 'daily_list'); assert.equal(mrigank.parsed.format, 'task_grid'); assert.equal(arun.parsed.format, 'booking_report');
+  assert.deepEqual([mannoj.totals.days_worked, mannoj.working_days, mannoj.parsed.manager], [21, 21, 'Muralidharan Narayanan']);
+  assert.deepEqual(mannoj.parsed.leave, { carry_in: 2, allowed: 1, taken: 1, lop: null, carry_out: 2 });
+  assert.deepEqual([ayush.totals.days_worked, ayush.working_days], [20, 20]);
+  assert.deepEqual([mrigank.totals.hours, mrigank.totals.days_worked], [168, 21]);
+  assert.deepEqual([arun.totals.days_worked, arun.working_days, arun.totals.hours, arun.parsed.employee_ref], [18, 20, 152, 'ST/CNT/26/522']);
+  for (const it of items) assert.ok(it.checks.every((c: any) => c.ok), `${it.filename}: ${JSON.stringify(it.checks)}`);
+  for (const it of items) assert.equal(it.match.best?.placement_id, people[it.parsed.name].id, `${it.filename} matched to ${it.match.best?.full_name}`);
+  assert.match(arun.parsed.notes.join(' '), /30 Nov is pending/);
+
+  // a recruiter cannot import; HR can (they wait for approval), admin imports and approves
+  assert.equal((await app.inject({ method: 'POST', url: '/timesheets/import/apply', headers: { authorization: `Bearer ${recruiterToken}`, 'content-type': 'application/json' }, payload: JSON.stringify({ items: [{}] }) })).statusCode, 403);
+  const applyItems = items.map((it: any) => ({ filename: it.filename, path: it.path, format: it.parsed.format, placement_id: it.match.best.placement_id, period_start: it.parsed.period_start,
+    days: it.parsed.days, working_days: it.working_days, approve: true, client_approver: it.parsed.manager ?? 'Client', approved_on: '2026-12-02',
+    header: { client_employee_ref: it.parsed.employee_ref, project: it.parsed.project, client_manager: it.parsed.manager, leave_carry_in: it.parsed.leave.carry_in, leave_allowed: it.parsed.leave.allowed, leave_taken: it.parsed.leave.taken, leave_lop: it.parsed.leave.lop, leave_carry_out: it.parsed.leave.carry_out } }));
+  const applied = (await call('POST', '/timesheets/import/apply', { items: applyItems })).body.results;
+  for (const r of applied) assert.ok(!r.error, r.error);
+  const res = (n: string) => applied.find((r: any) => r.name === n);
+  assert.deepEqual([res('Mannoj Kumar Modi').status, res('Mannoj Kumar Modi').days_worked, res('Mannoj Kumar Modi').working_days], ['approved', 21, 21]);
+  assert.deepEqual([res('Arun Kakkar').days_worked, res('Arun Kakkar').working_days], [18, 20]);
+  assert.equal(res('Mrigank Bhaskar').hours, 168);
+  const arunTs = res('Arun Kakkar').timesheet_id;
+  assert.equal((await db.one('SELECT client_employee_ref FROM placements WHERE id = $1', [people['Arun Kakkar'].id])).client_employee_ref, 'ST/CNT/26/522', 'remembered for next month');
+  const src = await app.inject({ method: 'GET', url: `/timesheets/${arunTs}/source`, headers: H() });
+  assert.equal(src.statusCode, 200); assert.equal(src.rawPayload.subarray(0, 4).toString(), '%PDF');
+
+  // the online form: days, totals, header; admin corrects Arun once 30 Nov is approved at the client
+  const form = (await call('GET', `/timesheets/${arunTs}/form`)).body;
+  assert.equal(form.days.length, 30); assert.equal(form.totals.days_worked, 18); assert.equal(form.client_employee_ref, 'ST/CNT/26/522'); assert.equal(form.can_approve, true);
+  const days = form.days.map((d: any) => (d.day === '2026-11-30' ? { ...d, billed: 1, client_status: 'Approved' } : d));
+  const hrForm = await app.inject({ method: 'PUT', url: `/timesheets/${arunTs}/form`, headers: { authorization: `Bearer ${(await call('POST', '/auth/login', { email: 'hr2@test', password: 'pw' })).body.token}`, 'content-type': 'application/json' }, payload: JSON.stringify({ days }) });
+  assert.match(hrForm.json().error, /only an admin/i, 'approved: HR cannot change it');
+  const fixed = (await call('POST', `/timesheets/${arunTs}/form/approve`, { days, client_approver: 'Dentsu PM', approved_on: '2026-12-03' })).body;
+  assert.equal(fixed.totals.days_worked, 19); assert.equal(Number(fixed.days_worked), 19); assert.equal(fixed.status, 'approved'); assert.match(fixed.approved_by, /^Dentsu PM · recorded by Admin/);
+  assert.match((await call('PUT', `/timesheets/${arunTs}/form`, { days: form.days.map((d: any) => ({ ...d, billed: 1 })) })).body.error, /more than the 20 working days/);
+  assert.match((await call('PUT', `/timesheets/${arunTs}/form`, { days: [{ day: '2026-11-02', kind: 'work', billed: 2 }] })).body.error, /cannot be more than 1/);
+  // reopen (admin) and approve again
+  assert.equal((await call('POST', `/timesheets/${arunTs}/form/reject`, { reason: 'Check 16 Nov' })).body.status, 'rejected');
+  assert.equal((await call('POST', `/timesheets/${arunTs}/form/approve`, { client_approver: 'Dentsu PM' })).body.status, 'approved');
+
+  // Excel in the daily layout
+  const x = await app.inject({ method: 'GET', url: `/timesheets/${res('Mannoj Kumar Modi').timesheet_id}/form.xlsx`, headers: H() });
+  assert.equal(x.statusCode, 200);
+  const zx = await JSZip.loadAsync(x.rawPayload);
+  const sheet = await zx.file('xl/worksheets/sheet1.xml')!.async('string');
+  assert.match(sheet, /Mannoj Kumar Modi/); assert.match(sheet, /Availed a day off \(Diwali\)/); assert.match(sheet, /Muralidharan Narayanan/);
+  assert.equal((sheet.match(/Weekend/g) ?? []).length >= 9, true);
+
+  // invoices from the imported months: Mannoj 21/21 of 2,10,000; Arun 19/20 of 2,00,000; Mrigank 168 h x 1,500
+  const inv = (await call('POST', '/invoices/run', { period_start: '2026-11-01', period_end: '2026-11-30', client_id: ctx.client.id })).body;
+  const lines = (await db.q(`SELECT il.amount::float AS amount, il.description FROM invoice_lines il WHERE il.invoice_id = ANY($1)`, [inv.map((i: any) => i.id)]));
+  const amt = (re: RegExp) => lines.filter((l: any) => re.test(l.description)).reduce((a: number, l: any) => a + l.amount, 0);
+  assert.equal(amt(/Mannoj/), 210000); assert.equal(amt(/Arun/), 190000); assert.equal(amt(/Mrigank/), 252000); assert.equal(amt(/Ayush/), 180000);
+
+  // the contractor's link uses the same day-by-day form
+  const ts2 = (await call('POST', '/timesheets/add', { placement_id: people['Ayush Singh Tomar'].id, period: '2026-12' })).body;
+  const { signLink } = await import('../src/lib/auth.js');
+  const tok = signLink('timesheet', ts2.id, 5);
+  const pub = (await app.inject({ method: 'GET', url: `/public/timesheet/${tok}` })).json();
+  assert.equal(pub.days.length, 31); assert.equal(pub.editable, true);
+  const mine = pub.days.map((d: any) => (d.day === '2026-12-25' ? { ...d, kind: 'holiday', billed: 0, hours: 0, tasks: 'Christmas' } : d.day === '2026-12-31' ? { ...d, kind: 'leave', billed: 0, hours: 0 } : d));
+  const sent = (await app.inject({ method: 'POST', url: `/public/timesheet/${tok}`, headers: { 'content-type': 'application/json' }, payload: JSON.stringify({ days: mine, notes: 'December' }) })).json();
+  assert.equal(sent.status, 'submitted'); assert.equal(sent.totals.days_worked, 21); assert.equal(Number(sent.billable_days), 22);
+  assert.equal((await app.inject({ method: 'GET', url: `/public/approve/${signLink('approve', ts2.id, 5)}` })).json().days.length, 31);
+});

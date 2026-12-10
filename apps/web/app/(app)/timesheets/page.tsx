@@ -4,11 +4,13 @@ import Link from 'next/link';
 import { api, fileUrl, getUser } from '@/lib/api';
 import { Alert, Badge, Button, Card, Empty, Field, Loading, Modal, Page, dateTime, inr, useAction, useApi, useForm } from '@/lib/ui';
 import { useTable, QuickSearch } from '@/lib/table';
+import { ImportTimesheets } from '@/components/TimesheetImport';
 
 const thisMonth = () => new Date().toISOString().slice(0, 7);
 
 export default function TimesheetsPage() {
-  const [period, setPeriod] = useState(thisMonth());
+  const [period, setPeriod] = useState(() => (typeof window !== 'undefined' && /^\d{4}-\d{2}$/.test(new URLSearchParams(window.location.search).get('period') ?? '') ? new URLSearchParams(window.location.search).get('period')! : thisMonth()));
+  const [importing, setImporting] = useState(false);
   const [status, setStatus] = useState('');
   const { data, error, reload } = useApi<any[]>(`/timesheets?period=${period}${status ? `&status=${status}` : ''}`, [period, status]);
   const tbl = useTable(data, { text: (x) => [x.full_name, x.role_title, x.client, x.status, x.approved_by],
@@ -41,6 +43,7 @@ export default function TimesheetsPage() {
         <select value={status} onChange={(e) => setStatus(e.target.value)} style={{ width: 150 }}><option value="">All statuses</option>{['draft', 'submitted', 'approved', 'rejected'].map((s) => <option key={s}>{s}</option>)}</select>
         <Button onClick={() => act(() => api('/timesheets/open-period', { body: { period } }), 'Timesheets opened for every contractor on assignment this month')}>Open period</Button>
         {isAdmin && <Button onClick={() => setAdding(true)} title="Enter and approve a timesheet for someone who has none this month">Add timesheet</Button>}
+        {role !== 'recruiter' && role !== 'finance' && <Button onClick={() => setImporting(true)} title="Read the Excel or PDF timesheets clients send">Import client timesheets</Button>}
         <Button kind="primary" onClick={() => a.run(async () => { const r = await api('/timesheets/run-chasers', { body: {} }); setInfo(`${r.sent} reminder message(s) sent`); reload(); })}>Send reminders now</Button></>}>
       <Alert>{error ?? a.error}</Alert>
       <Alert tone="good">{info}</Alert>
@@ -62,7 +65,7 @@ export default function TimesheetsPage() {
             <tbody>{tbl.rows.map((t) => (
               <tr key={t.id}>
                 {isAdmin && submitted.length > 0 && <td>{t.status === 'submitted' && <input type="checkbox" checked={sel.includes(t.id)} onChange={() => setSel((v) => (v.includes(t.id) ? v.filter((x) => x !== t.id) : [...v, t.id]))} aria-label={`Tick ${t.full_name}`} />}</td>}
-                <td><Link href={`/talent/${t.person_id}`}><b>{t.full_name}</b></Link><div className="small muted">{t.role_title}</div></td>
+                <td><Link href={`/timesheets/${t.id}`} title="Open the day-by-day timesheet"><b>{t.full_name}</b></Link><div className="small muted">{t.role_title}{t.source_filename ? <> · <span title={t.source_filename}>from client file</span></> : null}</div></td>
                 <td>{t.client}</td>
                 <td className="n">{t.rate_unit === 'hour' ? <>{t.hours} h{Number(t.ot_hours) > 0 && <> + {t.ot_hours} OT</>}</> : <>{t.days_worked} / {t.billable_days} days{!t.invoice_id && <button className="linklike small" title="Change working days for this month (client holidays)" onClick={() => { const v = prompt(`Working days in the month for ${t.full_name} (holidays at the client)`, String(t.billable_days)); if (v) act(() => api(`/timesheets/${t.id}`, { method: 'PATCH', body: { billable_days: Number(v) } }), 'Working days updated'); }}> edit</button>}</>}</td>
                 <td className="small">{t.attachment_path ? <a href={fileUrl(`/timesheets/${t.id}/attachment`)}>file</a> : '—'}</td>
@@ -74,7 +77,8 @@ export default function TimesheetsPage() {
                     <Button small onClick={() => setEntry(t)}>Enter</Button></>}
                   {t.status === 'submitted' && <><Button small kind="primary" onClick={() => act(() => api(`/timesheets/${t.id}/decision`, { body: { approve: true } }))}>Approve</Button>
                     <Button small kind="danger" onClick={() => { const reason = prompt('Reason for rejection?'); if (reason) act(() => api(`/timesheets/${t.id}/decision`, { body: { approve: false, reason } })); }}>Reject</Button></>}
-                  {isAdmin && !t.invoice_id && <Button small kind={t.status === 'approved' ? 'ghost' : 'primary'} onClick={() => setApproveFor(t)} title={t.status === 'approved' ? 'Correct the approved numbers before invoicing' : 'Enter the days or hours the client approved, and approve'}>{t.status === 'approved' ? 'Edit' : 'Enter & approve'}</Button>}
+                  <Link className="btn small" href={`/timesheets/${t.id}`} title="Day by day: edit, fill from a client file, approve">Open</Link>
+                  {isAdmin && !t.invoice_id && t.status !== 'approved' && <Button small kind="primary" onClick={() => setApproveFor(t)} title="Quick: enter the month's totals the client approved, and approve">Quick approve</Button>}
                   <Button small kind="ghost" onClick={() => { setUploadFor(t.id); fileInput.current?.click(); }}>Upload</Button>
                 </div></td>
               </tr>))}</tbody>
@@ -82,6 +86,7 @@ export default function TimesheetsPage() {
         )}
       </Card>
       <input ref={fileInput} type="file" hidden onChange={(e) => { const file = e.target.files?.[0]; if (!file || !uploadFor) return; const fd = new FormData(); fd.append('file', file); act(() => api(`/timesheets/${uploadFor}/upload`, { form: fd }), 'Timesheet file attached'); e.target.value = ''; }} />
+      {importing && <ImportTimesheets period={period} onClose={() => setImporting(false)} onDone={() => reload()} />}
       {approveFor && <AdminApprove ts={approveFor} onClose={() => setApproveFor(null)} onSaved={(msg: string) => { setApproveFor(null); setInfo(msg); reload(); }} />}
       {adding && <AddTimesheet period={period} onClose={() => setAdding(false)} onCreated={(ts: any) => { setAdding(false); reload(); setApproveFor(ts); }} />}
       {entry && <EntryForm ts={entry} onClose={() => setEntry(null)} onSaved={() => { setEntry(null); reload(); }} />}

@@ -112,7 +112,7 @@ export async function decideTimesheet(id: number, approve: boolean, by: string, 
  * Works for draft, submitted, rejected and approved-but-not-invoiced timesheets; nothing is sent to the client.
  * `keep: true` approves the values already entered (bulk approve).
  */
-export async function adminApproveTimesheet(id: number, b: { hours?: any; ot_hours?: any; days_worked?: any; billable_days?: any; notes?: string; client_approver?: string; approved_on?: string; keep?: boolean },
+export async function adminApproveTimesheet(id: number, b: { hours?: any; ot_hours?: any; days_worked?: any; billable_days?: any; notes?: string; client_approver?: string; approved_on?: string; keep?: boolean; anyStatus?: boolean },
   user: { id: number; name: string }) {
   const ts = await one(`SELECT ts.*, pl.rate_unit, pl.start_date AS pl_start, pl.end_date AS pl_end, p.full_name, ac.name AS approver_contact
     FROM timesheets ts JOIN placements pl ON pl.id = ts.placement_id JOIN persons p ON p.id = pl.person_id LEFT JOIN contacts ac ON ac.id = pl.approver_contact_id WHERE ts.id = $1`, [id]);
@@ -144,7 +144,7 @@ export async function adminApproveTimesheet(id: number, b: { hours?: any; ot_hou
     // a payout already worked out from the old numbers would no longer match
     const changed = ['hours', 'ot_hours', 'days_worked', 'billable_days'].some((k) => patch[k] !== undefined && Number(patch[k]) !== Number(ts[k]));
     if (changed && ts.payout_id) throw new Error(`${ts.full_name}'s payout was already worked out from this timesheet: remove that payout before changing the numbers`);
-  } else if (ts.status !== 'submitted') throw new Error(`${ts.full_name}'s timesheet is ${ts.status}`);
+  } else if (ts.status !== 'submitted' && !b.anyStatus) throw new Error(`${ts.full_name}'s timesheet is ${ts.status}`);
   const on = b.approved_on ? new Date(`${String(b.approved_on).slice(0, 10)}T12:00:00+05:30`) : new Date();
   if (isNaN(on.getTime())) throw new Error('The approval date is not a date');
   if (on.getTime() > Date.now() + 864e5) throw new Error('The approval date is in the future');

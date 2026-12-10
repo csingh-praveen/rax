@@ -2,6 +2,7 @@ import type { FastifyInstance } from 'fastify';
 import { q, one, update } from '../db/index.js';
 import { verifyLink } from '../lib/auth.js';
 import { submitTimesheet, decideTimesheet, periodLabel } from '../lib/hr.js';
+import { loadForm, saveForm } from '../lib/timesheetForm.js';
 import { applyReply } from '../lib/interviews.js';
 import { saveFile } from '../lib/storage.js';
 import { config } from '../config.js';
@@ -15,8 +16,14 @@ export default async function publicRoutes(app: FastifyInstance) {
       ts.rejection_reason, pl.rate_unit, pl.role_title, p.full_name, c.name AS client FROM timesheets ts JOIN placements pl ON pl.id = ts.placement_id
       JOIN persons p ON p.id = pl.person_id JOIN clients c ON c.id = pl.client_id WHERE ts.id = $1`, [id]);
 
+  /** With the day-by-day form: days, totals and what may still be changed. */
+  const formView = async (id: number) => {
+    const ts = await tsView(id);
+    const f = await loadForm(id);
+    return { ...ts, period_label: periodLabel(ts!.period_start), days: f?.days ?? [], totals: f?.totals, project: f?.project, client_manager: f?.client_manager, editable: !f?.invoice_id && ts!.status !== 'approved' };
+  };
   app.get('/public/timesheet/:token', async (req, reply) => {
-    try { const ts = await tsView(verifyLink((req.params as any).token, 'timesheet')); return { ...ts, period_label: periodLabel(ts!.period_start) }; }
+    try { return await formView(verifyLink((req.params as any).token, 'timesheet')); }
     catch (e) { return bad(reply, e); }
   });
   app.post('/public/timesheet/:token', async (req, reply) => {
@@ -29,15 +36,23 @@ export default async function publicRoutes(app: FastifyInstance) {
           else data[part.fieldname] = part.value;
         }
       } else Object.assign(data, req.body);
+      // the day-by-day form (days sent as JSON, or as a JSON field next to a file)
+      const days = typeof data.days === 'string' ? JSON.parse(data.days) : data.days;
+      if (Array.isArray(days)) {
+        const header = Object.fromEntries(Object.entries({ notes: data.notes, project: data.project }).filter(([, v]) => v !== undefined && v !== null));
+        await saveForm(id, { days, header }, 'contractor');
+        await submitTimesheet(id, data.attachment_path ? { attachment_path: data.attachment_path } : {});
+        return formView(id);
+      }
       const clean = { hours: data.hours != null ? Number(data.hours) : undefined, ot_hours: data.ot_hours != null ? Number(data.ot_hours) : undefined,
         days_worked: data.days_worked != null ? Number(data.days_worked) : undefined, notes: data.notes, attachment_path: data.attachment_path };
       await submitTimesheet(id, clean);
-      return tsView(id);
+      return formView(id);
     } catch (e) { return bad(reply, e); }
   });
 
   app.get('/public/approve/:token', async (req, reply) => {
-    try { const ts = await tsView(verifyLink((req.params as any).token, 'approve')); return { ...ts, period_label: periodLabel(ts!.period_start) }; }
+    try { return await formView(verifyLink((req.params as any).token, 'approve')); }
     catch (e) { return bad(reply, e); }
   });
   app.post('/public/approve/:token', async (req, reply) => {
@@ -46,7 +61,7 @@ export default async function publicRoutes(app: FastifyInstance) {
       const b = req.body as any;
       const approver = await one(`SELECT ct.name, ct.email FROM timesheets ts JOIN placements pl ON pl.id = ts.placement_id LEFT JOIN contacts ct ON ct.id = pl.approver_contact_id WHERE ts.id = $1`, [id]);
       await decideTimesheet(id, !!b.approve, `${approver?.name ?? 'Client approver'} <${approver?.email ?? 'via link'}>`, b.reason);
-      return tsView(id);
+      return formView(id);
     } catch (e) { return bad(reply, e); }
   });
 

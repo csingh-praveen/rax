@@ -8,6 +8,7 @@ import coreRoutes from './routes/core.js';
 import aiUsageRoutes from './routes/aiUsage.js';
 import learningRoutes from './routes/learning.js';
 import profileEditRoutes from './routes/profileEdit.js';
+import timesheetFormRoutes from './routes/timesheetForms.js';
 import crmRoutes from './routes/crm.js';
 import recruitingRoutes from './routes/recruiting.js';
 import deliveryRoutes from './routes/delivery.js';
@@ -38,5 +39,6 @@ export async function buildApp() {
   await app.register(aiUsageRoutes);
   await app.register(learningRoutes);
   await app.register(profileEditRoutes);
+  await app.register(timesheetFormRoutes);
   return app;
 }
