@@ -114,7 +114,7 @@ export function logicalTrail(path: string): Crumb[] {
 }
 
 // ---------------------------------------------------------------- the trail
-interface NavCtx { trail: Crumb[]; jump: () => void; setLabel: (path: string, label: string) => void }
+interface NavCtx { trail: Crumb[]; jump: () => void; setLabel: (path: string, label: string) => void; setHref: (path: string, href: string) => void }
 const Ctx = createContext<NavCtx | null>(null);
 export const useNav = () => useContext(Ctx);
 
@@ -164,7 +164,18 @@ export function NavProvider({ children }: { children: ReactNode }) {
     });
   }, []);
 
-  const value = useMemo(() => ({ trail, jump, setLabel }), [trail, jump, setLabel]);
+  /** A page that keeps its filters in the address (e.g. the Timesheets month) updates its crumb so going back returns to them. */
+  const setHref = useCallback((p: string, href: string) => {
+    setTrail((cur) => {
+      const i = cur.findIndex((c) => c.path === p);
+      if (i < 0 || cur[i].href === href) return cur;
+      const next = cur.map((c, k) => (k === i ? { ...c, href } : c));
+      write(TRAIL, ss(), next);
+      return next;
+    });
+  }, []);
+
+  const value = useMemo(() => ({ trail, jump, setLabel, setHref }), [trail, jump, setLabel, setHref]);
   return <Ctx.Provider value={value}>{children}</Ctx.Provider>;
 }
 

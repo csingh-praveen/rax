@@ -1,5 +1,7 @@
 'use client';
-import { useRef, useState } from 'react';
+import { Suspense, useEffect, useRef, useState } from 'react';
+import { useSearchParams } from 'next/navigation';
+import { useNav } from '@/lib/nav';
 import Link from 'next/link';
 import { api, fileUrl, getUser } from '@/lib/api';
 import { Alert, Badge, Button, Card, Empty, Field, Loading, Modal, Page, dateTime, inr, useAction, useApi, useForm, useOpenFromUrl, CheckAll } from '@/lib/ui';
@@ -7,15 +9,66 @@ import { useTable, QuickSearch } from '@/lib/table';
 import { ImportTimesheets } from '@/components/TimesheetImport';
 
 const thisMonth = () => new Date().toISOString().slice(0, 7);
+const LIST_STATE = 'rax-timesheets-list', LIST_SCROLL = 'rax-timesheets-scroll';
+const SORT_KEYS = ['name', 'client', 'qty', 'status', 'invoiced'];
+
+/** The list's filters: from the address if it has any, otherwise as this tab last left them, otherwise this month. */
+function listState(urlSearch: string): { period: string; status: string; q: string; sort?: [string, 'asc' | 'desc'] } {
+  if (typeof window === 'undefined') return { period: thisMonth(), status: '', q: '' };
+  let sp = new URLSearchParams(urlSearch);
+  if (!sp.get('period')) { try { const saved = sessionStorage.getItem(LIST_STATE); if (saved) sp = new URLSearchParams(saved); } catch { /* storage unavailable */ } }
+  const p = sp.get('period') ?? '';
+  const st = sp.get('status') ?? '';
+  const [sk, sd] = (sp.get('sort') ?? '').split('.');
+  return {
+    period: /^\d{4}-\d{2}$/.test(p) ? p : thisMonth(),
+    status: ['draft', 'submitted', 'approved', 'rejected'].includes(st) ? st : '',
+    q: sp.get('q') ?? '',
+    sort: SORT_KEYS.includes(sk) && (sd === 'asc' || sd === 'desc') ? [sk, sd] : undefined,
+  };
+}
 
 export default function TimesheetsPage() {
-  const [period, setPeriod] = useState(() => (typeof window !== 'undefined' && /^\d{4}-\d{2}$/.test(new URLSearchParams(window.location.search).get('period') ?? '') ? new URLSearchParams(window.location.search).get('period')! : thisMonth()));
+  return <Suspense fallback={<Page title="Timesheets"><Loading /></Page>}><TimesheetsList /></Suspense>;
+}
+
+function TimesheetsList() {
+  const search = useSearchParams().toString();
+  const [init] = useState(() => listState(search));
+  const [period, setPeriod] = useState(init.period);
   const [importing, setImporting] = useState(false);
   useOpenFromUrl('import', () => setImporting(true));
-  const [status, setStatus] = useState('');
+  const [status, setStatus] = useState(init.status);
   const { data, error, reload } = useApi<any[]>(`/timesheets?period=${period}${status ? `&status=${status}` : ''}`, [period, status]);
-  const tbl = useTable(data, { text: (x) => [x.full_name, x.role_title, x.client, x.status, x.approved_by],
+  const tbl = useTable(data, { text: (x) => [x.full_name, x.role_title, x.client, x.status, x.approved_by], initialQ: init.q, initial: init.sort,
     sorts: { name: (x) => x.full_name, client: (x) => x.client, qty: (x) => Number(x.rate_unit === 'hour' ? x.hours : x.days_worked), status: (x) => x.status, invoiced: (x) => (x.invoice_id ? 1 : 0) } });
+  // keep month, status, search and sort in the address (and this tab) so Back, the breadcrumb or the sidebar return to the same list
+  const nav = useNav();
+  const setHref = nav?.setHref;
+  useEffect(() => {
+    const sp = new URLSearchParams(window.location.search);
+    const put = (k: string, v: string) => (v ? sp.set(k, v) : sp.delete(k));
+    put('period', period); put('status', status); put('q', tbl.q); put('sort', tbl.sort ? `${tbl.sort[0]}.${tbl.sort[1]}` : '');
+    const href = `/timesheets?${sp.toString()}`;
+    if (window.location.pathname + window.location.search !== href) window.history.replaceState(window.history.state, '', href);
+    try { sessionStorage.setItem(LIST_STATE, href.slice(href.indexOf('?'))); } catch { /* storage unavailable */ }
+    setHref?.('/timesheets', href);
+  }, [period, status, tbl.q, tbl.sort, setHref]);
+  // come back to where you were on the page
+  const restored = useRef(false);
+  useEffect(() => {
+    if (restored.current || !data) return;
+    restored.current = true;
+    let saved: { s?: string; y?: number } = {};
+    try { saved = JSON.parse(sessionStorage.getItem(LIST_SCROLL) ?? '{}'); } catch { /* none */ }
+    const y = saved.s === window.location.search ? Number(saved.y ?? 0) : 0;
+    if (y > 0) requestAnimationFrame(() => window.scrollTo(0, y));
+  }, [data]);
+  useEffect(() => {
+    const save = () => { try { sessionStorage.setItem(LIST_SCROLL, JSON.stringify({ s: window.location.search, y: window.scrollY })); } catch { /* storage unavailable */ } };
+    window.addEventListener('scroll', save, { passive: true });
+    return () => window.removeEventListener('scroll', save);
+  }, []);
   const [entry, setEntry] = useState<any>(null);
   const [info, setInfo] = useState<string | null>(null);
   const a = useAction();
@@ -44,7 +97,8 @@ export default function TimesheetsPage() {
   return (
     <Page title="Timesheets" subtitle="Monthly timesheets per contractor. Contractors submit through a WhatsApp/email link; client approvers approve by link."
       actions={<>
-        <input type="month" value={period} onChange={(e) => setPeriod(e.target.value)} style={{ width: 170 }} />
+        <input type="month" value={period} onChange={(e) => e.target.value && setPeriod(e.target.value)} style={{ width: 170 }} />
+        {period !== thisMonth() && <Button kind="ghost" onClick={() => setPeriod(thisMonth())}>This month</Button>}
         <select value={status} onChange={(e) => setStatus(e.target.value)} style={{ width: 150 }}><option value="">All statuses</option>{['draft', 'submitted', 'approved', 'rejected'].map((s) => <option key={s}>{s}</option>)}</select>
         <Button onClick={() => act(() => api('/timesheets/open-period', { body: { period } }), 'Timesheets opened for every contractor on assignment this month')}>Open period</Button>
         {isAdmin && <Button onClick={() => setAdding(true)} title="Enter and approve a timesheet for someone who has none this month">Add timesheet</Button>}

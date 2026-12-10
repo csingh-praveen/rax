@@ -19,8 +19,8 @@ function compare(a: any, b: any): number {
  *  - search: every word typed must appear somewhere in the fields returned by `text`
  *  - sort: click a column heading (<t.Th k="…">) to sort, again to reverse; blanks stay at the bottom
  */
-export function useTable<T>(rows: T[] | undefined | null, opts: { text: (r: T) => any[]; sorts?: Record<string, (r: T) => any>; initial?: [string, Dir] }) {
-  const [q, setQ] = useState('');
+export function useTable<T>(rows: T[] | undefined | null, opts: { text: (r: T) => any[]; sorts?: Record<string, (r: T) => any>; initial?: [string, Dir]; initialQ?: string }) {
+  const [q, setQ] = useState(opts.initialQ ?? '');
   const [sort, setSort] = useState<[string, Dir] | null>(opts.initial ?? null);
   const all = rows ?? [];
   const out = useMemo(() => {

@@ -1,6 +1,7 @@
 'use client';
 import { use, useEffect, useRef, useState } from 'react';
 import Link from 'next/link';
+import { useNav } from '@/lib/nav';
 import { api, fileUrl, getUser } from '@/lib/api';
 import { Alert, Badge, Button, Card, Field, Loading, Modal, Page, dateTime, inr, useAction, useApi } from '@/lib/ui';
 import { TimesheetGrid, TotalsBar, dayTotals, fillWeekdays, type Day } from '@/components/TimesheetGrid';
@@ -28,6 +29,7 @@ export default function TimesheetFormPage({ params }: { params: Promise<{ id: st
   const fileRef = useRef<HTMLInputElement>(null);
   const role = getUser()?.role;
   const router = useRouter();
+  const appNav = useNav();
   const nav = useApi<any>(`/timesheets/${id}/nav`, [id]);
   const [view, setView] = useState<'calendar' | 'list'>('calendar');
   const [over, setOver] = useState(false);
@@ -72,7 +74,7 @@ export default function TimesheetFormPage({ params }: { params: Promise<{ id: st
   const amount = hourly ? (t.hours + t.ot_hours * 1.5) * Number(data.bill_rate) : (Number(workingDays) || counted) ? (t.days_worked / (Number(workingDays) || counted)) * Number(data.bill_rate) : 0;
   const run = (path: string, extra: any, msg: string, after?: () => void) => a.run(async () => {
     const r = await api(path, { method: path.endsWith('/form') ? 'PUT' : 'POST', body: { ...body(), ...extra } });
-    setData(r); setInfo(msg); setFileInfo(null); after?.();
+    setData(r); setInfo(msg); setFileInfo(null); nav.reload(); after?.();
   });
 
   /** Fill the form from a client file: shows what the file says, nothing is saved until Save. */
@@ -96,14 +98,20 @@ export default function TimesheetFormPage({ params }: { params: Promise<{ id: st
     setHead({ ...head, leave_taken: taken, leave_lop: lop, leave_carry_out: out }); setDirty(true);
   };
   const month = new Date(data.period_start + 'T00:00:00Z').toLocaleString('en-GB', { month: 'long', year: 'numeric', timeZone: 'UTC' });
+  // the list as it was when this timesheet was opened from it; otherwise the list for this timesheet's month
+  const backToList = () => {
+    const listCrumb = appNav?.trail.find((c) => c.path === '/timesheets');
+    router.push(listCrumb?.href && listCrumb.href.includes('period=') ? listCrumb.href : `/timesheets?period=${data.period_start.slice(0, 7)}`);
+  };
 
   return (
     <Page title={`${data.full_name} · ${month}`} subtitle={<>{data.client} · {data.role_title} · billed {hourly ? 'by the hour' : 'by the month'}{data.invoice_number && <> · invoiced on <Link href={`/invoices/${data.invoice_id}`}>{data.invoice_number}</Link></>}</>}
       actions={<>
+        <Button kind="ghost" onClick={backToList} title="Back to the Timesheets list as you left it">← Timesheets</Button>
         <a className="btn" href={fileUrl(`/timesheets/${data.id}/form.xlsx`)} title="Download in the daily layout, to print and sign">Excel</a>
         {role === 'admin' && !(data.invoice_id && data.invoice_status && !['draft', 'cancelled'].includes(data.invoice_status)) && <Button kind="danger" busy={a.busy} onClick={() => {
           if (!confirm(`Delete ${data.full_name}'s timesheet for ${month}${data.status === 'approved' ? ' (approved)' : ''}?${data.invoice_id ? ` It is taken off draft invoice ${data.invoice_number ?? ''}.` : ''} This cannot be undone.`)) return;
-          a.run(async () => { await api(`/timesheets/${data.id}`, { method: 'DELETE' }); router.push(`/timesheets?period=${data.period_start.slice(0, 7)}`); });
+          a.run(async () => { await api(`/timesheets/${data.id}`, { method: 'DELETE' }); backToList(); });
         }}>Delete</Button>}
         {can && <><input ref={fileRef} type="file" hidden accept=".xlsx,.xls,.csv,.pdf" onChange={(e) => { const f = e.target.files?.[0]; if (f) readFile(f); e.target.value = ''; }} /></>}
       </>}>
