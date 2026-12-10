@@ -6,7 +6,7 @@ import { Alert, Badge, Button, Field, Modal, Tabs, dateTime, inr, rate, useActio
 
 const STAGES = ['sourced', 'screened', 'shortlisted', 'submitted', 'client_interview', 'selected', 'offered', 'joined', 'dropped'];
 
-export function SubmissionModal({ sub, requirement, onClose, onChanged }: { sub: any; requirement: any; onClose: () => void; onChanged: () => void }) {
+export function SubmissionModal({ sub, requirement, onClose, onChanged, onAssign }: { sub: any; requirement: any; onClose: () => void; onChanged: () => void; onAssign?: () => void }) {
   const [tab, setTab] = useState('offer');
   return (
     <Modal title={`${sub.full_name} · ${requirement.title}`} onClose={onClose} wide>
@@ -16,14 +16,14 @@ export function SubmissionModal({ sub, requirement, onClose, onChanged }: { sub:
         <Link href={`/talent/${sub.person_id}`} className="small">Open profile</Link>
       </div>
       <Tabs value={tab} onChange={setTab} tabs={[{ id: 'offer', label: 'Stage & pay' }, { id: 'resume', label: 'JD-aligned resume' }, { id: 'interviews', label: `Interviews (${sub.interviews?.length ?? 0})` }]} />
-      {tab === 'offer' && <StageTab sub={sub} requirement={requirement} onChanged={onChanged} />}
+      {tab === 'offer' && <StageTab sub={sub} requirement={requirement} onChanged={onChanged} onAssign={onAssign} />}
       {tab === 'resume' && <ResumeTab sub={sub} requirement={requirement} onChanged={onChanged} />}
       {tab === 'interviews' && <InterviewTab sub={sub} onChanged={onChanged} />}
     </Modal>
   );
 }
 
-function StageTab({ sub, requirement, onChanged }: any) {
+function StageTab({ sub, requirement, onChanged, onAssign }: any) {
   const f = useForm({ stage: sub.stage, offered_pay: sub.offered_pay ?? '', pay_unit: sub.pay_unit ?? requirement.rate_unit ?? 'month', expected_ctc: sub.expected_ctc ?? '', notice_days: sub.notice_days ?? '', available_from: sub.available_from ?? '', notes: sub.notes ?? '' });
   const a = useAction();
   const [result, setResult] = useState<any>(null);
@@ -53,7 +53,8 @@ function StageTab({ sub, requirement, onChanged }: any) {
       <div className="row">
         <Button kind="primary" busy={a.busy} onClick={save}>Save</Button>
         {sub.margin_pct != null && sub.margin_pct < 15 && !sub.margin_approved_by && <Button onClick={() => a.run(async () => { await api(`/submissions/${sub.id}/approve-margin`, { body: {} }); onChanged(); setResult({}); })}>Approve low margin (AM)</Button>}
-        {['selected', 'offered'].includes(sub.stage) && <Link className="btn" href={`/contractors?new=${sub.id}`}>Create placement →</Link>}
+        {['selected', 'offered'].includes(sub.stage) && !sub.placement_id && (onAssign ? <Button onClick={onAssign}>Assign to contract →</Button> : <Link className="btn" href={`/contractors?new=${sub.id}`}>Create placement →</Link>)}
+        {sub.placement_id && <span className="small">Assigned{sub.contract_name ? ` on ${sub.contract_name}` : ''} · <Link href="/contractors">Contractors</Link></span>}
       </div>
     </div>
   );

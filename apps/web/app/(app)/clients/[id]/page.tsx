@@ -23,6 +23,7 @@ export default function ClientDetail({ params }: { params: Promise<{ id: string 
           ))}</tbody></table> : <Empty>Add the hiring manager, timesheet approver and AP contact</Empty>}
         </Card>
         <Card title="Contracts & rate cards" actions={<Button small onClick={() => setModal('contract')}>Add contract</Button>}>
+          {data.selected.length > 0 && <Alert tone="info"><b>{data.selected.length}</b> candidate{data.selected.length > 1 ? 's' : ''} selected by {c.name} {data.selected.length > 1 ? 'are' : 'is'} waiting to be assigned to a contract ({[...new Set(data.selected.map((x: any) => x.full_name))].slice(0, 4).join(', ')}{data.selected.length > 4 ? '…' : ''}). Edit a contract, or add one, to assign them.</Alert>}
           {data.contracts.length ? data.contracts.map((ct: any) => (
             <div key={ct.id} style={{ marginBottom: 14 }}>
               <div className="spread"><b>{ct.name}</b><span className="row"><Badge tone="blue">{ct.billing_model}</Badge><Badge tone={ct.payout_policy === 'pay_when_paid' ? 'amber' : 'gray'}>{ct.payout_policy}</Badge><Button small onClick={() => setModal({ contract: ct })}>Edit</Button></span></div>
@@ -53,8 +54,8 @@ export default function ClientDetail({ params }: { params: Promise<{ id: string 
       </div>
       {modal === 'edit' && <ClientForm initial={c} onClose={() => setModal(null)} onSaved={() => { setModal(null); reload(); }} />}
       {modal === 'contact' && <ContactForm clientId={c.id} onClose={() => setModal(null)} onSaved={() => { setModal(null); reload(); }} />}
-      {modal === 'contract' && <ContractForm clientId={c.id} placements={data.placements} contacts={data.contacts} onClose={() => setModal(null)} onSaved={() => { setModal(null); reload(); }} />}
-      {modal && typeof modal === 'object' && 'contract' in modal && <ContractForm clientId={c.id} contract={modal.contract} placements={data.placements} contacts={data.contacts} onClose={() => setModal(null)} onSaved={() => { setModal(null); reload(); }} />}
+      {modal === 'contract' && <ContractForm clientId={c.id} clientName={c.name} placements={data.placements} contacts={data.contacts} selected={data.selected} onClose={() => setModal(null)} onSaved={() => { setModal(null); reload(); }} />}
+      {modal && typeof modal === 'object' && 'contract' in modal && <ContractForm clientId={c.id} clientName={c.name} contract={modal.contract} placements={data.placements} contacts={data.contacts} selected={data.selected} onClose={() => setModal(null)} onSaved={() => { setModal(null); reload(); }} />}
       {modal && typeof modal === 'object' && 'rate' in modal && <RateForm contractId={modal.rate} onClose={() => setModal(null)} onSaved={() => { setModal(null); reload(); }} />}
     </Page>
   );

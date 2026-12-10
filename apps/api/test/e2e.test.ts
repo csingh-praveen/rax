@@ -542,3 +542,48 @@ test('contractors: search by name; contracts created and edited with their contr
   // put Ananya back on the original SOW so later checks see the original setup
   await call('PATCH', `/placements/${ctx.pl.id}`, { contract_id: ctx.contract.id });
 });
+
+test('two contract flows: requirement pipeline -> selected -> contract, and contract <- client-selected pool', async () => {
+  const req = (await call('POST', '/requirements', { client_id: ctx.client.id, contact_id: ctx.spoc.id, title: 'Data Engineer', jd_text: 'Data Engineer: Spark, Python. 4-8 years.', bill_rate: 200000, rate_unit: 'month', positions: 2, start_date: '2027-02-01', duration_months: 6 })).body;
+  const p1 = (await call('POST', '/persons', { full_name: 'Meera Pillai', email: 'meera.p@test.in' })).body;
+  const p2 = (await call('POST', '/persons', { full_name: 'Arjun Rao', email: 'arjun.r@test.in' })).body;
+  const s1 = (await call('POST', '/submissions', { requirement_id: req.id, person_id: p1.id })).body;
+  const s2 = (await call('POST', '/submissions', { requirement_id: req.id, person_id: p2.id })).body;
+  await call('PATCH', `/submissions/${s1.id}`, { stage: 'selected', offered_pay: 150000, pay_unit: 'month' });
+  await call('PATCH', `/submissions/${s2.id}`, { stage: 'submitted', offered_pay: 180000, pay_unit: 'month' });
+
+  // only the selected candidate is in the client's pool
+  let pool = (await call('GET', `/clients/${ctx.client.id}/selected`)).body;
+  assert.deepEqual(pool.map((x: any) => x.submission_id), [s1.id]);
+  assert.equal(pool[0].requirement, 'Data Engineer'); assert.equal(Number(pool[0].offered_pay), 150000);
+  assert.ok((await call('GET', `/clients/${ctx.client.id}`)).body.selected.some((x: any) => x.submission_id === s1.id));
+
+  // a candidate who is not selected cannot be assigned
+  const early = await call('POST', '/contracts', { client_id: ctx.client.id, name: 'DE SOW', billing_model: 'monthly', contractors: { add: [{ submission_id: s2.id, role_title: 'Data Engineer', start_date: '2027-02-01', bill_rate: 200000, pay_rate: 180000 }] } });
+  assert.match(early.body.error, /only selected candidates/);
+  // a recruiter cannot push a low margin through; an account manager / admin can
+  await call('PATCH', `/submissions/${s2.id}`, { stage: 'selected' });
+  const low = await call('POST', '/contracts', { client_id: ctx.client.id, name: 'DE SOW', billing_model: 'monthly', contractors: { add: [{ submission_id: s2.id, role_title: 'Data Engineer', start_date: '2027-02-01', bill_rate: 200000, pay_rate: 180000 }] } }, recruiterToken);
+  assert.equal(low.status, 403); // recruiters do not edit contracts at all
+
+  // flow 2: requirement -> selected -> new contract, both selected candidates assigned in one step
+  const de = (await call('POST', '/contracts', { client_id: ctx.client.id, name: 'Data Engineering SOW', billing_model: 'monthly', po_number: 'PO-DE-1',
+    contractors: { add: [
+      { submission_id: s1.id, role_title: 'Data Engineer', start_date: '2027-02-01', end_date: '2027-07-31', bill_rate: 200000, pay_rate: 150000, approver_contact_id: ctx.approver.id },
+      { submission_id: s2.id, role_title: 'Data Engineer', start_date: '2027-02-15', bill_rate: 200000, pay_rate: 180000 },
+    ] } })).body;
+  assert.equal(de.contractors.added, 2, JSON.stringify(de));
+  const pls = (await call('GET', `/placements?contract_id=${de.id}`)).body;
+  assert.deepEqual(pls.map((p: any) => p.full_name).sort(), ['Arjun Rao', 'Meera Pillai']);
+  assert.ok(pls.every((p: any) => p.requirement_id === req.id && p.submission_id));
+  const after = (await call('GET', `/requirements/${req.id}`)).body;
+  assert.deepEqual(after.pipeline.map((s: any) => s.stage), ['joined', 'joined']);
+  assert.ok(after.pipeline.every((s: any) => s.placement_id && s.contract_name === 'Data Engineering SOW'));
+  assert.equal(after.requirement.status, 'filled');               // 2 of 2 positions
+  assert.equal(after.requirement.contract_id, de.id);             // the requirement now points at its contract
+  pool = (await call('GET', `/clients/${ctx.client.id}/selected`)).body;
+  assert.equal(pool.length, 0);
+  // and nobody is assigned twice
+  const again = await call('PATCH', `/contracts/${de.id}`, { contractors: { add: [{ submission_id: s1.id, role_title: 'x', start_date: '2027-02-01', bill_rate: 1, pay_rate: 1 }] } });
+  assert.match(again.body.error, /already assigned|no longer|only selected/);
+});

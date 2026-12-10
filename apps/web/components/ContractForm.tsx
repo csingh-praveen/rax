@@ -41,13 +41,35 @@ export function PersonPicker({ onPick, exclude = [], placeholder = 'Type a name,
   );
 }
 
-type Row = { key: number; person: any; role_title: string; start_date: string; end_date: string; bill_rate: string; pay_rate: string; rate_unit: string; approver_contact_id: string };
+type Row = { key: number; person: any; role_title: string; start_date: string; end_date: string; bill_rate: string; pay_rate: string; rate_unit: string; approver_contact_id: string; submission_id?: number; requirement?: string; margin_approved?: boolean };
 
-/** Create or edit a contract, and put contractors on it in the same step. */
-export function ContractForm({ clientId, contract, placements = [], contacts = [], onClose, onSaved }: { clientId: number; contract?: any; placements?: any[]; contacts?: any[]; onClose: () => void; onSaved: (c: any) => void }) {
-  const f = useForm<any>({ name: '', billing_model: 'monthly', po_number: '', ot_multiplier: '1.5', start_date: '', end_date: '', msa_expiry: '', payout_policy: 'fixed_date', ...(contract ?? {}) });
+const today = () => new Date().toISOString().slice(0, 10);
+const addMonths = (d: string, n: number) => { const x = new Date(d + 'T00:00:00Z'); x.setUTCMonth(x.getUTCMonth() + n); x.setUTCDate(x.getUTCDate() - 1); return x.toISOString().slice(0, 10); };
+const HOURS = 168;
+
+/** A row pre-filled from a selected candidate: requirement role and bill rate, the pay offered, their start date. */
+function rowFromPool(item: any, key: number, contractStart: string, approver: string): Row {
+  const unit = item.rate_unit === 'hour' ? 'hour' : 'month';
+  let pay = item.offered_pay != null ? Number(item.offered_pay) : null;
+  if (pay != null && item.pay_unit && item.pay_unit !== unit) pay = unit === 'month' ? Math.round(pay * HOURS) : Math.round((pay / HOURS) * 100) / 100;
+  const avail = item.available_from && String(item.available_from).slice(0, 10);
+  const start = [avail, item.requirement_start && String(item.requirement_start).slice(0, 10), contractStart].find((d) => d && d >= today()) ?? today();
+  return {
+    key, submission_id: item.submission_id, requirement: item.requirement, margin_approved: item.margin_approved,
+    person: { id: item.person_id, full_name: item.full_name, email: item.email, current_designation: item.current_designation },
+    role_title: item.requirement ?? '', start_date: start, end_date: item.duration_months ? addMonths(start, Number(item.duration_months)) : '',
+    bill_rate: item.bill_rate != null ? String(item.bill_rate) : '', pay_rate: pay != null ? String(pay) : '', rate_unit: unit, approver_contact_id: approver,
+  };
+}
+
+/** Create or edit a contract, and put contractors on it in the same step: from the client's selected pool or the whole database. */
+export function ContractForm({ clientId, clientName, contract, defaults, placements = [], contacts = [], selected = [], preselect = [], onClose, onSaved }: {
+  clientId: number; clientName?: string; contract?: any; defaults?: any; placements?: any[]; contacts?: any[]; selected?: any[]; preselect?: number[]; onClose: () => void; onSaved: (c: any) => void;
+}) {
+  const f = useForm<any>({ name: '', billing_model: 'monthly', po_number: '', ot_multiplier: '1.5', start_date: '', end_date: '', msa_expiry: '', payout_policy: 'fixed_date', ...(contract ?? defaults ?? {}) });
   const a = useAction();
-  const [rows, setRows] = useState<Row[]>([]);
+  const approverDefault = String(contacts.find((c) => c.role === 'approver')?.id ?? '');
+  const [rows, setRows] = useState<Row[]>(() => selected.filter((x) => preselect.includes(x.submission_id)).map((x, i) => rowFromPool(x, 1000 + i, f.v.start_date ?? '', approverDefault)));
   const [unlink, setUnlink] = useState<number[]>([]);
   const [link, setLink] = useState<number[]>([]);
   const keyRef = useRef(1);
@@ -57,12 +79,14 @@ export function ContractForm({ clientId, contract, placements = [], contacts = [
   const approver = String(contacts.find((c) => c.role === 'approver')?.id ?? '');
   const rateCards: any[] = contract?.rate_cards ?? [];
   const excludeIds = [...rows.map((r) => r.person.id), ...onThis.filter((p) => !unlink.includes(p.id)).map((p) => p.person_id)];
+  const pool = selected.filter((x) => !rows.some((r) => r.submission_id === x.submission_id) && !excludeIds.includes(x.person_id));
+  const addFromPool = (items: any[]) => setRows((rs) => [...rs, ...items.map((x) => rowFromPool(x, keyRef.current++, f.v.start_date ?? '', approver))]);
   const addPerson = (p: any) => setRows((rs) => [...rs, { key: keyRef.current++, person: p, role_title: '', start_date: f.v.start_date || new Date().toISOString().slice(0, 10), end_date: f.v.end_date || '', bill_rate: '', pay_rate: '', rate_unit: unit, approver_contact_id: approver }]);
   const setRow = (key: number, patch: Partial<Row>) => setRows((rs) => rs.map((r) => (r.key === key ? { ...r, ...patch } : r)));
   const margin = (r: Row) => (Number(r.bill_rate) > 0 && Number(r.pay_rate) > 0 ? Math.round(((Number(r.bill_rate) - Number(r.pay_rate)) / Number(r.bill_rate)) * 1000) / 10 : null);
   const save = () => a.run(async () => {
     const body = { ...f.v, ot_multiplier: Number(f.v.ot_multiplier), client_id: clientId, rate_cards: undefined, id: undefined, created_at: undefined,
-      contractors: { add: rows.map(({ key, person, ...r }) => ({ ...r, person_id: person.id, bill_rate: Number(r.bill_rate), pay_rate: Number(r.pay_rate) })), link, unlink } };
+      contractors: { add: rows.map(({ key, person, requirement, margin_approved, ...r }) => ({ ...r, person_id: person.id, bill_rate: Number(r.bill_rate), pay_rate: Number(r.pay_rate) })), link, unlink } };
     onSaved(contract ? await api(`/contracts/${contract.id}`, { method: 'PATCH', body }) : await api('/contracts', { body }));
   });
   const count = onThis.length - unlink.length + link.length + rows.length;
@@ -97,7 +121,7 @@ export function ContractForm({ clientId, contract, placements = [], contacts = [
         {rows.map((r) => {
           const m = margin(r);
           return <div key={r.key} className="cp-new">
-            <div className="spread"><div><b>{r.person.full_name}</b> <span className="small muted">{[r.person.current_designation, r.person.email].filter(Boolean).join(' · ')}</span>
+            <div className="spread"><div><b>{r.person.full_name}</b> {r.submission_id && <Badge tone="green">{`selected for ${r.requirement}`}</Badge>} <span className="small muted">{[r.person.current_designation, r.person.email].filter(Boolean).join(' · ')}</span>
               {r.person.placements?.length > 0 && <div className="small" style={{ color: 'var(--warn)' }}>Already on assignment at {r.person.placements.map((x: any) => `${x.client} (${x.role_title})`).join(', ')}</div>}</div>
               <Button small kind="ghost" onClick={() => setRows((rs) => rs.filter((x) => x.key !== r.key))}>Remove</Button></div>
             <div className="form" style={{ gridTemplateColumns: 'repeat(4, minmax(0, 1fr))', marginTop: 8 }}>
@@ -114,8 +138,14 @@ export function ContractForm({ clientId, contract, placements = [], contacts = [
           </div>;
         })}
 
+        {pool.length > 0 && <div className="cp-pool">
+          <div className="spread"><span className="small"><b>Selected by {clientName ?? 'this client'}</b> · not assigned yet</span>{pool.length > 1 && <Button small onClick={() => addFromPool(pool)}>Add all {pool.length}</Button>}</div>
+          {pool.map((x) => <div key={x.submission_id} className="cp-pool-item">
+            <div><b>{x.full_name}</b> <span className="small muted">{x.requirement} · {rate(x.bill_rate, x.rate_unit)}{x.offered_pay ? ` · offer ${rate(x.offered_pay, x.pay_unit ?? x.rate_unit)}` : ''}{x.margin_pct != null ? ` · ${x.margin_pct}%` : ''}</span> <Badge tone={x.stage === 'offered' ? 'blue' : 'green'}>{x.stage}</Badge></div>
+            <Button small onClick={() => addFromPool([x])}>Add</Button></div>)}
+        </div>}
         <div className="form" style={{ marginTop: 10 }}>
-          <Field label="Add a contractor" hint="Search the contractor database by name"><PersonPicker onPick={addPerson} exclude={excludeIds} /></Field>
+          <Field label={pool.length ? 'Or add anyone from the contractor database' : 'Add a contractor'} hint="For people the client chose outside a requirement: search by name"><PersonPicker onPick={addPerson} exclude={excludeIds} /></Field>
           {others.filter((p) => !link.includes(p.id)).length > 0 && <Field label="Or move someone already working for this client" hint="Their assignment moves onto this contract">
             <select value="" onChange={(e) => e.target.value && setLink((l) => [...l, Number(e.target.value)])}>
               <option value="">Choose…</option>{others.filter((p) => !link.includes(p.id)).map((p) => <option key={p.id} value={p.id}>{p.full_name} · {p.role_title}{p.contract_name ? ` (now on ${p.contract_name})` : ' (no contract)'}</option>)}
@@ -123,6 +153,57 @@ export function ContractForm({ clientId, contract, placements = [], contacts = [
         </div>
       </div>
       <div className="modal-foot"><Button onClick={onClose}>Cancel</Button><Button kind="primary" busy={a.busy} disabled={!f.v.name} onClick={save}>{contract ? 'Save contract' : 'Create contract'}{rows.length ? ` and add ${rows.length} contractor${rows.length > 1 ? 's' : ''}` : ''}</Button></div>
+    </Modal>
+  );
+}
+
+/**
+ * Flow 2: requirement pipeline -> selected candidates -> contract.
+ * Pick the candidates and an existing contract of the client (or a new one), then finish in the contract form.
+ */
+export function AssignToContract({ requirement, preselect, onClose, onDone }: { requirement: any; preselect?: number[]; onClose: () => void; onDone: () => void }) {
+  const [data, setData] = useState<any>(null);
+  const [err, setErr] = useState<string | null>(null);
+  const [picked, setPicked] = useState<number[]>(preselect ?? []);
+  const [choice, setChoice] = useState<string>('');
+  const [step, setStep] = useState<'choose' | 'form'>('choose');
+  useEffect(() => {
+    api(`/clients/${requirement.client_id}`).then((d) => {
+      setData(d);
+      const pool = d.selected.filter((x: any) => x.requirement_id === requirement.id);
+      if (!preselect?.length) setPicked(pool.map((x: any) => x.submission_id));
+      setChoice(requirement.contract_id && d.contracts.some((c: any) => c.id === requirement.contract_id) ? String(requirement.contract_id) : d.contracts[0] ? String(d.contracts[0].id) : 'new');
+    }).catch((e) => setErr(e.message));
+  }, []); // eslint-disable-line
+  if (!data) return <Modal title="Assign to a contract" onClose={onClose}>{err ? <Alert>{err}</Alert> : <div className="empty">Loading…</div>}</Modal>;
+  const pool = data.selected.filter((x: any) => x.requirement_id === requirement.id);
+  const others = data.selected.filter((x: any) => x.requirement_id !== requirement.id);
+  if (step === 'form') {
+    const contract = choice === 'new' ? undefined : data.contracts.find((c: any) => String(c.id) === choice);
+    const defaults = { name: `${requirement.title} – ${data.client.name}`, billing_model: requirement.rate_unit === 'hour' ? 'hourly' : 'monthly', start_date: requirement.start_date ?? '',
+      end_date: requirement.start_date && requirement.duration_months ? addMonths(String(requirement.start_date).slice(0, 10), Number(requirement.duration_months)) : '' };
+    return <ContractForm clientId={data.client.id} clientName={data.client.name} contract={contract} defaults={defaults} placements={data.placements} contacts={data.contacts}
+      selected={data.selected} preselect={picked} onClose={onClose} onSaved={onDone} />;
+  }
+  return (
+    <Modal title={`Assign selected candidates to a contract · ${requirement.title}`} onClose={onClose} wide>
+      {!pool.length ? <Alert tone="info">No one is waiting to be assigned for this requirement. Move candidates to <b>selected</b> (or <b>offered</b>) in the pipeline first; anyone already assigned has moved to <b>joined</b>.</Alert> : <>
+        <p className="small" style={{ marginTop: 0 }}><b>1. Who</b>: candidates {data.client.name} selected for this requirement</p>
+        {pool.map((x: any) => <label key={x.submission_id} className={`assign-pick${picked.includes(x.submission_id) ? ' on' : ''}`}>
+          <input type="checkbox" checked={picked.includes(x.submission_id)} onChange={() => setPicked((p) => (p.includes(x.submission_id) ? p.filter((y) => y !== x.submission_id) : [...p, x.submission_id]))} />
+          <div><b>{x.full_name}</b> <Badge tone={x.stage === 'offered' ? 'blue' : 'green'}>{x.stage}</Badge>
+            <div className="small muted">{x.offered_pay ? `Offer ${rate(x.offered_pay, x.pay_unit ?? x.rate_unit)} · bill ${rate(x.bill_rate, x.rate_unit)}${x.margin_pct != null ? ` · margin ${x.margin_pct}%` : ''}` : 'No pay offered yet: add it on the next step'}{x.available_from ? ` · available ${x.available_from.slice(0, 10)}` : ''}</div></div>
+        </label>)}
+        {others.length > 0 && <p className="small muted">{others.length} more selected candidate(s) from {data.client.name}&apos;s other requirements can be added on the next step.</p>}
+        <p className="small" style={{ marginTop: 14 }}><b>2. Which contract</b></p>
+        {data.contracts.map((c: any) => <label key={c.id} className={`assign-pick${choice === String(c.id) ? ' on' : ''}`}>
+          <input type="radio" name="contract" checked={choice === String(c.id)} onChange={() => setChoice(String(c.id))} />
+          <div><b>{c.name}</b>{c.id === requirement.contract_id && <> <Badge tone="blue">this requirement&apos;s contract</Badge></>}
+            <div className="small muted">{c.billing_model} · PO {c.po_number ?? '—'}{c.end_date ? ` · until ${c.end_date.slice(0, 10)}` : ''} · {data.placements.filter((p: any) => p.contract_id === c.id && p.status !== 'ended').length} contractor(s) on it</div></div>
+        </label>)}
+        <label className={`assign-pick${choice === 'new' ? ' on' : ''}`}><input type="radio" name="contract" checked={choice === 'new'} onChange={() => setChoice('new')} /><div><b>New contract</b><div className="small muted">Filled in from the requirement: you add the PO and dates</div></div></label>
+      </>}
+      <div className="modal-foot"><Button onClick={onClose}>Cancel</Button>{pool.length > 0 && <Button kind="primary" disabled={!picked.length || !choice} onClick={() => setStep('form')}>Next: rates and dates</Button>}</div>
     </Modal>
   );
 }

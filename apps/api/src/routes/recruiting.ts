@@ -51,7 +51,9 @@ export default async function recruitingRoutes(app: FastifyInstance) {
     const r = await one(`SELECT r.*, c.name AS client, ct.name AS spoc, ct.email AS spoc_email FROM requirements r JOIN clients c ON c.id = r.client_id LEFT JOIN contacts ct ON ct.id = r.contact_id WHERE r.id = $1`, [id]);
     if (!r) return reply.code(404).send({ error: 'Requirement not found' });
     const pipeline = await q(`SELECT s.*, p.full_name, p.headline, p.current_org, p.total_exp_months, p.city, p.work_mode, p.phone, p.email,
-        (SELECT json_agg(i ORDER BY i.start_at) FROM interviews i WHERE i.submission_id = s.id) AS interviews
+        (SELECT json_agg(i ORDER BY i.start_at) FROM interviews i WHERE i.submission_id = s.id) AS interviews,
+        (SELECT pl.id FROM placements pl WHERE pl.submission_id = s.id LIMIT 1) AS placement_id,
+        (SELECT k.name FROM placements pl JOIN contracts k ON k.id = pl.contract_id WHERE pl.submission_id = s.id LIMIT 1) AS contract_name
       FROM submissions s JOIN persons p ON p.id = s.person_id WHERE s.requirement_id = $1 ORDER BY s.match_score DESC NULLS LAST`, [id]);
     return { requirement: r, pipeline };
   });

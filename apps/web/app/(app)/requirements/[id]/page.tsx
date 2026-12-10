@@ -11,6 +11,7 @@ import { SearchPanel, criteriaFromRequirement } from '@/components/SearchPanel';
 import { UploadResumes } from '@/components/UploadResumes';
 import { SuggestedCandidates } from '@/components/SuggestedCandidates';
 import { timingLabel } from '@/lib/timing';
+import { AssignToContract } from '@/components/ContractForm';
 
 export default function RequirementDetail({ params }: { params: Promise<{ id: string }> }) {
   const { id } = use(params);
@@ -22,15 +23,17 @@ export default function RequirementDetail({ params }: { params: Promise<{ id: st
   const [upload, setUpload] = useState(false);
   const [subId, setSubId] = useState<number | null>(null);
   const [exporting, setExporting] = useState(false);
+  const [assign, setAssign] = useState<number[] | null>(null);
   if (error) return <Page title="Requirement"><Alert>{error}</Alert></Page>;
   if (!data) return <Page title="Requirement"><Loading /></Page>;
   const r = data.requirement;
   const sub = data.pipeline.find((s: any) => s.id === subId);
   const move = async (s: any, stage: string) => { try { await api(`/submissions/${s.id}`, { method: 'PATCH', body: { stage } }); } catch (e: any) { alert(e.message); } reload(); };
   const timing = timingLabel(r);
+  const waiting = data.pipeline.filter((s: any) => ['selected', 'offered'].includes(s.stage) && !s.placement_id);
   return (
     <Page title={r.title} subtitle={<><Link href={`/clients/${r.client_id}`}>{r.client}</Link> · SPOC {r.spoc ?? '—'} · {r.positions} position(s) · {rate(r.bill_rate, r.rate_unit)}{timing && <> · 🕒 {timing}</>}</>}
-      actions={<><Badge>{r.priority}</Badge><Badge>{r.status}</Badge><Button onClick={() => setExporting(true)}>Export resumes (Word)</Button><Button onClick={() => setUpload(true)}>Upload resumes</Button><Button onClick={() => setEdit(true)}>Edit</Button></>}>
+      actions={<><Badge>{r.priority}</Badge><Badge>{r.status}</Badge>{waiting.length > 0 && <Button kind="primary" onClick={() => setAssign([])} title="Put the candidates the client selected on a contract">Assign {waiting.length} selected to contract</Button>}<Button onClick={() => setExporting(true)}>Export resumes (Word)</Button><Button onClick={() => setUpload(true)}>Upload resumes</Button><Button onClick={() => setEdit(true)}>Edit</Button></>}>
       <Tabs value={tab} onChange={setTab} tabs={[{ id: 'pipeline', label: `Pipeline (${data.pipeline.length})` }, { id: 'suggested', label: 'Suggested candidates' }, { id: 'search', label: 'Find candidates' }, { id: 'jd', label: 'Job description' }]} />
       {tab === 'pipeline' && (
         <div className="kanban">
@@ -39,6 +42,7 @@ export default function RequirementDetail({ params }: { params: Promise<{ id: st
             return (
               <div key={stage} className="lane" onDragOver={(e) => e.preventDefault()} onDrop={(e) => { const s = data.pipeline.find((x: any) => x.id === Number(e.dataTransfer.getData('id'))); if (s && s.stage !== stage) move(s, stage); }}>
                 <div className="lane-head"><span>{stage.replace('_', ' ')}</span><span>{items.length}</span></div>
+                {stage === 'selected' && waiting.length > 0 && <button className="lane-action" onClick={() => setAssign([])}>Assign to contract →</button>}
                 {items.map((s: any) => (
                   <div key={s.id} className="kcard" draggable onDragStart={(e) => e.dataTransfer.setData('id', String(s.id))} onClick={() => setSubId(s.id)}>
                     <div className="spread"><b>{s.full_name}</b><span className={`score ${s.match_score >= 75 ? 'hi' : s.match_score >= 50 ? 'mid' : 'lo'}`}>{s.match_score ?? '—'}</span></div>
@@ -46,6 +50,7 @@ export default function RequirementDetail({ params }: { params: Promise<{ id: st
                     <div className="small muted">{years(s.total_exp_months)} · {s.city ?? '—'} · {s.work_mode ?? 'mode ?'}</div>
                     {s.offered_pay && <div className="small">Offer {inr(s.offered_pay)}/{s.pay_unit === 'hour' ? 'hr' : 'mo'} · <b style={{ color: s.margin_pct < 15 ? 'var(--bad)' : 'var(--good)' }}>{s.margin_pct}%</b></div>}
                     {s.interviews?.length > 0 && <div className="small"><Badge tone="violet">{s.interviews.length} interview(s)</Badge></div>}
+                    {s.contract_name && <div className="small"><Badge tone="green">{`on ${s.contract_name}`}</Badge></div>}
                   </div>
                 ))}
               </div>
@@ -75,7 +80,8 @@ export default function RequirementDetail({ params }: { params: Promise<{ id: st
       {edit && <RequirementForm initial={r} onClose={() => setEdit(false)} onSaved={() => { setEdit(false); reload(); }} />}
       {upload && <UploadResumes requirementId={r.id} onClose={() => { setUpload(false); reload(); }} onDone={reload} />}
       {exporting && <ExportResumes requirement={r} pipeline={data.pipeline} onClose={() => setExporting(false)} onDone={reload} />}
-      {sub && <SubmissionModal sub={sub} requirement={r} onClose={() => setSubId(null)} onChanged={reload} />}
+      {sub && <SubmissionModal sub={sub} requirement={r} onClose={() => setSubId(null)} onChanged={reload} onAssign={() => { setSubId(null); setAssign([sub.id]); }} />}
+      {assign && <AssignToContract requirement={r} preselect={assign.length ? assign : undefined} onClose={() => setAssign(null)} onDone={() => { setAssign(null); reload(); }} />}
     </Page>
   );
 }

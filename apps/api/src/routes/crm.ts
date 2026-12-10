@@ -1,5 +1,7 @@
 import type { FastifyInstance } from 'fastify';
 import { createPlacement, checkDirectPlacement } from '../lib/hr.js';
+import { getSettings } from '../lib/settings.js';
+import { marginPct } from './recruiting.js';
 import { q, one, insert, update } from '../db/index.js';
 import { roles } from '../lib/auth.js';
 
@@ -21,6 +23,17 @@ const withState = (b: any) => {
 };
 const canEdit = roles('account_manager');
 
+/** Candidates the client has selected (selected / offered) in its requirements who are not assigned yet. */
+async function selectedPool(clientId: number, requirementId?: number) {
+  return q(`SELECT s.id AS submission_id, s.person_id, s.stage, s.offered_pay, s.pay_unit, s.margin_pct, s.margin_approved_by IS NOT NULL AS margin_approved,
+      s.available_from, s.notice_days, r.id AS requirement_id, r.title AS requirement, r.bill_rate, r.rate_unit, r.contract_id, r.start_date AS requirement_start, r.duration_months, r.contact_id,
+      p.full_name, p.email, p.phone, p.current_designation, p.current_org
+    FROM submissions s JOIN requirements r ON r.id = s.requirement_id JOIN persons p ON p.id = s.person_id
+    WHERE r.client_id = $1 AND s.stage IN ('selected','offered') AND NOT EXISTS (SELECT 1 FROM placements pl WHERE pl.submission_id = s.id)
+      ${requirementId ? 'AND r.id = $2' : ''}
+    ORDER BY s.stage DESC, r.title, p.full_name`, requirementId ? [clientId, requirementId] : [clientId]);
+}
+
 export default async function crmRoutes(app: FastifyInstance) {
   app.get('/clients', async () => q(`SELECT c.*, u.name AS account_manager,
       (SELECT count(*) FROM requirements r WHERE r.client_id = c.id AND r.status NOT IN ('filled','cancelled')) AS open_requirements,
@@ -28,18 +41,20 @@ export default async function crmRoutes(app: FastifyInstance) {
       (SELECT coalesce(sum(total - amount_received - tds_received),0) FROM invoices i WHERE i.client_id = c.id AND i.status IN ('issued','part_paid')) AS outstanding
     FROM clients c LEFT JOIN users u ON u.id = c.account_manager_id ORDER BY c.name`));
 
+  app.get('/clients/:id/selected', async (req) => selectedPool(Number((req.params as any).id), (req.query as any).requirement_id ? Number((req.query as any).requirement_id) : undefined));
   app.get('/clients/:id', async (req, reply) => {
     const id = Number((req.params as any).id);
     const client = await one('SELECT * FROM clients WHERE id = $1', [id]);
     if (!client) return reply.code(404).send({ error: 'Client not found' });
-    const [contacts, contracts, requirements, placements, invoices] = await Promise.all([
+    const [contacts, contracts, requirements, placements, invoices, selected] = await Promise.all([
       q('SELECT * FROM contacts WHERE client_id = $1 ORDER BY name', [id]),
       q(`SELECT ct.*, coalesce((SELECT json_agg(rc ORDER BY rc.role) FROM rate_cards rc WHERE rc.contract_id = ct.id), '[]') AS rate_cards FROM contracts ct WHERE client_id = $1 ORDER BY id DESC`, [id]),
       q('SELECT * FROM requirements WHERE client_id = $1 ORDER BY id DESC', [id]),
       q('SELECT pl.*, p.full_name, k.name AS contract_name FROM placements pl JOIN persons p ON p.id = pl.person_id LEFT JOIN contracts k ON k.id = pl.contract_id WHERE pl.client_id = $1 ORDER BY pl.start_date DESC', [id]),
       q('SELECT * FROM invoices WHERE client_id = $1 ORDER BY issue_date DESC', [id]),
+      selectedPool(id),
     ]);
-    return { client, contacts, contracts, requirements, placements, invoices };
+    return { client, contacts, contracts, requirements, placements, invoices, selected };
   });
 
   app.post('/clients', { preHandler: canEdit }, async (req) => insert('clients', withState(pick(req.body, CLIENT_FIELDS))));
@@ -68,12 +83,27 @@ export default async function crmRoutes(app: FastifyInstance) {
     const ops = b.contractors ?? {};
     const add: any[] = Array.isArray(ops.add) ? ops.add : [], link: number[] = (ops.link ?? []).map(Number), unlink: number[] = (ops.unlink ?? []).map(Number);
     const billing = fields.billing_model ?? current?.billing_model ?? 'monthly';
+    const settings = await getSettings();
+    const canApprove = ['admin', 'account_manager'].includes(req.user?.role);
     try {
       const seen = new Set<number>();
       for (const a of add) {
+        // from the requirement pipeline: the person the client selected, on that client's requirement, not yet placed
+        if (a.submission_id) {
+          const sub = await one(`SELECT s.*, r.client_id, r.title, p.full_name FROM submissions s JOIN requirements r ON r.id = s.requirement_id JOIN persons p ON p.id = s.person_id WHERE s.id = $1`, [Number(a.submission_id)]);
+          if (!sub) throw new Error('One of the selected candidates no longer exists: reload the page');
+          if (sub.client_id !== clientId) throw new Error(`${sub.full_name} was selected by another client`);
+          if (!['selected', 'offered'].includes(sub.stage)) throw new Error(`${sub.full_name} is at "${String(sub.stage).replace('_', ' ')}" for ${sub.title}: only selected candidates can be assigned`);
+          if (await one('SELECT 1 FROM placements WHERE submission_id = $1', [sub.id])) throw new Error(`${sub.full_name} is already assigned for ${sub.title}`);
+          a.person_id = sub.person_id;
+          a.margin_approved = !!sub.margin_approved_by;
+        }
         const person = await checkDirectPlacement({ rate_unit: billing === 'hourly' ? 'hour' : 'month', ...a }, clientId, id ?? null);
         if (seen.has(person.id)) throw new Error(`${person.full_name} is in the list twice`);
         seen.add(person.id);
+        const unitOf = a.rate_unit || (billing === 'hourly' ? 'hour' : 'month');
+        const m = marginPct(Number(a.bill_rate), unitOf, Number(a.pay_rate), unitOf);
+        if (m !== null && m < settings.min_margin_pct && !a.margin_approved && !canApprove) throw new Error(`${person.full_name}: margin ${m}% is below the ${settings.min_margin_pct}% minimum. An account manager has to approve it (or assign them).`);
       }
       for (const pid of [...link, ...unlink]) {
         const pl = await one('SELECT pl.client_id, p.full_name FROM placements pl JOIN persons p ON p.id = pl.person_id WHERE pl.id = $1', [pid]);
@@ -88,12 +118,15 @@ export default async function crmRoutes(app: FastifyInstance) {
     const created = [];
     for (const a of add) {
       created.push(await createPlacement({
+        submission_id: a.submission_id ? Number(a.submission_id) : undefined,
         person_id: Number(a.person_id), client_id: clientId, contract_id: contract.id, role_title: String(a.role_title).trim(),
         start_date: a.start_date, end_date: a.end_date || null, bill_rate: Number(a.bill_rate), pay_rate: Number(a.pay_rate),
         rate_unit: a.rate_unit || (billing === 'hourly' ? 'hour' : 'month'), approver_contact_id: a.approver_contact_id ? Number(a.approver_contact_id) : null,
         tds_pct: a.tds_pct != null && a.tds_pct !== '' ? Number(a.tds_pct) : undefined,
       }));
     }
+    const reqIds = [...new Set(created.map((p: any) => p.requirement_id).filter(Boolean))];
+    if (reqIds.length) await q('UPDATE requirements SET contract_id = $1 WHERE id = ANY($2) AND contract_id IS NULL', [contract.id, reqIds]);
     return { ...contract, contractors: { added: created.length, linked: link.length, unlinked: unlink.length } };
   };
   app.post('/contracts', { preHandler: roles('account_manager', 'finance', 'hr_ops') }, async (req, reply) => saveContract(req, reply));
