@@ -280,6 +280,8 @@ test('accounting: inter-state IGST invoice, pay-when-paid payouts, payment relea
   assert.match(sheet, /IGST 18%/);
   assert.match(sheet, /ROUND\(M\d+\*18\/100,2\)/);
   assert.match(sheet, /Rupees Three Lakh Fifty Two Thousand Five Hundred Eighty Four Only/);
+  assert.match(sheet, /Reverse Charge:<\/t>[\s\S]*?<t xml:space="preserve">No<\/t>/);
+  assert.match(html.body, /Reverse charge: No/);
   assert.doesNotMatch(sheet, /\{\{/);
   ctx.inv = inv;
   await call('POST', `/invoices/${inv.id}/issue`);

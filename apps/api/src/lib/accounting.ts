@@ -194,7 +194,7 @@ export async function invoiceHtml(id: number) {
   <div style="text-align:right"><b>${e(s.company_name)}</b><br>${e(s.company_address)}<br>GSTIN: ${e(s.company_gstin)}</div></div>
   ${einvBlock}
   <div class=grid><div><div class=muted>Bill to</div><b>${e(inv.legal_name ?? inv.client)}</b><br>${e(inv.billing_address)}<br>GSTIN: ${e(inv.gstin)}</div>
-  <div style="text-align:right">Issue date: ${inv.issue_date}<br>Due date: ${inv.due_date}<br>Period: ${inv.period_start} to ${inv.period_end}${inv.po_number ? `<br>PO: ${e(inv.po_number)}` : ''}</div></div>
+  <div style="text-align:right">Issue date: ${inv.issue_date}<br>Due date: ${inv.due_date}<br>Period: ${inv.period_start} to ${inv.period_end}<br>Reverse charge: No${inv.po_number ? `<br>PO: ${e(inv.po_number)}` : ''}</div></div>
   <table><thead><tr><th>Description</th><th>SAC</th><th class=n>Qty</th><th class=n>Rate</th><th class=n>Amount</th></tr></thead><tbody>
   ${lines.map(row).join('')}<tr><td colspan=4>Subtotal</td><td class=n>${inr(inv.subtotal)}</td></tr>${tax}
   <tr class=tot><td colspan=4>Total</td><td class=n>${inr(inv.total)}</td></tr></tbody></table>

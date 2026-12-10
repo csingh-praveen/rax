@@ -36,6 +36,7 @@ export const PLACEHOLDER_HELP: { key: string; label: string }[] = [
   { key: 'client_address', label: 'Client billing address in one cell' },
   { key: 'client_gstin / client_pan', label: 'Client GSTIN and PAN' },
   { key: 'place_of_supply', label: 'Client state, from its GSTIN' },
+  { key: 'reverse_charge', label: 'Whether tax is payable on reverse charge: No' },
   { key: 'company_name / company_address', label: 'Your company' },
   { key: 'company_gstin / company_pan', label: 'Your GSTIN and PAN' },
   { key: 'sac_code / service_description', label: 'SAC code and service description' },
@@ -109,6 +110,7 @@ export async function invoiceTemplateData(id: number) {
     client_address_1: addr[0], client_address_2: addr[1], client_address_3: addr[2],
     client_gstin: inv.gstin ?? '', client_pan: inv.pan ?? (inv.gstin ? String(inv.gstin).slice(2, 12) : ''),
     place_of_supply: state ? GST_STATES[state] ?? state : '',
+    reverse_charge: 'No', // forward charge: you charge and pay the GST (the e-invoice says RegRev N)
     company_name: s.company_name, company_address: s.company_address, company_gstin: s.company_gstin,
     company_pan: s.company_pan || (s.company_gstin ? s.company_gstin.slice(2, 12) : ''),
     sac_code: s.sac_code, service_description: s.service_description,
