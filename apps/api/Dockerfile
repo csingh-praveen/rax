@@ -17,8 +17,12 @@ RUN apt-get update && apt-get install -y --no-install-recommends tesseract-ocr t
 RUN apt-get update \
     && (apt-get install -y --no-install-recommends libreoffice-calc-nogui || apt-get install -y --no-install-recommends libreoffice-calc \
         || echo "WARNING: LibreOffice not installed - PDF invoices disabled") \
-    && (apt-get install -y --no-install-recommends fonts-dejavu-core fonts-liberation fonts-ibm-plex || true) \
+    && (apt-get install -y --no-install-recommends fontconfig fonts-dejavu-core fonts-liberation fonts-crosextra-carlito fonts-crosextra-caladea || true) \
     && rm -rf /var/lib/apt/lists/*
+# The invoice template's own fonts (IBM Plex Sans ExtraLight; Calibri -> Carlito) so PDFs match the Excel file
+COPY apps/api/fonts/*.ttf /usr/local/share/fonts/rax/
+COPY apps/api/fonts/60-rax-invoice-fonts.conf /etc/fonts/conf.d/60-rax-invoice-fonts.conf
+RUN fc-cache -f >/dev/null 2>&1 || true
 WORKDIR /app
 ENV NODE_ENV=production
 COPY package.json package-lock.json ./
