@@ -2,19 +2,23 @@
 import Link from 'next/link';
 import { api } from '@/lib/api';
 import { Alert, Badge, Button, Card, Empty, Loading, Page, useAction, useApi } from '@/lib/ui';
+import { useTable, QuickSearch, SortSelect } from '@/lib/table';
 
 const dayKey = (d: string) => new Date(d).toLocaleDateString('en-IN', { weekday: 'long', day: 'numeric', month: 'long' });
 
 export default function InterviewsPage() {
   const { data, error, reload } = useApi<any[]>('/interviews');
   const a = useAction();
+  const t = useTable(data, { text: (i) => [i.full_name, i.phone, i.title, i.client, i.panel, i.round, i.mode, i.status, i.outcome],
+    sorts: { when: (i) => i.start_at, name: (i) => i.full_name, client: (i) => i.client, status: (i) => i.status }, initial: ['when', 'asc'] });
   const groups = new Map<string, any[]>();
-  for (const i of data ?? []) groups.set(dayKey(i.start_at), [...(groups.get(dayKey(i.start_at)) ?? []), i]);
+  for (const i of t.rows) groups.set(dayKey(i.start_at), [...(groups.get(dayKey(i.start_at)) ?? []), i]);
   const patch = (id: number, body: any) => a.run(async () => { await api(`/interviews/${id}`, { method: 'PATCH', body }); reload(); });
   return (
     <Page title="Interviews" subtitle="Client interviews with automatic WhatsApp, SMS and email reminders. Schedule new ones from a requirement's pipeline.">
       <Alert>{error ?? a.error}</Alert>
-      {!data ? <Loading /> : !data.length ? <Card><Empty>No interviews in the last 30 or next 60 days</Empty></Card> : (
+      <QuickSearch t={t} placeholder="Search candidate, requirement, client, panel…"><SortSelect t={t} options={[['when', 'Date: earliest first'], ['when', 'Date: latest first', 'desc'], ['name', 'Candidate name'], ['client', 'Client'], ['status', 'Status']]} /></QuickSearch>
+      {!data ? <Loading /> : data.length > 0 && !t.rows.length ? <Card><Empty>No interview matches “{t.q}”</Empty></Card> : !data.length ? <Card><Empty>No interviews in the last 30 or next 60 days</Empty></Card> : (
         <div className="stack">{[...groups.entries()].map(([day, items]) => (
           <Card key={day} title={day} pad={false}>
             <table className="t"><tbody>{items.map((i) => (

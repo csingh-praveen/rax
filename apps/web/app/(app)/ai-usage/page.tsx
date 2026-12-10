@@ -2,6 +2,7 @@
 import { useMemo, useState } from 'react';
 import { api, fileUrl, getUser } from '@/lib/api';
 import { Alert, Button, Card, Loading, Page, useAction, useApi } from '@/lib/ui';
+import { useTable } from '@/lib/table';
 
 // a fixed colour per feature (validated categorical palette, assigned in order, never cycled)
 const COLOR: Record<string, string> = {
@@ -32,6 +33,8 @@ export default function AiUsagePage() {
   const [range, setRange] = useState('30');
   const r = rangeOf(range);
   const { data, error, reload } = useApi<any>(`/ai-usage?from=${r.from}&to=${r.to}`);
+  const t = useTable<any>(data?.recent, { text: (c) => [c.label, c.feature, c.person, c.requirement, c.user_name, c.task, c.source, c.model, c.ok ? '' : 'failed'],
+    sorts: { when: (c) => c.created_at, feature: (c) => c.label, for: (c) => c.person ?? c.requirement, by: (c) => c.user_name ?? c.task ?? c.source, tokens: (c) => Number(c.input_tokens) + Number(c.output_tokens), cost: (c) => Number(c.cost) }, initial: ['when', 'desc'] });
   const isAdmin = getUser()?.role === 'admin';
   const inr = data?.prices?.usd_to_inr ?? 88;
   const both = (v: number) => `${usd(v)} · ₹${(v * inr).toLocaleString('en-IN', { maximumFractionDigits: v * inr >= 100 ? 0 : 2 })}`;
@@ -89,10 +92,10 @@ export default function AiUsagePage() {
           </Card>
         </div>
 
-        <Card title="Recent AI calls" pad={false}>
+        <Card title="Recent AI calls" pad={false} actions={<input type="search" value={t.q} onChange={(e) => t.setQ(e.target.value)} placeholder="Search feature, candidate, user…" style={{ width: 260 }} aria-label="Search AI calls" />}>
           <div style={{ maxHeight: 460, overflow: 'auto' }}>
-            <table className="t"><thead><tr><th>When</th><th>Feature</th><th>For</th><th>Started by</th><th className="r">Tokens</th><th className="r">Cost</th></tr></thead>
-              <tbody>{data.recent.length ? data.recent.map((c: any) => <tr key={c.id}>
+            <table className="t"><thead><tr><t.Th k="when">When</t.Th><t.Th k="feature">Feature</t.Th><t.Th k="for">For</t.Th><t.Th k="by">Started by</t.Th><t.Th k="tokens" className="r">Tokens</t.Th><t.Th k="cost" className="r">Cost</t.Th></tr></thead>
+              <tbody>{t.rows.length ? t.rows.map((c: any) => <tr key={c.id}>
                 <td className="small" style={{ whiteSpace: 'nowrap' }}>{new Date(c.created_at).toLocaleString('en-IN', { day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' })}</td>
                 <td><span className="dot" style={{ background: COLOR[c.feature] ?? COLOR.other }} />{c.label}{!c.ok && <span className="pill red" style={{ marginLeft: 6 }} title={c.error}>failed</span>}</td>
                 <td className="small">{c.person ? <a href={`/talent/${c.person_id}`}>{c.person}</a> : c.requirement ? <a href={`/requirements/${c.requirement_id}`}>{c.requirement}</a> : <span className="muted">—</span>}</td>

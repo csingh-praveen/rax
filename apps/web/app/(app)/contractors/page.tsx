@@ -4,6 +4,7 @@ import Link from 'next/link';
 import { useSearchParams } from 'next/navigation';
 import { api } from '@/lib/api';
 import { Alert, Badge, Button, Card, Empty, Field, Loading, Modal, Page, date, rate, useAction, useApi, useForm } from '@/lib/ui';
+import { useTable } from '@/lib/table';
 
 const CHECKS: [string, string][] = [['id_proof', 'ID proof'], ['pan', 'PAN'], ['bank_details', 'Bank details'], ['signed_contract', 'Signed contract'], ['client_nda', 'Client NDA'], ['bgv', 'Background check']];
 
@@ -15,6 +16,9 @@ function Contractors() {
   useEffect(() => { const t = setTimeout(() => setQ(text.trim()), 300); return () => clearTimeout(t); }, [text]);
   const qs = [status && `status=${status}`, q && `q=${encodeURIComponent(q)}`].filter(Boolean).join('&');
   const { data, error, reload } = useApi<any[]>(`/placements${qs ? `?${qs}` : ''}`, [status, q]);
+  const t = useTable(data, { text: () => [], sorts: { name: (p) => p.full_name, client: (p) => p.client, start: (p) => p.start_date, end: (p) => p.end_date,
+    bill: (p) => (p.rate_unit === 'hour' ? Number(p.bill_rate) * 168 : Number(p.bill_rate)), pay: (p) => (p.rate_unit === 'hour' ? Number(p.pay_rate) * 168 : Number(p.pay_rate)),
+    margin: (p) => Number(p.margin_pct), approver: (p) => p.approver, onboarding: (p) => Object.values(p.onboarding ?? {}).filter(Boolean).length, status: (p) => p.status } });
   const [newFor, setNewFor] = useState<string | null>(null);
   const [edit, setEdit] = useState<any>(null);
   const a = useAction();
@@ -33,8 +37,8 @@ function Contractors() {
       <Card pad={false}>
         {!data ? <Loading /> : !data.length ? <Empty>{q ? `No contractor matches “${q}”.` : 'No contractors here. Create a placement from a selected candidate in a requirement pipeline, or add contractors to a contract on the client page.'}</Empty> : (
           <div className="table-wrap"><table className="t">
-            <thead><tr><th>Contractor</th><th>Client · role</th><th>Dates</th><th className="n">Bill</th><th className="n">Pay</th><th className="n">Margin</th><th>Approver</th><th>Onboarding</th><th>Status</th><th></th></tr></thead>
-            <tbody>{data.map((pl) => {
+            <thead><tr><t.Th k="name">Contractor</t.Th><t.Th k="client">Client · role</t.Th><t.Th k="start">Dates</t.Th><t.Th k="bill" className="n">Bill</t.Th><t.Th k="pay" className="n">Pay</t.Th><t.Th k="margin" className="n">Margin</t.Th><t.Th k="approver">Approver</t.Th><t.Th k="onboarding">Onboarding</t.Th><t.Th k="status">Status</t.Th><th></th></tr></thead>
+            <tbody>{t.rows.map((pl) => {
               const done = CHECKS.filter(([k]) => pl.onboarding?.[k]).length;
               const ending = pl.end_date && (new Date(pl.end_date).getTime() - Date.now()) / 864e5 <= 30 && pl.status === 'active';
               return (

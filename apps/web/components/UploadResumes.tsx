@@ -4,6 +4,7 @@ import { useEffect, useRef, useState } from 'react';
 import Link from 'next/link';
 import { api, getUser } from '@/lib/api';
 import { Alert, Badge, Button, Field, Modal, useAction, useApi } from '@/lib/ui';
+import { DuplicateFile } from '@/components/DuplicateFile';
 import { PersonReview } from './PersonReview';
 import { SUPPORTED, bulkUpload, fromDrop, fromInput, type BulkProgress, type PickedFile } from '@/lib/bulkUpload';
 
@@ -214,8 +215,8 @@ export function UploadResumes({ requirementId, onClose, onDone }: { requirementI
           <table className="t"><thead><tr><th>File</th><th>Result</th><th>Type</th><th>Person</th><th></th></tr></thead><tbody>
             {out.results.map((r: any, i: number) => (
               <tr key={i}><td>{r.filename}</td><td>{r.blocked ? <><Badge tone="red">blocked</Badge><div className="small muted">Its profile was deleted with “don&apos;t import again”</div></> : <Badge>{r.status}</Badge>}{r.created === false && r.personId && r.status !== 'duplicate' && <span className="small muted"> merged ({r.matchedBy})</span>}</td>
-                <td>{r.docClass ?? '—'}</td><td>{r.personId ? <Link href={`/talent/${r.personId}`}>#{r.personId}</Link> : '—'}{r.missing?.length ? <div className="small muted">missing: {r.missing.join(', ')}</div> : null}</td>
-                <td>{r.personId && <Button small onClick={() => setReview(r.personId)}>Review</Button>}
+                <td>{r.docClass ?? '—'}</td><td>{r.duplicate && !r.blocked ? <DuplicateFile documentId={r.documentId} dup={r.duplicate} onDone={() => onDone?.()} /> : r.personId ? <Link href={`/talent/${r.personId}`}>{r.duplicate?.person_name ?? `#${r.personId}`}</Link> : '—'}{r.missing?.length ? <div className="small muted">missing: {r.missing.join(', ')}</div> : null}</td>
+                <td>{r.personId && r.status !== 'duplicate' && <Button small onClick={() => setReview(r.personId)}>Review</Button>}
                   {r.blocked && isAdmin && <Button small busy={a.busy} title="Allow this file again and import it now" onClick={() => importAnyway(r)}>Import anyway</Button>}</td></tr>))}
           </tbody></table>
           <div className="modal-foot"><Button onClick={() => { setOut(null); setFiles([]); }}>Upload more</Button><Button kind="primary" onClick={onClose}>Done</Button></div>

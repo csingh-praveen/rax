@@ -13,10 +13,11 @@ export default function TalentPage() {
   const [text, setText] = useState('');
   const [q, setQ] = useState('');
   const [mode, setMode] = useState<'name' | 'text'>('name');
+  const [sort, setSort] = useState('recent');
   const [upload, setUpload] = useState(false);
   const [view, setView] = useState<'cards' | 'table'>('cards');
   const [open, setOpen] = useState<number | null>(null);
-  const { data, error, reload } = useApi(`/persons?limit=200${status === 'archived' ? '&archived=true' : status ? `&status=${status}` : ''}${q ? `&${mode}=${encodeURIComponent(q)}` : ''}`, [status, q, mode]);
+  const { data, error, reload } = useApi(`/persons?limit=200${status === 'archived' ? '&archived=true' : status ? `&status=${status}` : ''}${q ? `&${mode}=${encodeURIComponent(q)}` : ''}&sort=${sort}`, [status, q, mode, sort]);
   return (
     <Page title="Contractor database" subtitle="Everyone you have worked with or could place: candidates, active contractors, bench and alumni"
       actions={<><Link className="btn" href="/imports">Import from Google Drive</Link><Button kind="primary" onClick={() => setUpload(true)}>Upload resumes</Button></>}>
@@ -25,6 +26,7 @@ export default function TalentPage() {
           <select value={mode} onChange={(e) => setMode(e.target.value as any)} aria-label="Search in" style={{ width: 'auto' }}><option value="name">Name</option><option value="text">Anywhere in profile</option></select>
           <input style={{ width: 280 }} placeholder={mode === 'name' ? 'Contractor name…' : 'Keyword, skill, email…'} value={text} onChange={(e) => setText(e.target.value)} /><Button type="submit">Find</Button></form>
         <div className="seg">{['', 'candidate', 'active', 'bench', 'alumni', 'do_not_engage', 'archived'].map((s) => <button key={s} className={status === s ? 'on' : ''} onClick={() => setStatus(s)}>{s ? label(s) : 'All'}</button>)}</div>
+        <select value={sort} onChange={(e) => setSort(e.target.value)} aria-label="Sort" style={{ width: 'auto' }}><option value="recent">Newest resume first</option><option value="name">Name A–Z</option><option value="experience">Most experience</option><option value="relevance">Best name match</option></select>
         <div className="seg"><button className={view === 'cards' ? 'on' : ''} onClick={() => setView('cards')}>Profiles</button><button className={view === 'table' ? 'on' : ''} onClick={() => setView('table')}>Table</button></div>
         <Link href="/roles" className="small">Browse by role →</Link>
         <Link href="/sourcing" className="small">Advanced search →</Link>

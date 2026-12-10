@@ -24,21 +24,25 @@ export default function RequirementDetail({ params }: { params: Promise<{ id: st
   const [subId, setSubId] = useState<number | null>(null);
   const [exporting, setExporting] = useState(false);
   const [assign, setAssign] = useState<number[] | null>(null);
+  const [pq, setPq] = useState('');
   if (error) return <Page title="Requirement"><Alert>{error}</Alert></Page>;
   if (!data) return <Page title="Requirement"><Loading /></Page>;
   const r = data.requirement;
   const sub = data.pipeline.find((s: any) => s.id === subId);
   const move = async (s: any, stage: string) => { try { await api(`/submissions/${s.id}`, { method: 'PATCH', body: { stage } }); } catch (e: any) { alert(e.message); } reload(); };
   const timing = timingLabel(r);
+  const pwords = pq.toLowerCase().split(/\s+/).filter(Boolean);
+  const pmatch = (s: any) => !pwords.length || pwords.every((w) => [s.full_name, s.headline, s.current_org, s.city, s.email, s.phone, s.stage].join(' ').toLowerCase().includes(w));
   const waiting = data.pipeline.filter((s: any) => ['selected', 'offered'].includes(s.stage) && !s.placement_id);
   return (
     <Page title={r.title} subtitle={<><Link href={`/clients/${r.client_id}`}>{r.client}</Link> · SPOC {r.spoc ?? '—'} · {r.positions} position(s) · {rate(r.bill_rate, r.rate_unit)}{timing && <> · 🕒 {timing}</>}</>}
       actions={<><Badge>{r.priority}</Badge><Badge>{r.status}</Badge>{waiting.length > 0 && <Button kind="primary" onClick={() => setAssign([])} title="Put the candidates the client selected on a contract">Assign {waiting.length} selected to contract</Button>}<Button onClick={() => setExporting(true)}>Export resumes (Word)</Button><Button onClick={() => setUpload(true)}>Upload resumes</Button><Button onClick={() => setEdit(true)}>Edit</Button></>}>
       <Tabs value={tab} onChange={setTab} tabs={[{ id: 'pipeline', label: `Pipeline (${data.pipeline.length})` }, { id: 'suggested', label: 'Suggested candidates' }, { id: 'search', label: 'Find candidates' }, { id: 'jd', label: 'Job description' }]} />
+      {tab === 'pipeline' && data.pipeline.length > 4 && <div className="quick-search row"><input type="search" value={pq} onChange={(e) => setPq(e.target.value)} placeholder="Find a candidate in the pipeline: name, company, city…" style={{ width: 340 }} aria-label="Search the pipeline" />{pq && <span className="small muted">{data.pipeline.filter((s: any) => pmatch(s)).length} of {data.pipeline.length}</span>}</div>}
       {tab === 'pipeline' && (
         <div className="kanban">
           {STAGES.map((stage) => {
-            const items = data.pipeline.filter((s: any) => s.stage === stage);
+            const items = data.pipeline.filter((s: any) => s.stage === stage && pmatch(s));
             return (
               <div key={stage} className="lane" onDragOver={(e) => e.preventDefault()} onDrop={(e) => { const s = data.pipeline.find((x: any) => x.id === Number(e.dataTransfer.getData('id'))); if (s && s.stage !== stage) move(s, stage); }}>
                 <div className="lane-head"><span>{stage.replace('_', ' ')}</span><span>{items.length}</span></div>

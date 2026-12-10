@@ -4,7 +4,7 @@ import { listBlockedFiles, unblockFiles } from '../lib/personDelete.js';
 import { roles, RECRUITING } from '../lib/auth.js';
 import { parseJD } from '../lib/parser.js';
 import { searchPersons } from '../lib/search.js';
-import { ingestFile, stageFile, refreshTags, addToRequirement } from '../lib/ingest.js';
+import { ingestFile, stageFile, refreshTags, addToRequirement, describeDuplicates, importDuplicateAnyway } from '../lib/ingest.js';
 import { processImportJob, jobCounts } from '../lib/bulk.js';
 import { runImportJob, queueImport, syncDriveJob } from '../lib/importer.js';
 import { buildTailoredResume, TEMPLATES as RESUME_TEMPLATES } from '../lib/resumegen.js';
@@ -132,8 +132,8 @@ export default async function recruitingRoutes(app: FastifyInstance) {
 
   // ---------------- Talent / contractor database
   app.get('/persons', async (req) => {
-    const { status, needs_review, text, name, limit, offset, archived } = req.query as any;
-    return searchPersons({ statuses: status ? String(status).split(',') : undefined, text, name, limit: Number(limit ?? 50), offset: Number(offset ?? 0), includeDoNotEngage: true, archivedOnly: archived === 'true' })
+    const { status, needs_review, text, name, limit, offset, archived, sort } = req.query as any;
+    return searchPersons({ statuses: status ? String(status).split(',') : undefined, text, name, sort: ['relevance', 'experience', 'recent', 'name'].includes(sort) ? sort : undefined, limit: Number(limit ?? 50), offset: Number(offset ?? 0), includeDoNotEngage: true, archivedOnly: archived === 'true' })
       .then(async (r) => needs_review === 'true' ? { ...r, results: r.results.filter((x: any) => x.needs_review) } : r);
   });
 
@@ -265,7 +265,8 @@ export default async function recruitingRoutes(app: FastifyInstance) {
     const counts = { found: results.length, processed: results.filter((r) => r.status === 'processed').length, review: results.filter((r) => r.status === 'review').length,
       duplicate: results.filter((r) => r.status === 'duplicate').length, failed: results.filter((r) => r.status === 'failed').length, created: results.filter((r) => r.created).length };
     await update('import_jobs', job.id, { status: 'done', counts, finished_at: new Date() });
-    return { importJobId: job.id, counts, results };
+    const dups = await describeDuplicates(results.filter((r) => r.status === 'duplicate').map((r) => r.documentId));
+    return { importJobId: job.id, counts, results: results.map((r) => (dups.has(r.documentId) ? { ...r, duplicate: dups.get(r.documentId) } : r)) };
   });
 
   // ---------------- Bulk folder upload: create a session, send files in chunks, parse in the background
@@ -354,9 +355,18 @@ export default async function recruitingRoutes(app: FastifyInstance) {
     const p: any[] = []; const w: string[] = [];
     if (status) { p.push(status); w.push(`d.status = $${p.length}`); }
     if (import_job_id) { p.push(Number(import_job_id)); w.push(`d.import_job_id = $${p.length}`); }
-    return q(`SELECT d.id, d.filename, d.doc_class, d.class_confidence, d.sensitive, d.source, d.source_path, d.status, d.error, d.created_at, d.person_id,
+    const rows = await q(`SELECT d.id, d.filename, d.doc_class, d.class_confidence, d.sensitive, d.source, d.source_path, d.status, d.outcome, d.error, d.created_at, d.person_id, d.import_job_id,
         p.full_name, p.extraction_confidence, d.extracted->'possible_duplicate_of' AS possible_duplicate_of, d.extracted->'missing' AS missing
       FROM documents d LEFT JOIN persons p ON p.id = d.person_id ${w.length ? 'WHERE ' + w.join(' AND ') : ''} ORDER BY d.id DESC LIMIT 500`, p);
+    const dups = await describeDuplicates(rows.filter((r) => r.status === 'duplicate').map((r) => r.id));
+    return rows.map((r) => (dups.has(r.id) ? { ...r, duplicate: dups.get(r.id) } : r));
+  });
+  /** A file skipped as a duplicate: import it as a new profile, or merge it into a chosen one. */
+  app.post('/documents/:id/import-anyway', { preHandler: canRecruit }, async (req, reply) => {
+    const b = (req.body ?? {}) as any;
+    if (!['new', 'merge'].includes(b.mode)) return reply.code(400).send({ error: 'Choose to import as a new profile or merge' });
+    try { return await importDuplicateAnyway(Number((req.params as any).id), b.mode, b.person_id ? Number(b.person_id) : undefined, req.user!.id); }
+    catch (e: any) { return reply.code(400).send({ error: e.message }); }
   });
   app.get('/documents/:id/file', async (req, reply) => {
     const d = await one('SELECT * FROM documents WHERE id = $1', [Number((req.params as any).id)]);

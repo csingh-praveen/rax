@@ -3,11 +3,14 @@ import { useState } from 'react';
 import Link from 'next/link';
 import { api, fileUrl, getUser } from '@/lib/api';
 import { Alert, Badge, Button, Card, Empty, Field, Loading, Modal, Page, Stat, date, inr, useAction, useApi } from '@/lib/ui';
+import { useTable, QuickSearch } from '@/lib/table';
 
 const lastMonth = () => { const d = new Date(); d.setDate(1); d.setMonth(d.getMonth() - 1); return d.toISOString().slice(0, 7); };
 
 export default function PayoutsPage() {
   const { data, error, reload } = useApi<any[]>('/payouts');
+  const t = useTable(data, { text: (p) => [p.full_name, p.client, p.invoice_number, p.status, p.reference],
+    sorts: { name: (p) => p.full_name, client: (p) => p.client, period: (p) => p.period_start, gross: (p) => Number(p.gross), tds: (p) => Number(p.tds), net: (p) => Number(p.net), invoice: (p) => p.invoice_number, bank: (p) => (p.bank_last4 ? 1 : 0), status: (p) => p.status } });
   const [sel, setSel] = useState<number[]>([]);
   const [run, setRun] = useState(false);
   const [period, setPeriod] = useState(lastMonth());
@@ -26,11 +29,12 @@ export default function PayoutsPage() {
         <Stat label="On hold (awaiting client payment)" value={inr(sum('on_hold'))} /><Stat label="Pending approval" value={inr(sum('pending'))} />
         <Stat label="Approved, to pay" value={inr(sum('approved'))} tone={sum('approved') ? 'warn' : undefined} /><Stat label="Paid" value={inr(sum('paid'))} tone="good" />
       </div>
+      <QuickSearch t={t} placeholder="Search contractor, client, invoice, UTR…" />
       <Card pad={false} title={sel.length ? `${sel.length} selected` : undefined} actions={sel.length && isFinance ? <Button small kind="primary" onClick={() => a.run(async () => { await api('/payouts/approve', { body: { ids: sel } }); setSel([]); reload(); })}>Approve selected</Button> : undefined}>
         {!data ? <Loading /> : !data.length ? <Empty>No payouts yet. Approve timesheets, then calculate payouts for the month.</Empty> : (
           <div className="table-wrap"><table className="t">
-            <thead><tr><th></th><th>Contractor</th><th>Client · period</th><th className="n">Gross</th><th className="n">TDS</th><th className="n">Net</th><th>Client invoice</th><th>Bank</th><th>Status</th><th></th></tr></thead>
-            <tbody>{data.map((p) => (
+            <thead><tr><th></th><t.Th k="name">Contractor</t.Th><t.Th k="period">Client · period</t.Th><t.Th k="gross" className="n">Gross</t.Th><t.Th k="tds" className="n">TDS</t.Th><t.Th k="net" className="n">Net</t.Th><t.Th k="invoice">Client invoice</t.Th><t.Th k="bank">Bank</t.Th><t.Th k="status">Status</t.Th><th></th></tr></thead>
+            <tbody>{t.rows.map((p) => (
               <tr key={p.id}>
                 <td>{p.status === 'pending' && <input type="checkbox" checked={sel.includes(p.id)} onChange={() => setSel(sel.includes(p.id) ? sel.filter((x) => x !== p.id) : [...sel, p.id])} />}</td>
                 <td><Link href={`/talent/${p.person_id}`}>{p.full_name}</Link></td><td>{p.client}<div className="small muted">{date(p.period_start)}</div></td>

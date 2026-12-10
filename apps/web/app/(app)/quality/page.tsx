@@ -2,6 +2,7 @@
 import { useState } from 'react';
 import { api, getUser } from '@/lib/api';
 import { Alert, Badge, Button, Card, Empty, Loading, Page, Stat, Tabs, date, useAction, useApi } from '@/lib/ui';
+import { useTable, QuickSearch, SortSelect } from '@/lib/table';
 import { Avatar } from '@/components/Profile';
 import { ProfileDrawer } from '@/components/ProfileDrawer';
 import { DeleteProfiles } from '@/components/DeleteProfiles';
@@ -19,7 +20,9 @@ export default function QualityPage() {
   const [del, setDel] = useState<number[] | null>(null);
   const a = useAction();
   const s = data?.stats;
-  const items: any[] = data?.items ?? [];
+  const t = useTable<any>(data?.items, { text: (x) => [x.full_name, x.email, x.phone, x.current_org, x.current_designation, x.city, x.quality_type, x.quality_reasons, x.archived_reason],
+    sorts: { name: (x) => x.full_name, type: (x) => x.quality_type, added: (x) => x.created_at, checked: (x) => x.quality_checked_at } });
+  const items: any[] = t.rows;
   const ids = [...sel];
   const act = (path: string, body: any, msg: (r: any) => string) => a.run(async () => { const r = await api(path, { body }); setInfo(msg(r)); setSel(new Set()); reload(); });
   const toggle = (id: number) => setSel((x) => { const n = new Set(x); if (n.has(id)) n.delete(id); else n.add(id); return n; });
@@ -40,6 +43,7 @@ export default function QualityPage() {
         <Stat label="Junk / doubtful" value={`${s.junk} / ${s.suspect}`} hint={s.ai_enabled ? `${s.ai_pending} waiting for AI` : 'rules only'} tone={s.junk ? 'bad' : undefined} />
         <Stat label="Archived" value={s.archived} hint="Hidden; can be restored" />
       </div>}
+      <QuickSearch t={t} placeholder="Search name, email, company, reason…"><SortSelect t={t} options={[['name', 'Name'], ['type', 'Kind of junk'], ['added', 'Newest first', 'desc'], ['checked', 'Last checked', 'desc']]} /></QuickSearch>
       <Tabs value={tab} onChange={(t) => { setTab(t); setSel(new Set()); }} tabs={TABS.map((t) => ({ ...t, label: <>{t.label}{s && <span className="muted"> {t.id === 'junk' ? s.junk : t.id === 'suspect' ? s.suspect : t.id === 'archived' ? s.archived : s.verified}</span>}</> }))} />
       <Card pad={false} title={items.length ? <label className="row small" style={{ gap: 6 }}><input type="checkbox" style={{ width: 'auto' }} checked={sel.size === items.length && items.length > 0} onChange={(e) => setSel(e.target.checked ? new Set(items.map((x) => x.id)) : new Set())} />{sel.size ? `${sel.size} selected` : 'Select all'}</label> : undefined}
         actions={sel.size > 0 && <>

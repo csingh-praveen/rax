@@ -3,6 +3,7 @@ import { useEffect, useState } from 'react';
 import Link from 'next/link';
 import { api } from '@/lib/api';
 import { Alert, Badge, Button, Card, Empty, Loading, Modal, Page, Stat, Tabs, date, useAction, useApi, years } from '@/lib/ui';
+import { useTable, QuickSearch, SortSelect } from '@/lib/table';
 import { Avatar } from '@/components/Profile';
 import { TaskButton } from '@/components/TaskButton';
 
@@ -15,6 +16,8 @@ const FIELD_LABEL: Record<string, string> = { full_name: 'Name', email: 'Email',
 export default function DuplicatesPage() {
   const [filter, setFilter] = useState('all');
   const { data, error, reload } = useApi(`/duplicates?filter=${filter}`, [filter]);
+  const t = useTable<any>(data?.clusters, { text: (c) => [c.members.map((m: any) => [m.full_name, m.email, m.phone, m.current_org, m.city]), c.reasons],
+    sorts: { confidence: (c) => c.confidence, size: (c) => c.members.length, name: (c) => c.members[0]?.full_name }, initial: ['confidence', 'desc'] });
   const [merge, setMerge] = useState<any>(null);
   const [info, setInfo] = useState<string | null>(null);
   const [opt, setOpt] = useState({ reconsiderDismissed: false, redoAi: false, ai: false });
@@ -50,7 +53,8 @@ export default function DuplicatesPage() {
         <Stat label="AI says different people" value={s.ai_different} hint="Hidden from the list" />
       </div>}
       <Tabs value={filter} onChange={setFilter} tabs={FILTERS} />
-      {!data ? <Loading /> : !data.clusters.length ? <Empty>{filter === 'all' ? 'No duplicates found. Scans also run after every import.' : 'Nothing in this view.'}</Empty> : data.clusters.slice(0, 200).map((c: any) => (
+      {data?.clusters.length > 0 && <QuickSearch t={t} placeholder="Find a person in the duplicate groups: name, email, phone, company…"><SortSelect t={t} options={[['confidence', 'Most certain first', 'desc'], ['confidence', 'Least certain first'], ['size', 'Biggest groups first', 'desc'], ['name', 'Name']]} /></QuickSearch>}
+      {!data ? <Loading /> : !data.clusters.length ? <Empty>{filter === 'all' ? 'No duplicates found. Scans also run after every import.' : 'Nothing in this view.'}</Empty> : !t.rows.length ? <Empty>No group matches “{t.q}”</Empty> : t.rows.slice(0, 200).map((c: any) => (
         <Card key={c.key} title={<span className="row" style={{ gap: 8 }}>
           <span className={`conf ${confClass(c.confidence)}`}>{c.confidence}%</span>
           <span>{c.members.length} records{c.safe && <> · <Badge tone="green">safe</Badge></>}</span>

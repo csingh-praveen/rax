@@ -21,6 +21,8 @@ export interface IngestOptions {
   personId?: number;         // attach to a known person
   sendConsent?: boolean;     // true: ask new people for consent by SMS/email. Default false: consent already held (existing contractors / contacts)
   allowBlocked?: boolean;    // import files blocked when their profile was deleted (admin override); unset = the import job's option decides
+  skipDuplicateCheck?: boolean; // "import anyway": do not stop at a file or text that was imported before
+  forceNew?: boolean;        // "import as a new profile": do not match or merge with anyone
   autoApproveAt?: number;    // confidence threshold for auto-create without review (default 0.8)
   today?: Date;
 }
@@ -60,7 +62,8 @@ export async function stageFile(buf: Buffer, filename: string, opts: IngestOptio
       import_job_id: opts.importJobId, status: 'duplicate', outcome: 'blocked', file_modified_at: fileModifiedAt, ...folder, error: 'This file belonged to a profile that was deleted; it is not imported again' });
     return { documentId: d.id, status: 'duplicate', blocked: true };
   }
-  const dup = await one('SELECT id, person_id FROM documents WHERE sha256 = $1 AND status <> $2 ORDER BY id LIMIT 1', [hash, 'duplicate']);
+  // an earlier copy that failed to read (or is gone) is not an original: read this one instead
+  const dup = await one(`SELECT id, person_id FROM documents WHERE sha256 = $1 AND status NOT IN ('duplicate','failed') AND coalesce(storage_path, '') <> '' ORDER BY id LIMIT 1`, [hash]);
   if (dup) {
     const d = await insert('documents', {
       filename, mime, storage_path: '', sha256: hash, source: opts.source, source_ref: opts.sourceRef, source_path: opts.sourcePath,
@@ -106,7 +109,7 @@ export async function processDocument(docId: number, opts: IngestOptions, bufIn?
     // 2. Same text already imported (e.g. PDF and DOCX of one resume)
     const th = textHash(ex.text);
     const twin = await one(`SELECT id, person_id FROM documents WHERE text_hash = $1 AND id <> $2 AND status IN ('processed','review') ORDER BY id LIMIT 1`, [th, docId]);
-    if (twin) {
+    if (twin && !opts.skipDuplicateCheck) {
       await update('documents', docId, { text_hash: th, status: 'duplicate', person_id: twin.person_id, outcome: 'duplicate_text', error: `Same content as document #${twin.id}` });
       if (opts.requirementId && twin.person_id) await addToRequirement(opts.requirementId, twin.person_id, opts.ownerId);
       return { documentId: docId, status: 'duplicate', personId: twin.person_id ?? undefined };
@@ -153,14 +156,14 @@ export async function processDocument(docId: number, opts: IngestOptions, bufIn?
       const own = !!parsed.email && nameTokens(parsed.full_name).some((t) => t.length >= 3 && local.includes(t));
       if (!own) { parsed.email = undefined; parsed.phone = undefined; }
     }
-    let match = opts.personId ? { id: opts.personId, by: 'explicit' } : await matchPerson(parsed);
+    let match = opts.personId ? { id: opts.personId, by: 'explicit' } : opts.forceNew ? null : await matchPerson(parsed);
     if (match && fi.variant === 'repurposed' && !opts.personId && ['email', 'phone'].includes(match.by)) {
       // repurposed resumes sometimes carry the agency's own email/phone: only trust it when the names agree
       const { nameSimilarity } = await import('./dedupe.js');
       const other = await one('SELECT full_name FROM persons WHERE id = $1', [match.id]);
       if (!parsed.full_name || nameSimilarity(parsed.full_name, other?.full_name ?? '') < 0.7) match = null;
     }
-    if (fi.variant === 'repurposed' && !opts.personId && (!match || match.by === 'name' || match.by === 'name+employer') && fi.roleFolder) {
+    if (fi.variant === 'repurposed' && !opts.personId && !opts.forceNew && (!match || match.by === 'name' || match.by === 'name+employer') && fi.roleFolder) {
       const monthIdx = (d?: string) => (d ? new Date(d).getUTCFullYear() * 12 + new Date(d).getUTCMonth() : null);
       const best = await matchRepurposed(fi.roleFolder, { name: parsed.full_name, filename, employers: parsed.employment.map((e) => e.employer ?? ''),
         starts: parsed.employment.map((e) => monthIdx(e.start)).filter((x): x is number => x != null) });
@@ -416,4 +419,60 @@ export async function reparseWithAi(personId: number) {
   await refreshTags(personId);
   const after = await q('SELECT employer, title, start_date, end_date FROM employment_entries WHERE person_id = $1 ORDER BY start_date DESC NULLS LAST', [personId]);
   return { before, after, name_changed: !!patch.full_name };
+}
+
+
+// ---------------------------------------------------------------- duplicates: what they matched, and importing them anyway
+/** For duplicate documents: the earlier document they matched and the profile it belongs to (archived or not), or why there is none. */
+export async function describeDuplicates(docIds: number[]): Promise<Map<number, any>> {
+  const out = new Map<number, any>();
+  if (!docIds.length) return out;
+  const rows = await q(`SELECT d.id, d.outcome, o.id AS orig_id, o.filename AS orig_filename, o.status AS orig_status, o.created_at AS orig_created_at,
+      coalesce(o.person_id, d.person_id) AS person_id, p.full_name, p.archived_at, p.archived_reason, p.status AS person_status
+    FROM documents d
+    LEFT JOIN documents o ON o.id = nullif(substring(coalesce(d.error, '') from '#([0-9]+)'), '')::int
+    LEFT JOIN persons p ON p.id = coalesce(o.person_id, d.person_id)
+    WHERE d.id = ANY($1) AND d.status = 'duplicate'`, [docIds]);
+  for (const r of rows) {
+    const kind = r.outcome === 'blocked' ? 'blocked' : r.outcome === 'duplicate_text' ? 'same_text' : 'same_file';
+    const where = r.outcome === 'blocked' ? 'Its profile was deleted with "don\'t import again"'
+      : r.person_id && r.archived_at ? `${r.full_name}'s profile is archived in Junk clean-up${r.archived_reason ? ` (${r.archived_reason})` : ''}, so it is hidden from search`
+      : r.person_id ? `Already in the database as ${r.full_name}`
+      : !r.orig_id ? 'The earlier copy no longer exists, so there is no profile to show: import it as a new profile'
+      : `The earlier copy (${r.orig_filename}) has no profile: it is ${r.orig_status === 'review' ? 'waiting in the review queue' : r.orig_status === 'pending' ? 'still being read' : `marked ${r.orig_status}`}`;
+    out.set(r.id, { kind, original_document_id: r.orig_id, original_filename: r.orig_filename, person_id: r.person_id, person_name: r.full_name,
+      archived: !!r.archived_at, person_status: r.person_status, explanation: where });
+  }
+  return out;
+}
+
+/**
+ * Import a file that was skipped as a duplicate: as a new profile, or merged into a chosen profile.
+ * The file itself is the same as the earlier copy (or is stored already), so nothing has to be uploaded again.
+ */
+export async function importDuplicateAnyway(docId: number, mode: 'new' | 'merge', personId?: number, userId?: number) {
+  const doc = await one('SELECT * FROM documents WHERE id = $1', [docId]);
+  if (!doc) throw new Error('document not found');
+  if (doc.status !== 'duplicate') throw new Error('This file was not skipped as a duplicate');
+  if (doc.outcome === 'blocked') throw new Error('This file is blocked: allow it again under Imports & review → Blocked files first');
+  if (mode === 'merge') {
+    if (!personId) throw new Error('Choose the profile to merge into');
+    const p = await one('SELECT id, archived_at FROM persons WHERE id = $1', [personId]);
+    if (!p) throw new Error('That profile no longer exists');
+    if (p.archived_at) await q(`UPDATE persons SET archived_at = NULL, archived_reason = NULL, quality = 'verified', quality_source = 'manual' WHERE id = $1`, [personId]); // a real person after all
+  }
+  let buf: Buffer | null = null;
+  if (doc.storage_path) { try { buf = await readFile(doc.storage_path); } catch { buf = null; } }
+  if (!buf && doc.sha256) {
+    const orig = await one(`SELECT storage_path FROM documents WHERE sha256 = $1 AND coalesce(storage_path, '') <> '' ORDER BY id LIMIT 1`, [doc.sha256]);
+    if (orig) { try { buf = await readFile(orig.storage_path); } catch { buf = null; } }
+  }
+  if (!buf) throw new Error('The file is no longer stored. Upload it again (it will be read as a new file).');
+  const storagePath = doc.storage_path || await saveFile('documents', doc.filename, buf); // its own copy, so deleting one profile never removes the other's file
+  await update('documents', docId, { storage_path: storagePath, status: 'pending', outcome: null, error: null, person_id: null });
+  const r = await processDocument(docId, { source: doc.source, sourceRef: doc.source_ref, sourcePath: doc.source_path ?? undefined, importJobId: doc.import_job_id ?? undefined,
+    ownerId: userId, skipDuplicateCheck: true, forceNew: mode === 'new', personId: mode === 'merge' ? personId : undefined }, buf);
+  if (doc.import_job_id) { const { jobCounts } = await import('./bulk.js'); await update('import_jobs', doc.import_job_id, { counts: await jobCounts(doc.import_job_id) }).catch(() => undefined); }
+  await q(`INSERT INTO audit_log (user_id, entity, entity_id, action, diff) VALUES ($1, 'document', $2, 'import_duplicate', $3)`, [userId ?? null, docId, JSON.stringify({ mode, person_id: r.personId })]);
+  return r;
 }

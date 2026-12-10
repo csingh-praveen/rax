@@ -3,6 +3,7 @@ import { useState } from 'react';
 import { useRouter } from 'next/navigation';
 import { api } from '@/lib/api';
 import { Alert, Badge, Button, Card, Empty, Field, Loading, Modal, Page, Stat, date, inr, useAction, useApi } from '@/lib/ui';
+import { useTable, QuickSearch } from '@/lib/table';
 import { EINV_BADGE, ProblemList, RecordIrnModal, downloadEInvoiceJson } from '@/components/EInvoice';
 
 const monthBounds = (m: string) => { const [y, mo] = m.split('-').map(Number); return [`${m}-01`, new Date(Date.UTC(y, mo, 0)).toISOString().slice(0, 10)]; };
@@ -11,6 +12,9 @@ const lastMonth = () => { const d = new Date(); d.setDate(1); d.setMonth(d.getMo
 export default function InvoicesPage() {
   const router = useRouter();
   const { data, error, reload } = useApi<any[]>('/invoices');
+  const t = useTable(data, { text: (i) => [i.number, i.client, i.status, i.po_number, i.irn, i.einv_status],
+    sorts: { number: (i) => i.seq ?? i.number, client: (i) => i.client, period: (i) => i.period_start, issued: (i) => i.issue_date, due: (i) => i.due_date, subtotal: (i) => Number(i.subtotal),
+      gst: (i) => Number(i.cgst) + Number(i.sgst) + Number(i.igst), total: (i) => Number(i.total), outstanding: (i) => Number(i.outstanding), status: (i) => i.status, einv: (i) => i.einv_status ?? '' } });
   const ageing = useApi('/reports/ageing');
   const clients = useApi<any[]>('/clients');
   const [run, setRun] = useState(false);
@@ -54,11 +58,12 @@ export default function InvoicesPage() {
         <Stat label="Not yet due" value={inr(b.current)} /><Stat label="1–30 days late" value={inr(b.d1_30)} tone={b.d1_30 ? 'warn' : undefined} />
         <Stat label="31–60 days late" value={inr(b.d31_60)} tone={b.d31_60 ? 'warn' : undefined} /><Stat label="61–90 days late" value={inr(b.d61_90)} tone={b.d61_90 ? 'bad' : undefined} />
         <Stat label="90+ days late" value={inr(b.d90_plus)} tone={b.d90_plus ? 'bad' : undefined} /></div>}
+      <QuickSearch t={t} placeholder="Search invoice number, client, PO, status…" />
       <Card pad={false}>
         {!data ? <Loading /> : !data.length ? <Empty>No invoices yet. Approve timesheets, then run invoicing for the month.</Empty> : (
           <div className="table-wrap"><table className="t">
-            <thead><tr>{einvOn && <th style={{ width: 28 }}></th>}<th>Number</th><th>Client</th><th>Period</th><th>Issued</th><th>Due</th><th className="n">Subtotal</th><th className="n">GST</th><th className="n">Total</th><th className="n">Outstanding</th><th>Status</th>{einvOn && <th>e-Invoice</th>}</tr></thead>
-            <tbody>{data.map((i) => (
+            <thead><tr>{einvOn && <th style={{ width: 28 }}></th>}<t.Th k="number">Number</t.Th><t.Th k="client">Client</t.Th><t.Th k="period">Period</t.Th><t.Th k="issued">Issued</t.Th><t.Th k="due">Due</t.Th><t.Th k="subtotal" className="n">Subtotal</t.Th><t.Th k="gst" className="n">GST</t.Th><t.Th k="total" className="n">Total</t.Th><t.Th k="outstanding" className="n">Outstanding</t.Th><t.Th k="status">Status</t.Th>{einvOn && <t.Th k="einv">e-Invoice</t.Th>}</tr></thead>
+            <tbody>{t.rows.map((i) => (
               <tr key={i.id} className="click" onClick={() => router.push(`/invoices/${i.id}`)}>
                 {einvOn && <td onClick={(ev) => ev.stopPropagation()}>{registrable(i) && <input type="checkbox" checked={sel.includes(i.id)} onChange={() => toggle(i.id)} aria-label={`Select ${i.number}`} />}</td>}
                 <td className="mono">{i.number}</td><td>{i.client}</td><td className="small">{date(i.period_start)} – {date(i.period_end)}</td><td className="small">{date(i.issue_date)}</td><td className="small">{date(i.due_date)}</td>

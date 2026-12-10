@@ -4,8 +4,10 @@ import { useEffect, useState } from 'react';
 import Link from 'next/link';
 import { api, fileUrl, getUser } from '@/lib/api';
 import { Alert, Badge, Button, Card, Empty, Field, Loading, Page, Tabs, dateTime, years, useAction, useApi } from '@/lib/ui';
+import { useTable, QuickSearch } from '@/lib/table';
 import { PersonReview } from '@/components/PersonReview';
 import { UploadResumes } from '@/components/UploadResumes';
+import { DuplicateFile } from '@/components/DuplicateFile';
 
 const ACTIVE = ['queued', 'uploading', 'running'];
 
@@ -14,6 +16,12 @@ export default function ImportsPage() {
   const jobs = useApi<any[]>('/imports');
   const review = useApi<any[]>('/documents?status=review');
   const failed = useApi<any[]>('/documents?status=failed');
+  const [dupJob, setDupJob] = useState('');
+  const jt = useTable(jobs.data, { text: (j) => [j.folder_ref, j.kind, j.status, j.created_by_name, j.error, `#${j.id}`],
+    sorts: { name: (j) => j.folder_ref ?? '', status: (j) => j.status, when: (j) => j.created_at, created: (j) => j.counts?.created ?? 0, merged: (j) => j.counts?.merged ?? 0, dups: (j) => j.counts?.duplicate ?? 0, review: (j) => j.counts?.review ?? 0, failed: (j) => j.counts?.failed ?? 0 } });
+  const rt = useTable(review.data, { text: (d) => [d.filename, d.source_path, d.full_name, d.error, d.doc_class], sorts: { file: (d) => d.filename, type: (d) => d.doc_class, person: (d) => d.full_name, why: (d) => d.error } });
+  const ft = useTable(failed.data, { text: (d) => [d.filename, d.source_path, d.error], sorts: { file: (d) => d.filename, why: (d) => d.error } });
+  const dups = useApi<any[]>(tab === 'dups' ? `/documents?status=duplicate${dupJob ? `&import_job_id=${dupJob}` : ''}` : null, [tab, dupJob]);
   const settings = useApi('/settings');
   const [kind, setKind] = useState<'drive' | 'local'>('drive');
   const [folder, setFolder] = useState('');
@@ -75,11 +83,14 @@ export default function ImportsPage() {
         <summary className="small" style={{ cursor: 'pointer' }}><b style={{ color: 'var(--bad)' }}>{recent.length} server problem{recent.length > 1 ? 's' : ''} in the last 48 hours</b> · imports keep going; send a screenshot of this to whoever supports RAX</summary>
         <table className="t" style={{ marginTop: 8 }}><tbody>{recent.slice(0, 15).map((e, i) => <tr key={i}><td className="small" style={{ whiteSpace: 'nowrap' }}>{dateTime(e.at)}</td><td className="small mono">{e.source}</td><td className="small">{e.message}{e.code ? ` (${e.code})` : ''}<div className="muted">{e.stack}</div></td></tr>)}</tbody></table>
       </details>}
-      <Tabs value={tab} onChange={setTab} tabs={[{ id: 'jobs', label: `Imports${running ? ' (running)' : ''}` }, { id: 'review', label: `Review queue (${review.data?.length ?? 0})` }, { id: 'duplicates', label: 'Duplicate people' }, { id: 'failed', label: `Failed (${failed.data?.length ?? 0})` }, ...(isAdmin ? [{ id: 'blocked', label: `Blocked files (${blockedList.data?.length ?? 0})` }] : [])]} />
+      <Tabs value={tab} onChange={setTab} tabs={[{ id: 'jobs', label: `Imports${running ? ' (running)' : ''}` }, { id: 'review', label: `Review queue (${review.data?.length ?? 0})` }, { id: 'duplicates', label: 'Duplicate people' }, { id: 'dups', label: 'Duplicates skipped' }, { id: 'failed', label: `Failed (${failed.data?.length ?? 0})` }, ...(isAdmin ? [{ id: 'blocked', label: `Blocked files (${blockedList.data?.length ?? 0})` }] : [])]} />
 
+      {tab === 'jobs' && (jobs.data?.length ?? 0) > 3 && <QuickSearch t={jt} placeholder="Search imports by folder, status, person…" />}
+      {tab === 'review' && (review.data?.length ?? 0) > 3 && <QuickSearch t={rt} placeholder="Search file, person, reason…" />}
+      {tab === 'failed' && (failed.data?.length ?? 0) > 3 && <QuickSearch t={ft} placeholder="Search file or error…" />}
       {tab === 'jobs' && <Card pad={false}>{!jobs.data ? <Loading /> : !jobs.data.length ? <Empty>No imports yet. Use “Upload folder or files” to bring in your resume archive.</Empty> : (
-        <div className="table-wrap"><table className="t"><thead><tr><th>Import</th><th>Status</th><th style={{ width: 220 }}>Progress</th><th className="n">New</th><th className="n">Merged</th><th className="n">Duplicates</th><th className="n">Review</th><th className="n">Failed</th><th></th></tr></thead><tbody>
-          {jobs.data.map((j) => {
+        <div className="table-wrap"><table className="t"><thead><tr><jt.Th k="name">Import</jt.Th><jt.Th k="status">Status</jt.Th><jt.Th k="when">Progress</jt.Th><jt.Th k="created" className="n">New</jt.Th><jt.Th k="merged" className="n">Merged</jt.Th><jt.Th k="dups" className="n">Duplicates</jt.Th><jt.Th k="review" className="n">Review</jt.Th><jt.Th k="failed" className="n">Failed</jt.Th><th></th></tr></thead><tbody>
+          {jt.rows.map((j) => {
             const c = j.counts ?? {}; const found = c.found ?? 0;
             const doneN = (c.processed ?? 0) + (c.review ?? 0) + (c.duplicate ?? 0) + (c.failed ?? 0);
             return (
@@ -87,7 +98,7 @@ export default function ImportsPage() {
                 <td><b>{j.folder_ref || `#${j.id}`}</b><div className="small muted">{j.kind} · {dateTime(j.created_at)} · {j.created_by_name}</div></td>
                 <td><Badge>{j.status}</Badge>{j.error && <div className="small" style={{ color: 'var(--bad)' }}>{j.error}</div>}{j.blocked_files > 0 && <div className="small" style={{ color: 'var(--warn)' }} title="Files whose profiles were deleted with “don't import again”">{j.blocked_files} blocked file{j.blocked_files > 1 ? 's' : ''} skipped</div>}</td>
                 <td><div className="small">{doneN} of {found} read{c.pending ? ` · ${c.pending} waiting` : ''}</div><div className="bar"><div style={{ width: `${(doneN / Math.max(1, found)) * 100}%` }} /></div></td>
-                <td className="n">{c.created ?? 0}</td><td className="n">{c.merged ?? 0}</td><td className="n">{c.duplicate ?? 0}</td><td className="n">{c.review ?? 0}</td><td className="n">{c.failed ?? 0}</td>
+                <td className="n">{c.created ?? 0}</td><td className="n">{c.merged ?? 0}</td><td className="n">{(c.duplicate ?? 0) > 0 ? <a href="#" title="See which files were skipped and what they matched" onClick={(e) => { e.preventDefault(); setDupJob(String(j.id)); setTab('dups'); }}>{c.duplicate}</a> : 0}</td><td className="n">{c.review ?? 0}</td><td className="n">{c.failed ?? 0}</td>
                 <td><div className="row" style={{ justifyContent: 'flex-end' }}>
                   {ACTIVE.includes(j.status) && <Button small kind="danger" onClick={() => act(`/imports/${j.id}/cancel`, () => 'Import stopped')}>Stop</Button>}
                   {!ACTIVE.includes(j.status) && <Link className="btn small" href={`/linkedin?import=${j.id}`}>LinkedIn</Link>}
@@ -101,8 +112,8 @@ export default function ImportsPage() {
         </tbody></table></div>)}</Card>}
 
       {tab === 'review' && <Card pad={false}>{!review.data ? <Loading /> : !review.data.length ? <Empty>Nothing to review</Empty> : (
-        <div className="table-wrap"><table className="t"><thead><tr><th>File</th><th>Type</th><th>Person</th><th>Why</th><th></th></tr></thead><tbody>
-          {review.data.map((d) => <tr key={d.id}><td><a href={fileUrl(`/documents/${d.id}/file`)} target="_blank" rel="noreferrer">{d.filename}</a><div className="small muted">{d.source} {d.source_path}</div></td>
+        <div className="table-wrap"><table className="t"><thead><tr><rt.Th k="file">File</rt.Th><rt.Th k="type">Type</rt.Th><rt.Th k="person">Person</rt.Th><rt.Th k="why">Why</rt.Th><th></th></tr></thead><tbody>
+          {rt.rows.map((d) => <tr key={d.id}><td><a href={fileUrl(`/documents/${d.id}/file`)} target="_blank" rel="noreferrer">{d.filename}</a><div className="small muted">{d.source} {d.source_path}</div></td>
             <td><Badge tone={d.sensitive ? 'red' : 'blue'}>{d.doc_class ?? '?'}</Badge></td>
             <td>{d.person_id ? <Link href={`/talent/${d.person_id}`}>{d.full_name}</Link> : '—'}</td>
             <td className="small">{d.error}{d.possible_duplicate_of && <> · <Link href={`/talent/${d.possible_duplicate_of}`}>compare #{d.possible_duplicate_of}</Link> <Button small kind="ghost" onClick={() => merge(d.person_id, d.possible_duplicate_of)}>Merge</Button></>}</td>
@@ -111,7 +122,19 @@ export default function ImportsPage() {
 
       {tab === 'duplicates' && <Card><p style={{ margin: 0 }}>Duplicate people are now handled on the <Link href="/duplicates">Duplicates</Link> page: grouped records, AI checks, a field-by-field merge preview and one-click merging of the safe ones. A scan runs automatically after every import.</p></Card>}
 
-      {tab === 'failed' && <Card pad={false}>{!(failed.data ?? []).length ? <Empty>No failures</Empty> : <table className="t"><tbody>{failed.data!.map((d) => <tr key={d.id}><td>{d.filename}<div className="small muted">{d.source_path}</div></td><td className="small">{d.error}</td></tr>)}</tbody></table>}</Card>}
+      {tab === 'dups' && <Card pad={false} title="Files skipped as duplicates" actions={<select style={{ width: 'auto' }} value={dupJob} onChange={(e) => setDupJob(e.target.value)} aria-label="Import">
+          <option value="">All imports (latest 500)</option>{(jobs.data ?? []).map((j) => <option key={j.id} value={j.id}>{j.folder_ref || `Import #${j.id}`} · {dateTime(j.created_at)}</option>)}</select>}>
+        <p className="small muted" style={{ margin: '10px 16px' }}>A file is skipped when the same file, or the same resume text in another format, was imported before. Each row says which profile already has it, including profiles archived in Junk clean-up (hidden from search). If the match is wrong, import it as a new profile, or merge it into the right one.</p>
+        {!dups.data ? <Loading /> : !dups.data.length ? <Empty>No duplicates skipped{dupJob ? ' in this import' : ''}</Empty> : <div className="table-wrap"><table className="t">
+          <thead><tr><th>File</th><th>What it matched, and what to do</th><th>When</th></tr></thead>
+          <tbody>{dups.data.map((d) => <tr key={d.id}>
+            <td style={{ maxWidth: 280 }}><b className="small">{d.filename}</b><div className="small muted">{d.source_path}</div></td>
+            <td>{d.duplicate ? <DuplicateFile documentId={d.id} dup={d.duplicate} onDone={() => { jobs.reload(); }} /> : <span className="small">{d.error}</span>}</td>
+            <td className="small" style={{ whiteSpace: 'nowrap' }}>{dateTime(d.created_at)}</td>
+          </tr>)}</tbody></table></div>}
+      </Card>}
+
+      {tab === 'failed' && <Card pad={false}>{!(failed.data ?? []).length ? <Empty>No failures</Empty> : <table className="t"><thead><tr><ft.Th k="file">File</ft.Th><ft.Th k="why">Error</ft.Th></tr></thead><tbody>{ft.rows.map((d) => <tr key={d.id}><td>{d.filename}<div className="small muted">{d.source_path}</div></td><td className="small">{d.error}</td></tr>)}</tbody></table>}</Card>}
 
       {tab === 'blocked' && isAdmin && <Card title="Files blocked when their profiles were deleted" pad={false}
         actions={(blockedList.data?.length ?? 0) > 1 && <Button small onClick={() => confirm(`Allow all ${blockedList.data!.length} blocked files to be imported again?`) && a.run(async () => { const r = await api('/blocked-files/unblock', { body: { all: true } }); setInfo(`${r.unblocked} file(s) allowed again. Upload them again or re-run their imports.`); blockedList.reload(); jobs.reload(); })}>Allow all again</Button>}>

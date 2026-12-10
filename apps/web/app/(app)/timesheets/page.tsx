@@ -3,6 +3,7 @@ import { useRef, useState } from 'react';
 import Link from 'next/link';
 import { api, fileUrl } from '@/lib/api';
 import { Alert, Badge, Button, Card, Empty, Field, Loading, Modal, Page, dateTime, useAction, useApi, useForm } from '@/lib/ui';
+import { useTable, QuickSearch } from '@/lib/table';
 
 const thisMonth = () => new Date().toISOString().slice(0, 7);
 
@@ -10,6 +11,8 @@ export default function TimesheetsPage() {
   const [period, setPeriod] = useState(thisMonth());
   const [status, setStatus] = useState('');
   const { data, error, reload } = useApi<any[]>(`/timesheets?period=${period}${status ? `&status=${status}` : ''}`, [period, status]);
+  const tbl = useTable(data, { text: (x) => [x.full_name, x.role_title, x.client, x.status, x.approved_by],
+    sorts: { name: (x) => x.full_name, client: (x) => x.client, qty: (x) => Number(x.rate_unit === 'hour' ? x.hours : x.days_worked), status: (x) => x.status, invoiced: (x) => (x.invoice_id ? 1 : 0) } });
   const [entry, setEntry] = useState<any>(null);
   const [info, setInfo] = useState<string | null>(null);
   const a = useAction();
@@ -26,11 +29,12 @@ export default function TimesheetsPage() {
       <Alert>{error ?? a.error}</Alert>
       <Alert tone="good">{info}</Alert>
       <p className="small muted" style={{ marginTop: -6 }}>Reminders also go out automatically every day from 2 days before month end until each timesheet is submitted, and escalate to the account manager when overdue.</p>
+      <QuickSearch t={tbl} placeholder="Search contractor, role, client…" />
       <Card pad={false}>
         {!data ? <Loading /> : !data.length ? <Empty>No timesheets for this period. Click “Open period”.</Empty> : (
           <div className="table-wrap"><table className="t">
-            <thead><tr><th>Contractor</th><th>Client</th><th className="n">Hours / days</th><th>Proof</th><th>Status</th><th>Invoice / payout</th><th></th></tr></thead>
-            <tbody>{data.map((t) => (
+            <thead><tr><tbl.Th k="name">Contractor</tbl.Th><tbl.Th k="client">Client</tbl.Th><tbl.Th k="qty" className="n">Hours / days</tbl.Th><th>Proof</th><tbl.Th k="status">Status</tbl.Th><tbl.Th k="invoiced">Invoice / payout</tbl.Th><th></th></tr></thead>
+            <tbody>{tbl.rows.map((t) => (
               <tr key={t.id}>
                 <td><Link href={`/talent/${t.person_id}`}><b>{t.full_name}</b></Link><div className="small muted">{t.role_title}</div></td>
                 <td>{t.client}</td>

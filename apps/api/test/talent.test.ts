@@ -791,3 +791,43 @@ test('edit the whole profile: details, LinkedIn, skills, work history with proje
   await call('POST', `/persons/${id}/linkedin`, { remove: true });
   assert.equal((await db.one('SELECT linkedin_url FROM persons WHERE id = $1', [id])).linkedin_url, null);
 });
+
+test('duplicates on import: says which profile has it (even archived), import anyway as new or merge, failed earlier copies do not count', async () => {
+  const { ingestFile } = await import('../src/lib/ingest.js');
+  const { sha256 } = await import('../src/lib/storage.js');
+  const txt = Buffer.from('Harish Venkatesan\nharish.v@example.com | 9811122233\nSAP Basis Consultant, Infosys, Mar 2018 - Present\nS/4HANA upgrades and HANA DB administration.\nSkills: SAP Basis, HANA, Solution Manager');
+  const first = await ingestFile(txt, 'Harish_V.txt', { source: 'upload' } as any, 'text/plain');
+  const pid = first.personId!;
+  await db.q(`UPDATE persons SET archived_at = now(), archived_reason = 'test archive' WHERE id = $1`, [pid]);
+  // same file again: skipped, and the explanation points at the archived profile
+  const again = await ingestFile(txt, 'Harish_V_copy.txt', { source: 'upload' } as any, 'text/plain');
+  assert.equal(again.status, 'duplicate');
+  const list = (await call('GET', '/documents?status=duplicate')).body;
+  const row = list.find((d: any) => d.id === again.documentId);
+  assert.equal(row.duplicate.person_id, pid); assert.equal(row.duplicate.archived, true); assert.equal(row.duplicate.kind, 'same_file');
+  assert.match(row.duplicate.explanation, /archived in Junk clean-up/);
+  // import anyway as a separate profile
+  const asNew = (await call('POST', `/documents/${again.documentId}/import-anyway`, { mode: 'new' })).body;
+  assert.ok(asNew.personId && asNew.personId !== pid && asNew.created, JSON.stringify(asNew));
+  assert.ok((await db.one('SELECT storage_path FROM documents WHERE id = $1', [again.documentId])).storage_path, 'has its own stored copy');
+  // same text in another file: merge into the archived profile restores it
+  const variant = Buffer.concat([txt, Buffer.from('\n')]);
+  const third = await ingestFile(variant, 'Harish_V.doc.txt', { source: 'upload' } as any, 'text/plain');
+  assert.equal(third.status, 'duplicate');
+  const merged = (await call('POST', `/documents/${third.documentId}/import-anyway`, { mode: 'merge', person_id: pid })).body;
+  assert.equal(merged.personId, pid);
+  assert.equal((await db.one('SELECT archived_at FROM persons WHERE id = $1', [pid])).archived_at, null, 'restored');
+  assert.equal((await call('POST', `/documents/${third.documentId}/import-anyway`, { mode: 'new' })).status, 400, 'only skipped duplicates');
+  assert.equal((await call('POST', `/documents/${first.documentId}/import-anyway`, { mode: 'oops' })).status, 400);
+  // an earlier copy that failed to read is not an original
+  const buf2 = Buffer.from('Lata Mangeshkar Rao\nlata.rao@example.com | 9822233344\nQA Lead, Wipro, 2016 - Present\nSelenium, API testing.\nSkills: Selenium, Postman, Java');
+  await db.insert('documents', { filename: 'Lata.txt', mime: 'text/plain', storage_path: '', sha256: sha256(buf2), source: 'upload', status: 'failed', error: 'could not read' });
+  const lata = await ingestFile(buf2, 'Lata.txt', { source: 'upload' } as any, 'text/plain');
+  assert.notEqual(lata.status, 'duplicate'); assert.ok(lata.personId);
+  // upload results carry the explanation too
+  const boundary = '----raxdup' + Date.now();
+  const payload = Buffer.concat([Buffer.from(`--${boundary}\r\nContent-Disposition: form-data; name="files"; filename="Lata again.txt"\r\nContent-Type: text/plain\r\n\r\n`), buf2, Buffer.from(`\r\n--${boundary}--\r\n`)]);
+  const up = await app.inject({ method: 'POST', url: '/uploads/resumes', headers: { ...H(), 'content-type': `multipart/form-data; boundary=${boundary}` }, payload });
+  const r0 = up.json().results[0];
+  assert.equal(r0.status, 'duplicate'); assert.equal(r0.duplicate.person_id, lata.personId); assert.match(r0.duplicate.explanation, /Already in the database as/);
+});
