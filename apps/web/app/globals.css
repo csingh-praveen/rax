@@ -398,3 +398,36 @@ th.n.sortable { text-align: right; }
 .ph-pop-title { font-weight: 600; margin-bottom: 6px; }
 .ph-pop input, .ph-pop textarea { width: 100%; }
 input.changed-input { background: #fff6d6; }
+
+/* timesheet calendar */
+.tsc-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding: 10px 14px; border-bottom: 1px solid var(--line); background: #fafbfc; position: sticky; top: 0; z-index: 2; }
+.tsc-hours { width: 64px; padding: 4px 6px; min-height: 0; }
+.tsc-body { display: grid; grid-template-columns: minmax(0, 1fr) 280px; gap: 16px; padding: 14px; }
+@media (max-width: 1100px) { .tsc-body { grid-template-columns: 1fr; } }
+.tsc-grid { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 6px; user-select: none; }
+.tsc-dow { font-size: 12px; font-weight: 600; color: var(--ink-3); text-align: center; padding-bottom: 2px; }
+.tsc-day { position: relative; display: flex; flex-direction: column; align-items: flex-start; gap: 2px; min-height: 78px; padding: 6px 8px; border: 1px solid var(--line); border-radius: 8px; background: #fff; text-align: left; cursor: pointer; font: inherit; color: inherit; }
+.tsc-day:hover { border-color: #b9c4dd; }
+.tsc-day.on { outline: 2px solid var(--accent); outline-offset: -1px; box-shadow: 0 0 0 3px var(--accent-soft); }
+.tsc-num { font-weight: 700; font-size: 15px; }
+.tsc-kind { font-size: 12px; font-weight: 600; }
+.tsc-hrs { font-size: 12px; color: var(--ink-2); }
+.tsc-note { position: absolute; top: 5px; right: 8px; font-size: 12px; color: var(--ink-3); }
+.tsc-flag { font-size: 11px; color: var(--warn); }
+.tsc-day.k-work { background: #f1f8f3; border-color: #cfe6d6; } .tsc-day.k-work .tsc-kind { color: #1f7a3d; }
+.tsc-day.k-leave { background: #f6f2ff; border-color: #ddd2fb; } .tsc-day.k-leave .tsc-kind { color: #5b3cc4; }
+.tsc-day.k-holiday { background: #fff8eb; border-color: #f3dfb2; } .tsc-day.k-holiday .tsc-kind { color: #a86400; }
+.tsc-day.k-weekend { background: #f6f7f9; color: var(--ink-3); } .tsc-day.k-weekend .tsc-kind { color: var(--ink-3); font-weight: 500; }
+.tsc-day.k-unbooked { background: repeating-linear-gradient(45deg, #fafafa, #fafafa 6px, #f0f0f0 6px, #f0f0f0 12px); color: var(--ink-3); }
+.tsc-day.pending { border-color: #f0b35b; }
+.tsc-side { border: 1px solid var(--line); border-radius: 10px; padding: 12px; display: flex; flex-direction: column; gap: 10px; align-self: start; position: sticky; top: 60px; background: #fff; }
+.tsc-side-title { font-weight: 700; }
+.tsc-legend { display: flex; flex-direction: column; gap: 6px; margin-top: 12px; }
+.tsc-legend span { display: flex; align-items: center; gap: 8px; }
+.tsc-legend i { width: 14px; height: 14px; border-radius: 4px; border: 1px solid var(--line); display: inline-block; }
+.tsc-legend i.k-work { background: #f1f8f3; } .tsc-legend i.k-leave { background: #f6f2ff; } .tsc-legend i.k-holiday { background: #fff8eb; } .tsc-legend i.k-weekend { background: #f6f7f9; } .tsc-legend i.k-unbooked { background: #ececec; }
+.ts-drop { border: 2px dashed #c5cede; border-radius: 10px; padding: 14px 16px; display: flex; align-items: center; gap: 14px; background: #fbfcfe; margin-bottom: 14px; }
+.ts-drop.over { border-color: var(--accent); background: var(--accent-soft); }
+.ts-drop .ts-drop-icon { font-size: 26px; }
+.ts-nav { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 0 0 12px; }
+.ts-nav select { width: auto; }

@@ -2,13 +2,15 @@
 import { api } from '@/lib/api';
 import { Alert, Button, Field, Modal, useAction, useApi, useForm } from '@/lib/ui';
 
+const fyShort = () => { const d = new Date(); const y = d.getMonth() >= 3 ? d.getFullYear() : d.getFullYear() - 1; return `${String(y).slice(2)}-${String(y + 1).slice(2)}`; };
+
 export function ClientForm({ initial, onSaved, onClose }: { initial?: any; onSaved: (c: any) => void; onClose: () => void }) {
   const users = useApi('/users');
   const templates = useApi('/invoice-templates');
   const f = useForm({ name: '', legal_name: '', gstin: '', pan: '', billing_address: '', payment_terms_days: 30, stage: 'active', account_manager_id: '', notes: '', ...initial });
   const a = useAction();
   const save = () => a.run(async () => {
-    const body = { ...f.v, payment_terms_days: Number(f.v.payment_terms_days), account_manager_id: f.v.account_manager_id ? Number(f.v.account_manager_id) : null,
+    const body = { ...f.v, code: f.v.code ? String(f.v.code).trim().toUpperCase() : null, invoice_start_seq: f.v.invoice_start_seq === '' || f.v.invoice_start_seq == null ? null : Number(f.v.invoice_start_seq), payment_terms_days: Number(f.v.payment_terms_days), account_manager_id: f.v.account_manager_id ? Number(f.v.account_manager_id) : null,
       invoice_template_id: f.v.invoice_template_id ? Number(f.v.invoice_template_id) : null, invoice_grouping: f.v.invoice_grouping || null };
     onSaved(initial?.id ? await api(`/clients/${initial.id}`, { method: 'PATCH', body }) : await api('/clients', { body }));
   });
@@ -18,6 +20,8 @@ export function ClientForm({ initial, onSaved, onClose }: { initial?: any; onSav
       <div className="form">
         <Field label="Client name"><input value={f.v.name} onChange={f.set('name')} /></Field>
         <Field label="Legal entity"><input value={f.v.legal_name ?? ''} onChange={f.set('legal_name')} /></Field>
+        <Field label="Client code" hint="3 letters, starts the invoice number: IBS/26-27/221"><input value={f.v.code ?? ''} maxLength={3} style={{ textTransform: 'uppercase' }} onChange={(e) => f.patch({ code: e.target.value.replace(/[^a-z]/gi, '').toUpperCase() })} placeholder="e.g. IBS" /></Field>
+        <Field label="Invoice starting number" hint={`Next number this financial year${f.v.code ? `: ${String(f.v.code).toUpperCase()}/${fyShort()}/${f.v.invoice_start_seq || 1}` : ''} (if higher than the last one used). Each new financial year starts again at 1.`}><input type="number" min={1} step={1} value={f.v.invoice_start_seq ?? ''} onChange={f.set('invoice_start_seq')} placeholder="e.g. 221" /></Field>
         <Field label="GSTIN" hint="State code is taken from the first two digits"><input value={f.v.gstin ?? ''} onChange={f.set('gstin')} /></Field>
         <Field label="PAN"><input value={f.v.pan ?? ''} onChange={f.set('pan')} /></Field>
         <Field label="Payment terms (days)"><input type="number" value={f.v.payment_terms_days} onChange={f.set('payment_terms_days')} /></Field>

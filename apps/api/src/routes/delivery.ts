@@ -2,7 +2,7 @@ import type { FastifyInstance } from 'fastify';
 import { q, one, update } from '../db/index.js';
 import { roles, FINANCE, DELIVERY } from '../lib/auth.js';
 import { createPlacement, ensureTimesheet, submitTimesheet, decideTimesheet, timesheetLink, runTimesheetChasers, adminApproveTimesheet } from '../lib/hr.js';
-import { runInvoices, recordPayment, runPayouts, markPayoutPaid, payoutBankCsv, ageing, invoiceHtml, sendInvoiceReminder } from '../lib/accounting.js';
+import { deleteDraftInvoice, runInvoices, recordPayment, runPayouts, markPayoutPaid, payoutBankCsv, ageing, invoiceHtml, sendInvoiceReminder } from '../lib/accounting.js';
 import { notifyPerson } from '../lib/messaging.js';
 import { saveFile, readFile } from '../lib/storage.js';
 import { periodLabel } from '../lib/hr.js';
@@ -130,6 +130,23 @@ export default async function deliveryRoutes(app: FastifyInstance) {
     if (pl.start_date > end || (pl.end_date && pl.end_date < start)) return reply.code(400).send({ error: `This assignment runs ${pl.start_date} to ${pl.end_date ?? 'open'}, outside that month` });
     return ensureTimesheet(pl.id, d);
   });
+  /** Moving around from one timesheet: the same contractor's other months, and other contractors in the same month. */
+  app.get('/timesheets/:id/nav', { preHandler: roles(...DELIVERY) }, async (req, reply) => {
+    const ts = await one(`SELECT ts.id, ts.period_start, ts.placement_id, pl.start_date, pl.end_date, pl.client_id FROM timesheets ts JOIN placements pl ON pl.id = ts.placement_id WHERE ts.id = $1`, [Number((req.params as any).id)]);
+    if (!ts) return reply.code(404).send({ error: 'Not found' });
+    const mine = await q(`SELECT id, to_char(period_start, 'YYYY-MM') AS period, status FROM timesheets WHERE placement_id = $1`, [ts.placement_id]);
+    const month = (d: string, k: number) => { const x = new Date(`${d.slice(0, 7)}-01T00:00:00Z`); x.setUTCMonth(x.getUTCMonth() + k); return x.toISOString().slice(0, 7); };
+    const first = String(ts.start_date).slice(0, 7), last = ts.end_date ? String(ts.end_date).slice(0, 7) : month(new Date().toISOString(), 0);
+    const months: { period: string; id: number | null; status: string | null }[] = [];
+    for (let m = month(String(ts.period_start), -12); m <= month(String(ts.period_start), 12); m = month(m, 1)) {
+      if (m < first || m > (last > String(ts.period_start).slice(0, 7) ? last : String(ts.period_start).slice(0, 7))) continue;
+      const t = mine.find((x: any) => x.period === m);
+      months.push({ period: m, id: t?.id ?? null, status: t?.status ?? null });
+    }
+    const others = await q(`SELECT ts.id, p.full_name, c.name AS client, ts.status FROM timesheets ts JOIN placements pl ON pl.id = ts.placement_id JOIN persons p ON p.id = pl.person_id JOIN clients c ON c.id = pl.client_id
+      WHERE ts.period_start = $1 ORDER BY (pl.client_id = $2) DESC, c.name, p.full_name`, [ts.period_start, ts.client_id]);
+    return { placement_id: ts.placement_id, months, others };
+  });
   /** Contractors on assignment in a month, and whether they have a timesheet yet. */
   app.get('/timesheets/missing', { preHandler: roles(...DELIVERY) }, async (req) => {
     const period = String((req.query as any).period ?? '');
@@ -216,7 +233,19 @@ export default async function deliveryRoutes(app: FastifyInstance) {
 
   app.post('/invoices/run', { preHandler: fin }, async (req) => {
     const b = req.body as any;
-    return runInvoices(b.period_start, b.period_end, b.client_id ? Number(b.client_id) : undefined);
+    return runInvoices(b.period_start, b.period_end, b.client_id ? Number(b.client_id) : undefined, new Date(), { dryRun: !!b.preview });
+  });
+  app.delete('/invoices/:id', { preHandler: fin }, async (req, reply) => {
+    try { return await deleteDraftInvoice(Number((req.params as any).id)); } catch (e: any) { return reply.code(400).send({ error: e.message }); }
+  });
+  /** Delete several drafts at once; anything that is not a deletable draft is listed and left alone. */
+  app.post('/invoices/delete-drafts', { preHandler: fin }, async (req) => {
+    const ids: number[] = ((req.body as any)?.ids ?? []).map(Number);
+    const deleted: string[] = [], skipped: { id: number; error: string }[] = [];
+    // highest numbers first, so freed numbers are reused from the bottom up
+    const rows = await q('SELECT id FROM invoices WHERE id = ANY($1) ORDER BY seq DESC NULLS LAST, id DESC', [ids]);
+    for (const r of rows) { try { deleted.push((await deleteDraftInvoice(r.id)).number); } catch (e: any) { skipped.push({ id: r.id, error: e.message }); } }
+    return { deleted, skipped };
   });
   app.post('/invoices/:id/issue', { preHandler: fin }, async (req) => {
     const id = Number((req.params as any).id);

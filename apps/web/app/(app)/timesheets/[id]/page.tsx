@@ -5,6 +5,8 @@ import { api, fileUrl, getUser } from '@/lib/api';
 import { Alert, Badge, Button, Card, Field, Loading, Modal, Page, dateTime, inr, useAction, useApi } from '@/lib/ui';
 import { TimesheetGrid, TotalsBar, dayTotals, fillWeekdays, type Day } from '@/components/TimesheetGrid';
 import { FileChecks } from '@/components/TimesheetImport';
+import { TimesheetCalendar } from '@/components/TimesheetCalendar';
+import { useRouter } from 'next/navigation';
 
 const HEADER_KEYS = ['client_employee_ref', 'project', 'client_manager', 'notes', 'leave_carry_in', 'leave_allowed', 'leave_taken', 'leave_lop', 'leave_carry_out'] as const;
 
@@ -24,6 +26,18 @@ export default function TimesheetFormPage({ params }: { params: Promise<{ id: st
   const a = useAction();
   const fileRef = useRef<HTMLInputElement>(null);
   const role = getUser()?.role;
+  const router = useRouter();
+  const nav = useApi<any>(`/timesheets/${id}/nav`, [id]);
+  const [view, setView] = useState<'calendar' | 'list'>('calendar');
+  const [over, setOver] = useState(false);
+  useEffect(() => { try { const v = localStorage.getItem('rax-ts-view'); if (v === 'list' || v === 'calendar') setView(v); } catch {} }, []);
+  const pickView = (v: 'calendar' | 'list') => { setView(v); try { localStorage.setItem('rax-ts-view', v); } catch {} };
+  const go = (to: { id?: number | null; period?: string }) => a.run(async () => {
+    if (dirty && !confirm('You have unsaved changes on this timesheet. Leave without saving?')) return;
+    if (to.id) { router.push(`/timesheets/${to.id}`); return; }
+    const t = await api<any>('/timesheets/add', { body: { placement_id: nav.data.placement_id, period: to.period } });
+    router.push(`/timesheets/${t.id}`);
+  });
 
   // load (and reload after saving) into the editable state
   useEffect(() => {
@@ -77,11 +91,27 @@ export default function TimesheetFormPage({ params }: { params: Promise<{ id: st
       actions={<>
         <Link className="btn" href={`/timesheets?period=${data.period_start.slice(0, 7)}`}>← Timesheets</Link>
         <a className="btn" href={fileUrl(`/timesheets/${data.id}/form.xlsx`)} title="Download in the daily layout, to print and sign">Excel</a>
-        {can && <><Button onClick={() => fileRef.current?.click()} title="Fill the days from the client's Excel or PDF timesheet">Fill from a client file</Button>
-          <input ref={fileRef} type="file" hidden accept=".xlsx,.xls,.csv,.pdf" onChange={(e) => { const f = e.target.files?.[0]; if (f) readFile(f); e.target.value = ''; }} /></>}
+        {can && <><input ref={fileRef} type="file" hidden accept=".xlsx,.xls,.csv,.pdf" onChange={(e) => { const f = e.target.files?.[0]; if (f) readFile(f); e.target.value = ''; }} /></>}
       </>}>
       <Alert>{a.error}</Alert><Alert tone="good">{info}</Alert>
       {data.edit_problem && <Alert tone="info">{data.edit_problem}</Alert>}
+      {nav.data && <div className="ts-nav">
+        {(() => { const ms = nav.data.months; const k = ms.findIndex((m: any) => m.period === data.period_start.slice(0, 7)); return <>
+          <Button small disabled={k <= 0} onClick={() => go(ms[k - 1])} title="Previous month">← {k > 0 ? monthName(ms[k - 1].period) : ''}</Button>
+          <select value={data.period_start.slice(0, 7)} onChange={(e) => go(ms.find((m: any) => m.period === e.target.value))} aria-label="Month">
+            {ms.map((m: any) => <option key={m.period} value={m.period}>{monthName(m.period)}{m.id ? ` · ${m.status}` : ' · not started'}</option>)}</select>
+          <Button small disabled={k < 0 || k >= ms.length - 1} onClick={() => go(ms[k + 1])} title="Next month">{k >= 0 && k < ms.length - 1 ? monthName(ms[k + 1].period) : ''} →</Button>
+        </>; })()}
+        <span className="muted small" style={{ marginLeft: 8 }}>Contractor</span>
+        <select value={data.id} onChange={(e) => go({ id: Number(e.target.value) })} aria-label="Contractor">
+          {nav.data.others.map((o: any) => <option key={o.id} value={o.id}>{o.full_name} · {o.client} ({o.status})</option>)}</select>
+      </div>}
+      {can && <div className={`ts-drop${over ? ' over' : ''}`} onDragOver={(e) => { e.preventDefault(); setOver(true); }} onDragLeave={() => setOver(false)}
+        onDrop={(e) => { e.preventDefault(); setOver(false); const f = e.dataTransfer.files?.[0]; if (f) readFile(f); }}>
+        <span className="ts-drop-icon" aria-hidden>⤓</span>
+        <div style={{ flex: 1 }}><b>Fill from the client&apos;s timesheet</b><div className="small muted">Drop the Excel or PDF here, or choose it: daily timesheet (one row per date), task grid (hours per task per day), or the client&apos;s time booking report PDF. The days are filled in for you to check; nothing is saved until you click Save.</div></div>
+        <Button busy={a.busy} onClick={() => fileRef.current?.click()}>Choose file</Button>
+      </div>}
       {data.prefilled && can && <Alert tone="info">Not filled in yet: every weekday is shown as a full working day. Mark leave and holidays, or fill it from the client&apos;s file.</Alert>}
       {fileInfo && <Card title={<span className="row" style={{ gap: 8 }}>Read from {fileInfo.filename} <Badge tone="blue">{fileInfo.parsed.format_label}</Badge></span>}>
         <FileChecks item={fileInfo} />
@@ -98,6 +128,13 @@ export default function TimesheetFormPage({ params }: { params: Promise<{ id: st
       </div>
 
       <TotalsBar days={days} workingDays={Number(workingDays) || counted} hourly={hourly} />
+
+      <Card title="Days" pad={false} style={{ marginBottom: 16 }} actions={<span className="row" style={{ gap: 6 }}>
+        <span className="tabs" style={{ margin: 0 }}><button className={view === 'calendar' ? 'tab active' : 'tab'} onClick={() => pickView('calendar')}>Calendar</button><button className={view === 'list' ? 'tab active' : 'tab'} onClick={() => pickView('list')}>Day list</button></span>
+        {can && <Button small kind="ghost" onClick={() => change(fillWeekdays(days, hourly))} title="Every weekday as a full working day, weekends off">Fill weekdays</Button>}</span>}>
+        {view === 'calendar' ? <TimesheetCalendar days={days} onChange={can ? change : undefined} hourly={hourly} editable={can} />
+          : <TimesheetGrid days={days} onChange={can ? change : undefined} hourly={hourly} editable={can} />}
+      </Card>
 
       <div className="grid g2" style={{ marginBottom: 16 }}>
         <Card title="Details">
@@ -123,9 +160,6 @@ export default function TimesheetFormPage({ params }: { params: Promise<{ id: st
         </Card>
       </div>
 
-      <Card title="Days" pad={false} actions={can && <Button small kind="ghost" onClick={() => change(fillWeekdays(days, hourly))} title="Every weekday as a full working day, weekends off">Fill weekdays</Button>}>
-        <TimesheetGrid days={days} onChange={can ? change : undefined} hourly={hourly} editable={can} />
-      </Card>
 
       {can && <div className="row sticky-actions" style={{ justifyContent: 'flex-end', gap: 8, marginTop: 14 }}>
         {['submitted', 'approved'].includes(data.status) && <Button kind="danger" onClick={() => setRejecting(true)}>{data.status === 'approved' ? 'Reopen' : 'Send back'}</Button>}
@@ -166,3 +200,5 @@ function RejectForm({ busy, onCancel, onSend }: any) {
     <div className="modal-foot"><Button onClick={onCancel}>Cancel</Button><Button kind="danger" busy={busy} disabled={!reason.trim()} onClick={() => onSend(reason)}>Send back</Button></div>
   </>;
 }
+
+const monthName = (p: string) => new Date(`${p}-01T00:00:00Z`).toLocaleString('en-GB', { month: 'short', year: 'numeric', timeZone: 'UTC' });

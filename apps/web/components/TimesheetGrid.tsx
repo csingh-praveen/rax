@@ -21,7 +21,7 @@ export function dayTotals(days: Day[]) {
 }
 
 /** Changing the type of a day sets the obvious billable day and hours; they can still be changed after. */
-function withKind(d: Day, kind: Day['kind']): Day {
+export function withKind(d: Day, kind: Day['kind']): Day {
   if (kind === 'work') return { ...d, kind, billed: d.billed || 1, hours: d.hours || 8 };
   if (kind === 'leave') return { ...d, kind, billed: 0, hours: 0 };
   return { ...d, kind, billed: 0, hours: 0, ot_hours: 0 };

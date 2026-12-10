@@ -1,12 +1,13 @@
 import { protectBeforeMasterUpdate } from '../lib/invoiceEdit.js';
+import { financialYear } from '../lib/accounting.js';
 import type { FastifyInstance } from 'fastify';
 import { createPlacement, checkDirectPlacement } from '../lib/hr.js';
 import { getSettings } from '../lib/settings.js';
 import { marginPct } from './recruiting.js';
-import { q, one, insert, update } from '../db/index.js';
+import { q, one, insert, update, tx } from '../db/index.js';
 import { roles } from '../lib/auth.js';
 
-const CLIENT_FIELDS = ['name', 'legal_name', 'gstin', 'pan', 'state_code', 'billing_address', 'payment_terms_days', 'currency', 'stage', 'account_manager_id', 'notes', 'invoice_template_id', 'invoice_grouping', 'gst_supply_type', 'billing_city', 'billing_pincode'];
+const CLIENT_FIELDS = ['code', 'invoice_start_seq', 'name', 'legal_name', 'gstin', 'pan', 'state_code', 'billing_address', 'payment_terms_days', 'currency', 'stage', 'account_manager_id', 'notes', 'invoice_template_id', 'invoice_grouping', 'gst_supply_type', 'billing_city', 'billing_pincode'];
 const CONTACT_FIELDS = ['client_id', 'name', 'email', 'phone', 'role'];
 const CONTRACT_FIELDS = ['client_id', 'name', 'billing_model', 'po_number', 'ot_multiplier', 'start_date', 'end_date', 'msa_expiry', 'payout_policy'];
 const RATE_FIELDS = ['contract_id', 'role', 'exp_band', 'bill_rate', 'unit', 'effective_from'];
@@ -20,6 +21,8 @@ const withState = (b: any) => {
   if ('billing_pincode' in b) out.billing_pincode = String(b.billing_pincode ?? '').replace(/\D/g, '').slice(0, 6) || null;
   if ('billing_city' in b) out.billing_city = String(b.billing_city ?? '').trim() || null;
   if ('gst_supply_type' in b && !b.gst_supply_type) out.gst_supply_type = 'B2B';
+  if ('code' in b) out.code = b.code ? String(b.code).trim().toUpperCase() : null;
+  if ('invoice_start_seq' in b) out.invoice_start_seq = b.invoice_start_seq === null || b.invoice_start_seq === '' || b.invoice_start_seq === undefined ? null : Number(b.invoice_start_seq);
   return out;
 };
 const canEdit = roles('account_manager');
@@ -49,7 +52,7 @@ export default async function crmRoutes(app: FastifyInstance) {
     if (!client) return reply.code(404).send({ error: 'Client not found' });
     const [contacts, contracts, requirements, placements, invoices, selected] = await Promise.all([
       q('SELECT * FROM contacts WHERE client_id = $1 ORDER BY name', [id]),
-      q(`SELECT ct.*, coalesce((SELECT json_agg(rc ORDER BY rc.role) FROM rate_cards rc WHERE rc.contract_id = ct.id), '[]') AS rate_cards FROM contracts ct WHERE client_id = $1 ORDER BY id DESC`, [id]),
+      q(`SELECT ct.*, coalesce((SELECT json_agg(rc ORDER BY rc.role) FROM rate_cards rc WHERE rc.contract_id = ct.id), '[]') AS rate_cards FROM contracts ct WHERE client_id = $1 ORDER BY ct.sort_order NULLS LAST, ct.id`, [id]),
       q('SELECT * FROM requirements WHERE client_id = $1 ORDER BY id DESC', [id]),
       q('SELECT pl.*, p.full_name, k.name AS contract_name FROM placements pl JOIN persons p ON p.id = pl.person_id LEFT JOIN contracts k ON k.id = pl.contract_id WHERE pl.client_id = $1 ORDER BY pl.start_date DESC', [id]),
       q('SELECT * FROM invoices WHERE client_id = $1 ORDER BY issue_date DESC', [id]),
@@ -58,14 +61,33 @@ export default async function crmRoutes(app: FastifyInstance) {
     return { client, contacts, contracts, requirements, placements, invoices, selected };
   });
 
-  app.post('/clients', { preHandler: canEdit }, async (req) => insert('clients', withState(pick(req.body, CLIENT_FIELDS))));
-  app.patch('/clients/:id', { preHandler: canEdit }, async (req) => {
+  app.post('/clients', { preHandler: canEdit }, async (req, reply) => {
+    const body = withState(pick(req.body, CLIENT_FIELDS));
+    const bad = await clientCodeProblem(body); if (bad) return reply.code(400).send({ error: bad });
+    if (body.invoice_start_seq) body.invoice_start_fy = financialYear(new Date());
+    return insert('clients', body);
+  });
+  app.patch('/clients/:id', { preHandler: canEdit }, async (req, reply) => {
     const id = Number((req.params as any).id);
     const patch = withState(pick(req.body, CLIENT_FIELDS));
+    const bad = await clientCodeProblem(patch, id); if (bad) return reply.code(400).send({ error: bad });
+    if (patch.invoice_start_seq !== undefined) {
+      const cur = await one('SELECT invoice_start_seq FROM clients WHERE id = $1', [id]);
+      if (Number(cur?.invoice_start_seq ?? 0) !== Number(patch.invoice_start_seq ?? 0)) patch.invoice_start_fy = patch.invoice_start_seq ? financialYear(new Date()) : null;
+    }
     await protectBeforeMasterUpdate('client', id, patch); // issued invoices keep the name, GSTIN and address they were sent with
     return update('clients', id, patch);
   });
 
+  /** New order of a client's contracts (ids, first to last): invoices are created and numbered in this order. */
+  app.put('/clients/:id/contract-order', { preHandler: canEdit }, async (req, reply) => {
+    const id = Number((req.params as any).id);
+    const ids: number[] = ((req.body as any)?.ids ?? []).map(Number);
+    const mine = (await q('SELECT id FROM contracts WHERE client_id = $1', [id])).map((r: any) => r.id);
+    if (ids.length !== mine.length || !ids.every((x) => mine.includes(x))) return reply.code(400).send({ error: "Send every one of this client's contracts, in the new order" });
+    await tx(async (c) => { for (const [i, cid] of ids.entries()) await c.query('UPDATE contracts SET sort_order = $2 WHERE id = $1', [cid, i + 1]); });
+    return q('SELECT id, name, sort_order FROM contracts WHERE client_id = $1 ORDER BY sort_order, id', [id]);
+  });
   app.post('/contacts', { preHandler: roles('account_manager', 'recruiter') }, async (req) => insert('contacts', pick(req.body, CONTACT_FIELDS)));
   app.patch('/contacts/:id', { preHandler: roles('account_manager', 'recruiter') }, async (req) => update('contacts', Number((req.params as any).id), pick(req.body, CONTACT_FIELDS)));
   app.delete('/contacts/:id', { preHandler: canEdit }, async (req) => { await q('DELETE FROM contacts WHERE id = $1', [Number((req.params as any).id)]); return { ok: true }; });
@@ -118,7 +140,7 @@ export default async function crmRoutes(app: FastifyInstance) {
       }
     } catch (e: any) { return reply.code(400).send({ error: e.message }); }
     if (id) delete (fields as any).client_id; // a contract stays with its client
-    const contract = (id ? (Object.keys(fields).length ? await update('contracts', id, fields) : current) : await insert('contracts', { ...fields, client_id: clientId }))!;
+    const contract = (id ? (Object.keys(fields).length ? await update('contracts', id, fields) : current) : await insert('contracts', { ...fields, client_id: clientId, sort_order: Number((await one('SELECT coalesce(max(sort_order), 0) + 1 AS n FROM contracts WHERE client_id = $1', [clientId]))!.n) }))!;
     for (const pid of unlink) await q('UPDATE placements SET contract_id = NULL WHERE id = $1 AND contract_id = $2', [pid, contract.id]);
     for (const pid of link) await q('UPDATE placements SET contract_id = $2 WHERE id = $1', [pid, contract.id]);
     const created = [];
@@ -140,4 +162,15 @@ export default async function crmRoutes(app: FastifyInstance) {
 
   app.post('/rate-cards', { preHandler: roles('account_manager', 'finance') }, async (req) => insert('rate_cards', pick(req.body, RATE_FIELDS)));
   app.delete('/rate-cards/:id', { preHandler: roles('account_manager', 'finance') }, async (req) => { await q('DELETE FROM rate_cards WHERE id = $1', [Number((req.params as any).id)]); return { ok: true }; });
+}
+
+/** Client code: 3 letters, unique. Starting invoice number: a positive whole number. */
+async function clientCodeProblem(b: any, id?: number): Promise<string | null> {
+  if (b.code !== undefined && b.code !== null) {
+    if (!/^[A-Z]{3}$/.test(b.code)) return 'Client code must be exactly 3 letters, e.g. IBS';
+    const other = await one('SELECT name FROM clients WHERE upper(code) = $1 AND id <> $2', [b.code, id ?? 0]);
+    if (other) return `Client code ${b.code} is already used by ${other.name}`;
+  }
+  if (b.invoice_start_seq !== undefined && b.invoice_start_seq !== null && (!Number.isInteger(b.invoice_start_seq) || b.invoice_start_seq < 1)) return 'Invoice starting number must be a whole number, 1 or more';
+  return null;
 }

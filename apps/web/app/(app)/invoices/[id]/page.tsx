@@ -4,12 +4,16 @@ import Link from 'next/link';
 import { api, fileUrl } from '@/lib/api';
 import { Alert, Badge, Button, Card, Empty, Field, Loading, Modal, Page, Stat, date, inr, useAction, useApi, useForm } from '@/lib/ui';
 import { EInvoiceCard } from '@/components/EInvoice';
+import { InvoicePreview } from '@/components/InvoicePreview';
+import { useRouter } from 'next/navigation';
 
 export default function InvoiceDetail({ params }: { params: Promise<{ id: string }> }) {
   const { id } = use(params);
   const { data, error, reload } = useApi(`/invoices/${id}`);
   const tpl = useApi(data ? `/clients/${data.invoice.client_id}/invoice-template` : null);
   const [pay, setPay] = useState(false);
+  const [preview, setPreview] = useState(false);
+  const router = useRouter();
   const [info, setInfo] = useState<string | null>(null);
   const a = useAction();
   if (error) return <Page title="Invoice"><Alert>{error}</Alert></Page>;
@@ -21,11 +25,13 @@ export default function InvoiceDetail({ params }: { params: Promise<{ id: string
       actions={<>
         <Badge>{i.status}</Badge>
         <Link className="btn" href={`/invoices/${id}/edit`}>{['draft', 'issued'].includes(i.status) && i.einv_status !== 'registered' && !(i.amount_received > 0) ? 'Edit invoice' : 'View as printed'}</Link>
+        <Button onClick={() => setPreview(true)}>Preview</Button>
         <a className="btn" href={fileUrl(`/invoices/${id}/xlsx`)}>Download Excel</a>
         <a className="btn" href={fileUrl(`/invoices/${id}/pdf`)} target="_blank" rel="noreferrer">PDF</a>
         {i.status === 'draft' && <Button kind="primary" busy={a.busy} onClick={() => a.run(async () => { await api(`/invoices/${id}/issue`, { body: {} }); reload(); })}>Issue invoice</Button>}
         {['issued', 'part_paid'].includes(i.status) && <><Button onClick={() => a.run(async () => { await api(`/invoices/${id}/remind`, { body: {} }); setInfo('Payment reminder emailed to the client AP contact'); })}>Send reminder</Button><Button kind="primary" onClick={() => setPay(true)}>Record payment</Button></>}
-        {['draft', 'issued'].includes(i.status) && i.amount_received === 0 && i.einv_status !== 'registered' && <Button kind="danger" onClick={() => confirm('Cancel this invoice? Its timesheets become billable again.') && a.run(async () => { await api(`/invoices/${id}/cancel`, { body: {} }); reload(); })}>Cancel</Button>}
+        {i.status === 'draft' && !i.einv_status && <Button kind="danger" onClick={() => confirm(`Delete draft invoice ${i.number}? Its timesheets can be invoiced again. This cannot be undone.`) && a.run(async () => { await api(`/invoices/${id}`, { method: 'DELETE' }); router.push('/invoices'); })}>Delete draft</Button>}
+        {i.status === 'issued' && i.amount_received === 0 && i.einv_status !== 'registered' && <Button kind="danger" onClick={() => confirm('Cancel this invoice? Its timesheets become billable again.') && a.run(async () => { await api(`/invoices/${id}/cancel`, { body: {} }); reload(); })}>Cancel</Button>}
       </>}>
       <Alert>{a.error}</Alert><Alert tone="good">{info}</Alert>
       {tpl.data && <p className="small muted" style={{ marginTop: 0 }}>Excel and PDF use the <b>{tpl.data.name}</b> template{tpl.data.is_master ? ' (master)' : ` (set for ${i.client})`}. Change it on the <Link href={`/clients/${i.client_id}`}>client</Link> or in <Link href="/settings">Settings</Link>.</p>}
@@ -47,6 +53,7 @@ export default function InvoiceDetail({ params }: { params: Promise<{ id: string
           {data.payments.length ? <table className="t"><tbody>{data.payments.map((p: any) => <tr key={p.id}><td>{date(p.paid_on)}<div className="small muted">{p.reference}</div></td><td className="n">{inr(p.amount, 2)}{p.tds_amount > 0 && <div className="small muted">+ TDS {inr(p.tds_amount, 2)}</div>}</td></tr>)}</tbody></table> : <Empty>No payments recorded</Empty>}
         </Card>
       </div>
+      {preview && <InvoicePreview id={Number(id)} number={i.number} onClose={() => setPreview(false)} />}
       {pay && <PaymentForm invoiceId={Number(id)} outstanding={outstanding} onClose={() => setPay(false)} onSaved={() => { setPay(false); reload(); setInfo('Payment recorded. Any pay-when-paid contractor payouts for this invoice are now released.'); }} />}
     </Page>
   );

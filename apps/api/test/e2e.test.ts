@@ -798,3 +798,54 @@ test('invoice editor: page laid out like the template, changes on this invoice o
   assert.equal(paid.editable, false); assert.match(paid.lock, /paid/);
   assert.equal((await call('PUT', `/invoices/${ctx.inv.id}/editor`, { fields: { po_number: 'X' } })).status, 400);
 });
+
+test('client codes: invoices numbered CODE/FY/running number from the client\'s starting number, in contract order; preview; delete drafts', async () => {
+  const cl = (await call('POST', '/clients', { name: 'Ibis Systems', legal_name: 'Ibis Systems Pvt Ltd', gstin: '29AAACI1234F1Z1', code: 'ibs', invoice_start_seq: 221, payment_terms_days: 30 })).body;
+  assert.equal(cl.code, 'IBS'); assert.ok(cl.invoice_start_fy);
+  assert.match((await call('POST', '/clients', { name: 'Other', code: 'IBS' })).body.error, /already used by Ibis Systems/);
+  assert.match((await call('PATCH', `/clients/${cl.id}`, { code: 'IB' })).body.error, /exactly 3 letters/);
+  // two contracts, two contractors with approved timesheets for October
+  const mk = async (name: string, contract: string, po: string) => {
+    const k = (await call('POST', '/contracts', { client_id: cl.id, name: contract, billing_model: 'monthly', po_number: po })).body;
+    const person = (await call('POST', '/persons', { full_name: name, email: `${name.split(' ')[0].toLowerCase()}@ibs.test` })).body;
+    const pl = (await call('POST', '/placements', { person_id: person.id, client_id: cl.id, contract_id: k.contract?.id ?? k.id, role_title: 'Engineer', bill_rate: 100000, pay_rate: 70000, rate_unit: 'month', start_date: '2026-10-01' })).body;
+    assert.ok(pl.id, JSON.stringify(pl));
+    const ts = (await call('POST', '/timesheets/add', { placement_id: pl.id, period: '2026-10' })).body;
+    const ap = await call('POST', `/timesheets/${ts.id}/form/approve`, { client_approver: 'PM' });
+    assert.equal(ap.body.status, 'approved', JSON.stringify(ap.body));
+    return { k: k.contract ?? k, person };
+  };
+  const a = await mk('Zed Alpha', 'Zeta contract', 'PO-Z'), b = await mk('Amy Beta', 'Alpha contract', 'PO-A');
+  let detail = (await call('GET', `/clients/${cl.id}`)).body;
+  assert.deepEqual(detail.contracts.map((c: any) => c.name), ['Zeta contract', 'Alpha contract']);
+  // move Alpha first
+  assert.equal((await call('PUT', `/clients/${cl.id}/contract-order`, { ids: [a.k.id] })).status, 400);
+  await call('PUT', `/clients/${cl.id}/contract-order`, { ids: [b.k.id, a.k.id] });
+  detail = (await call('GET', `/clients/${cl.id}`)).body;
+  assert.deepEqual(detail.contracts.map((c: any) => c.name), ['Alpha contract', 'Zeta contract']);
+
+  // preview: exact numbers, nothing saved
+  const body = { period_start: '2026-10-01', period_end: '2026-10-31', client_id: cl.id };
+  const pv = (await call('POST', '/invoices/run', { ...body, preview: true })).body;
+  const fyS = (await import('../src/lib/accounting.js')).financialYear(new Date()).slice(2);
+  assert.deepEqual(pv.map((x: any) => x.number), [`IBS/${fyS}/221`, `IBS/${fyS}/222`]);
+  assert.equal(pv[0].contract, 'Alpha contract'); assert.equal(pv[0].lines.length, 1);
+  assert.equal((await db.q('SELECT 1 FROM invoices WHERE client_id = $1', [cl.id])).length, 0);
+  const made = (await call('POST', '/invoices/run', body)).body;
+  assert.deepEqual(made.map((x: any) => x.number), [`IBS/${fyS}/221`, `IBS/${fyS}/222`]);
+  assert.equal(made[0].po_number, 'PO-A');
+
+  // delete the second draft: its timesheet is free again and the number is reused
+  const d = (await call('DELETE', `/invoices/${made[1].id}`)).body;
+  assert.equal(d.number, `IBS/${fyS}/222`); assert.equal(d.timesheets, 1);
+  const again = (await call('POST', '/invoices/run', body)).body;
+  assert.deepEqual(again.map((x: any) => x.number), [`IBS/${fyS}/222`]);
+  // an issued invoice cannot be deleted
+  await call('POST', `/invoices/${made[0].id}/issue`);
+  assert.match((await call('DELETE', `/invoices/${made[0].id}`)).body.error, /Only draft invoices/);
+  const bulk = (await call('POST', '/invoices/delete-drafts', { ids: [made[0].id, again[0].id] })).body;
+  assert.deepEqual(bulk.deleted, [`IBS/${fyS}/222`]); assert.equal(bulk.skipped.length, 1);
+  // raising the starting number jumps the series ahead
+  await call('PATCH', `/clients/${cl.id}`, { invoice_start_seq: 300 });
+  assert.deepEqual((await call('POST', '/invoices/run', body)).body.map((x: any) => x.number), [`IBS/${fyS}/300`]);
+});

@@ -40,7 +40,30 @@ export function formatInvoiceNumber(format: string, prefix: string, fy: string, 
   });
 }
 
-async function nextInvoiceNumber(c: any, s: any, fy: string) {
+/**
+ * Next invoice number. A client with a 3-letter code gets its own series, CODE/FY/running number (IBS/26-27/221).
+ * The client's starting number applies in the financial year it was set (and to the client's first invoices in RAX);
+ * every later financial year starts again at 1. Raising the starting number jumps the series ahead.
+ * Clients without a code use the company number format from Settings.
+ */
+export async function nextInvoiceNumber(c: any, s: any, fy: string, client?: { id: number; code?: string | null; invoice_start_seq?: number | null; invoice_start_fy?: string | null }) {
+  if (client?.code) {
+    await c.query('SELECT pg_advisory_xact_lock(hashtext($1))', [`rax-invoice-seq-${client.id}`]);
+    const r = (await c.query(`SELECT coalesce(max(seq) FILTER (WHERE fy = $2 AND number LIKE $3), 0) AS last, count(*) FILTER (WHERE fy < $2) AS earlier
+      FROM invoices WHERE client_id = $1`, [client.id, fy, `${client.code}/%`])).rows[0];
+    const startApplies = !client.invoice_start_fy || client.invoice_start_fy === fy || (Number(r.earlier) === 0 && client.invoice_start_fy < fy);
+    const start = startApplies ? Number(client.invoice_start_seq) || 1 : 1;
+    let seq = Math.max(Number(r.last) + 1, start);
+    for (;;) {
+      const number = `${client.code}/${fy.slice(2)}/${seq}`;
+      if (!(await c.query('SELECT 1 FROM invoices WHERE number = $1', [number])).rowCount) return { number, seq };
+      seq++;
+    }
+  }
+  return nextCompanyNumber(c, s, fy);
+}
+
+async function nextCompanyNumber(c: any, s: any, fy: string) {
   const r = (await c.query(`SELECT coalesce(max(seq), 0) AS m, count(*) FILTER (WHERE seq IS NULL AND number LIKE $2) AS legacy FROM invoices WHERE fy = $1 OR (fy IS NULL AND number LIKE $2)`, [fy, `%${fy.slice(2)}%`])).rows[0];
   let seq = Math.max(Number(r.m), Number(r.legacy)) + 1;
   if (s.invoice_next_seq && Number(s.invoice_next_seq) > seq) seq = Number(s.invoice_next_seq);
@@ -52,43 +75,65 @@ async function nextInvoiceNumber(c: any, s: any, fy: string) {
 }
 
 /** Draft invoices for every approved, un-invoiced timesheet in the period: one per contractor (default) or per client + PO. */
-export async function runInvoices(periodStart: string, periodEnd: string, clientId?: number, issueDate = new Date()) {
+export async function runInvoices(periodStart: string, periodEnd: string, clientId?: number, issueDate = new Date(), opts: { dryRun?: boolean } = {}) {
   const s = await getSettings();
   const rows = await q(`SELECT ts.*, pl.client_id, pl.rate_unit, pl.bill_rate, pl.role_title, p.full_name, coalesce(ct.po_number, '') AS po,
-      coalesce(ct.ot_multiplier, 1.5) AS ot_multiplier, c.state_code, c.gstin, c.payment_terms_days, c.invoice_grouping, c.gst_supply_type
+      coalesce(ct.ot_multiplier, 1.5) AS ot_multiplier, c.state_code, c.gstin, c.payment_terms_days, c.invoice_grouping, c.gst_supply_type,
+      c.code AS client_code, c.invoice_start_seq, c.invoice_start_fy, c.name AS client_name, ct.name AS contract_name
     FROM timesheets ts JOIN placements pl ON pl.id = ts.placement_id JOIN persons p ON p.id = pl.person_id
     JOIN clients c ON c.id = pl.client_id LEFT JOIN contracts ct ON ct.id = pl.contract_id
     WHERE ts.status = 'approved' AND ts.invoice_id IS NULL AND ts.period_start >= $1 AND ts.period_end <= $2 ${clientId ? 'AND pl.client_id = $3' : ''}
-    ORDER BY pl.client_id, p.full_name`, clientId ? [periodStart, periodEnd, clientId] : [periodStart, periodEnd]);
+    ORDER BY c.name, pl.client_id, ct.sort_order NULLS LAST, ct.id NULLS LAST, p.full_name, ts.period_start`, clientId ? [periodStart, periodEnd, clientId] : [periodStart, periodEnd]);
   const groups = new Map<string, any[]>();
   for (const r of rows) { const k = `${r.client_id}|${r.po}|${(r.invoice_grouping ?? s.invoice_grouping) === 'per_po' ? '' : r.placement_id}`; groups.set(k, [...(groups.get(k) ?? []), r]); }
 
-  const created = [];
-  for (const items of groups.values()) {
+  // one transaction per invoice; a preview makes them all in one transaction and rolls it back, so the numbers shown are exact
+  const make = async (c: any, items: any[]) => {
     const first = items[0];
-    const inv = await tx(async (c) => {
-      const fy = financialYear(issueDate);
-      const { number, seq } = await nextInvoiceNumber(c, s, fy);
-      const lines = items.flatMap((ts) => timesheetLines(ts, ts, Number(ts.bill_rate), Number(ts.ot_multiplier)).map((l) => ({ ...l, timesheet_id: ts.id, placement_id: ts.placement_id })));
-      const subtotal = r2(lines.reduce((a, l) => a + l.amount, 0));
-      const clientState = first.state_code ?? (first.gstin ? String(first.gstin).slice(0, 2) : null);
-      const g = gstSplit(subtotal, clientState, s.company_state_code, s.gst_rate, first.gst_supply_type ?? 'B2B');
-      const total = r2(subtotal + g.cgst + g.sgst + g.igst);
-      const due = new Date(issueDate.getTime() + Number(first.payment_terms_days) * 864e5);
-      const inv = (await c.query(`INSERT INTO invoices (number, client_id, period_start, period_end, issue_date, due_date, po_number, subtotal, cgst, sgst, igst, total, fy, seq)
-        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14) RETURNING *`,
-        [number, first.client_id, periodStart, periodEnd, issueDate.toISOString().slice(0, 10), due.toISOString().slice(0, 10), first.po || null, subtotal, g.cgst, g.sgst, g.igst, total, fy, seq])).rows[0];
-      for (const l of lines) {
-        await c.query(`INSERT INTO invoice_lines (invoice_id, timesheet_id, placement_id, description, qty, unit, rate, amount, kind) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)`,
-          [inv.id, l.timesheet_id, l.placement_id, l.description, l.qty, l.unit, l.rate, l.amount, l.kind]);
-      }
-      await c.query(`UPDATE timesheets SET invoice_id = $1 WHERE id = ANY($2)`, [inv.id, items.map((i) => i.id)]);
-      await c.query(`UPDATE payouts SET invoice_id = $1 WHERE timesheet_id = ANY($2)`, [inv.id, items.map((i) => i.id)]);
-      return inv;
-    });
-    created.push(inv);
+    const fy = financialYear(issueDate);
+    const { number, seq } = await nextInvoiceNumber(c, s, fy, { id: first.client_id, code: first.client_code, invoice_start_seq: first.invoice_start_seq, invoice_start_fy: first.invoice_start_fy });
+    const lines = items.flatMap((ts) => timesheetLines(ts, ts, Number(ts.bill_rate), Number(ts.ot_multiplier)).map((l) => ({ ...l, timesheet_id: ts.id, placement_id: ts.placement_id })));
+    const subtotal = r2(lines.reduce((a, l) => a + l.amount, 0));
+    const clientState = first.state_code ?? (first.gstin ? String(first.gstin).slice(0, 2) : null);
+    const g = gstSplit(subtotal, clientState, s.company_state_code, s.gst_rate, first.gst_supply_type ?? 'B2B');
+    const total = r2(subtotal + g.cgst + g.sgst + g.igst);
+    const due = new Date(issueDate.getTime() + Number(first.payment_terms_days) * 864e5);
+    const inv = (await c.query(`INSERT INTO invoices (number, client_id, period_start, period_end, issue_date, due_date, po_number, subtotal, cgst, sgst, igst, total, fy, seq)
+      VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14) RETURNING *`,
+      [number, first.client_id, periodStart, periodEnd, issueDate.toISOString().slice(0, 10), due.toISOString().slice(0, 10), first.po || null, subtotal, g.cgst, g.sgst, g.igst, total, fy, seq])).rows[0];
+    for (const l of lines) {
+      await c.query(`INSERT INTO invoice_lines (invoice_id, timesheet_id, placement_id, description, qty, unit, rate, amount, kind) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)`,
+        [inv.id, l.timesheet_id, l.placement_id, l.description, l.qty, l.unit, l.rate, l.amount, l.kind]);
+    }
+    await c.query(`UPDATE timesheets SET invoice_id = $1 WHERE id = ANY($2)`, [inv.id, items.map((i) => i.id)]);
+    await c.query(`UPDATE payouts SET invoice_id = $1 WHERE timesheet_id = ANY($2)`, [inv.id, items.map((i) => i.id)]);
+    return { ...inv, client: first.client_name, contract: [...new Set(items.map((i) => i.contract_name).filter(Boolean))].join(', '), contractors: [...new Set(items.map((i) => i.full_name))],
+      lines: lines.map((l) => ({ description: l.description, qty: l.qty, unit: l.unit, rate: l.rate, amount: l.amount })) };
+  };
+  if (opts.dryRun) {
+    const ROLLBACK = Symbol('preview');
+    let preview: any[] = [];
+    try { await tx(async (c) => { for (const items of groups.values()) preview.push(await make(c, items)); throw ROLLBACK; }); } catch (e) { if (e !== ROLLBACK) throw e; }
+    return preview.map(({ id, ...rest }) => rest);
   }
+  const created = [];
+  for (const items of groups.values()) created.push(await tx((c) => make(c, items)));
   return created;
+}
+
+/** Delete a draft invoice: its timesheets can be invoiced again and its number is free for the next invoice. */
+export async function deleteDraftInvoice(id: number) {
+  return tx(async (c) => {
+    const inv = (await c.query('SELECT * FROM invoices WHERE id = $1 FOR UPDATE', [id])).rows[0];
+    if (!inv) throw new Error('Invoice not found');
+    if (inv.status !== 'draft') throw new Error(`Only draft invoices can be deleted; ${inv.number} is ${inv.status}. Cancel it instead.`);
+    if (inv.einv_status) throw new Error(`${inv.number} has been sent for e-invoicing; it cannot be deleted`);
+    if (Number(inv.amount_received) > 0 || (await c.query('SELECT 1 FROM payments WHERE invoice_id = $1', [id])).rowCount) throw new Error(`${inv.number} has payments recorded`);
+    const ts = (await c.query('UPDATE timesheets SET invoice_id = NULL WHERE invoice_id = $1 RETURNING id', [id])).rowCount;
+    await c.query('UPDATE payouts SET invoice_id = NULL WHERE invoice_id = $1', [id]);
+    await c.query('DELETE FROM invoices WHERE id = $1', [id]);
+    return { number: inv.number, timesheets: ts };
+  });
 }
 
 export async function recordPayment(invoiceId: number, amount: number, tdsAmount = 0, paidOn?: string, reference?: string) {

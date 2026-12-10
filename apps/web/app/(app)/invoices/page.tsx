@@ -5,6 +5,7 @@ import { api } from '@/lib/api';
 import { Alert, Badge, Button, Card, Empty, Field, Loading, Modal, Page, Stat, date, inr, useAction, useApi } from '@/lib/ui';
 import { useTable, QuickSearch } from '@/lib/table';
 import { EINV_BADGE, ProblemList, RecordIrnModal, downloadEInvoiceJson } from '@/components/EInvoice';
+import { InvoicePreview } from '@/components/InvoicePreview';
 
 const monthBounds = (m: string) => { const [y, mo] = m.split('-').map(Number); return [`${m}-01`, new Date(Date.UTC(y, mo, 0)).toISOString().slice(0, 10)]; };
 const lastMonth = () => { const d = new Date(); d.setDate(1); d.setMonth(d.getMonth() - 1); return d.toISOString().slice(0, 7); };
@@ -21,6 +22,10 @@ export default function InvoicesPage() {
   const [period, setPeriod] = useState(lastMonth());
   const [client, setClient] = useState('');
   const [made, setMade] = useState<any[] | null>(null);
+  const [planned, setPlanned] = useState<any[] | null>(null);
+  const [preview, setPreview] = useState<{ id: number; number: string } | null>(null);
+  const [drafts, setDrafts] = useState<number[]>([]);
+  const del = useAction();
   const a = useAction();
   const settings = useApi('/settings');
   const einvOn = settings.data ? settings.data.company.einvoice_enabled !== 'no' : false;
@@ -32,13 +37,30 @@ export default function InvoicesPage() {
   const registrable = (i: any) => !['draft', 'cancelled'].includes(i.status) && i.einv_status !== 'registered' && i.einv_status !== 'cancelled';
   const pending = (data ?? []).filter(registrable);
   const toggle = (id: number) => setSel((v) => (v.includes(id) ? v.filter((x) => x !== id) : [...v, id]));
+  const toggleDraft = (id: number) => setDrafts((v) => (v.includes(id) ? v.filter((x) => x !== id) : [...v, id]));
+  const draftRows = (data ?? []).filter((i) => i.status === 'draft' && !i.einv_status);
+  const deleteDrafts = (ids: number[]) => {
+    const names = (data ?? []).filter((i) => ids.includes(i.id)).map((i) => i.number);
+    if (!confirm(`Delete ${ids.length === 1 ? `draft invoice ${names[0]}` : `${ids.length} draft invoices (${names.join(', ')})`}? Their timesheets can be invoiced again. This cannot be undone.`)) return;
+    del.run(async () => {
+      const r = await api<any>('/invoices/delete-drafts', { body: { ids } });
+      setNote(`Deleted ${r.deleted.length} draft invoice${r.deleted.length === 1 ? '' : 's'}${r.deleted.length ? `: ${r.deleted.join(', ')}` : ''}.${r.skipped.length ? ` Not deleted: ${r.skipped.map((x: any) => x.error).join('; ')}` : ''}`);
+      setDrafts([]); reload(); ageing.reload();
+    });
+  };
   const b = ageing.data?.buckets;
   return (
     <Page title="Invoices & receivables" subtitle="Invoices are generated from approved timesheets with GST (CGST+SGST in-state, IGST inter-state)"
       actions={<>
         {einvOn && <Button onClick={() => setImporting(true)} title="Bring back the IRN, Ack No and signed QR from the IRP or your GSP">Import IRP response</Button>}
-        <Button kind="primary" onClick={() => { setMade(null); setRun(true); }}>Run invoicing</Button></>}>
-      <Alert>{error}</Alert><Alert>{ex.error}</Alert><Alert tone="good">{note}</Alert>
+        <Button kind="primary" onClick={() => { setMade(null); setPlanned(null); setRun(true); }}>Run invoicing</Button></>}>
+      <Alert>{error}</Alert><Alert>{ex.error}</Alert><Alert>{del.error}</Alert><Alert tone="good">{note}</Alert>
+      {draftRows.length > 0 && <Alert tone="info"><div className="spread" style={{ gap: 12 }}>
+        <span><b>{draftRows.length}</b> draft invoice{draftRows.length === 1 ? '' : 's'}. Preview them, issue them from the invoice page, or tick and delete ones made by mistake (their timesheets can then be invoiced again).</span>
+        <span className="row" style={{ gap: 6 }}>
+          <Button small onClick={() => setDrafts(drafts.length === draftRows.length ? [] : draftRows.map((i) => i.id))}>{drafts.length === draftRows.length ? 'Clear' : `Tick all ${draftRows.length} drafts`}</Button>
+          <Button small kind="danger" disabled={!drafts.length} busy={del.busy} onClick={() => deleteDrafts(drafts)}>Delete drafts{drafts.length ? ` (${drafts.length})` : ''}</Button>
+        </span></div></Alert>}
       {einvOn && pending.length > 0 && <Alert tone="info">
         <div className="spread" style={{ gap: 12 }}>
           <span><b>{pending.length}</b> issued invoice{pending.length > 1 ? 's are' : ' is'} not registered for GST e-invoicing yet. Tick them below and download one JSON for the IRP bulk upload.</span>
@@ -62,26 +84,35 @@ export default function InvoicesPage() {
       <Card pad={false}>
         {!data ? <Loading /> : !data.length ? <Empty>No invoices yet. Approve timesheets, then run invoicing for the month.</Empty> : (
           <div className="table-wrap"><table className="t">
-            <thead><tr>{einvOn && <th style={{ width: 28 }}></th>}<t.Th k="number">Number</t.Th><t.Th k="client">Client</t.Th><t.Th k="period">Period</t.Th><t.Th k="issued">Issued</t.Th><t.Th k="due">Due</t.Th><t.Th k="subtotal" className="n">Subtotal</t.Th><t.Th k="gst" className="n">GST</t.Th><t.Th k="total" className="n">Total</t.Th><t.Th k="outstanding" className="n">Outstanding</t.Th><t.Th k="status">Status</t.Th>{einvOn && <t.Th k="einv">e-Invoice</t.Th>}</tr></thead>
+            <thead><tr>{draftRows.length > 0 && <th style={{ width: 28 }} title="Tick drafts to delete"></th>}{einvOn && <th style={{ width: 28 }}></th>}<t.Th k="number">Number</t.Th><t.Th k="client">Client</t.Th><t.Th k="period">Period</t.Th><t.Th k="issued">Issued</t.Th><t.Th k="due">Due</t.Th><t.Th k="subtotal" className="n">Subtotal</t.Th><t.Th k="gst" className="n">GST</t.Th><t.Th k="total" className="n">Total</t.Th><t.Th k="outstanding" className="n">Outstanding</t.Th><t.Th k="status">Status</t.Th>{einvOn && <t.Th k="einv">e-Invoice</t.Th>}<th></th></tr></thead>
             <tbody>{t.rows.map((i) => (
               <tr key={i.id} className="click" onClick={() => router.push(`/invoices/${i.id}`)}>
+                {draftRows.length > 0 && <td onClick={(ev) => ev.stopPropagation()}>{i.status === 'draft' && !i.einv_status && <input type="checkbox" checked={drafts.includes(i.id)} onChange={() => toggleDraft(i.id)} aria-label={`Tick draft ${i.number} to delete`} />}</td>}
                 {einvOn && <td onClick={(ev) => ev.stopPropagation()}>{registrable(i) && <input type="checkbox" checked={sel.includes(i.id)} onChange={() => toggle(i.id)} aria-label={`Select ${i.number}`} />}</td>}
                 <td className="mono">{i.number}</td><td>{i.client}</td><td className="small">{date(i.period_start)} – {date(i.period_end)}</td><td className="small">{date(i.issue_date)}</td><td className="small">{date(i.due_date)}</td>
                 <td className="n">{inr(i.subtotal)}</td><td className="n">{inr(i.cgst + i.sgst + i.igst)}</td><td className="n"><b>{inr(i.total)}</b></td><td className="n">{inr(i.outstanding)}</td><td><Badge>{i.status}</Badge></td>
                 {einvOn && <td>{i.einv_status ? <Badge tone={EINV_BADGE[i.einv_status][0]}>{i.einv_status === 'exported' ? 'IRN pending' : i.einv_status === 'registered' ? 'IRN ✓' : 'IRN cancelled'}</Badge> : registrable(i) ? <span className="small muted">not registered</span> : null}</td>}
+                <td onClick={(ev) => ev.stopPropagation()} style={{ whiteSpace: 'nowrap' }}><Button small kind="ghost" onClick={() => setPreview({ id: i.id, number: i.number })}>Preview</Button>{i.status === 'draft' && !i.einv_status && <Button small kind="ghost" title={`Delete draft ${i.number}`} onClick={() => deleteDrafts([i.id])}>Delete</Button>}</td>
               </tr>))}</tbody>
           </table></div>
         )}
       </Card>
+      {preview && <InvoicePreview id={preview.id} number={preview.number} onClose={() => setPreview(null)} />}
       {importing && <RecordIrnModal onClose={() => setImporting(false)} onDone={(m) => { setImporting(false); setNote(m); reload(); }} />}
       {run && (
-        <Modal title="Run invoicing" onClose={() => setRun(false)}>
+        <Modal title="Run invoicing" onClose={() => setRun(false)} wide={!!planned?.length}>
           <Alert>{a.error}</Alert>
           {!made ? <>
-            <p className="small muted">Creates draft invoices for every approved timesheet in the month that is not yet invoiced: one invoice per client and PO. Hourly contracts bill hours and overtime; monthly contracts bill the month prorated by days worked.</p>
+            <p className="small muted">Creates draft invoices for every approved timesheet in the month that is not yet invoiced: one invoice per contractor or per PO (as set for the client), in the client's contract order and numbered in its own series (e.g. IBS/26-27/221) when the client has a code. Preview shows exactly what will be made. Hourly contracts bill hours and overtime; monthly contracts bill the month prorated by days worked.</p>
             <div className="form"><Field label="Month"><input type="month" value={period} onChange={(e) => setPeriod(e.target.value)} /></Field>
               <Field label="Client"><select value={client} onChange={(e) => setClient(e.target.value)}><option value="">All clients</option>{(clients.data ?? []).map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}</select></Field></div>
-            <div className="modal-foot"><Button onClick={() => setRun(false)}>Cancel</Button><Button kind="primary" busy={a.busy} onClick={() => a.run(async () => { const [ps, pe] = monthBounds(period); setMade(await api('/invoices/run', { body: { period_start: ps, period_end: pe, client_id: client ? Number(client) : undefined } })); reload(); ageing.reload(); })}>Create draft invoices</Button></div>
+            <div className="modal-foot"><Button onClick={() => setRun(false)}>Cancel</Button><Button busy={a.busy} onClick={() => a.run(async () => { const [ps, pe] = monthBounds(period); setPlanned(await api('/invoices/run', { body: { period_start: ps, period_end: pe, client_id: client ? Number(client) : undefined, preview: true } })); })}>Preview</Button><Button kind="primary" busy={a.busy} onClick={() => a.run(async () => { const [ps, pe] = monthBounds(period); setMade(await api('/invoices/run', { body: { period_start: ps, period_end: pe, client_id: client ? Number(client) : undefined } })); setPlanned(null); reload(); ageing.reload(); })}>Create draft invoices</Button></div>
+            {planned && (planned.length ? <div style={{ marginTop: 12 }}>
+              <p className="small" style={{ margin: '0 0 6px' }}><b>{planned.length} invoice{planned.length === 1 ? '' : 's'}</b> would be created, in this order and with these numbers ({inr(planned.reduce((t, p) => t + Number(p.total), 0), 2)} in all). Nothing is saved until you create them.</p>
+              <div className="table-wrap" style={{ maxHeight: 340, overflow: 'auto' }}><table className="t"><thead><tr><th>Number</th><th>Client · contract</th><th>Lines</th><th className="n">Subtotal</th><th className="n">Total</th></tr></thead><tbody>
+                {planned.map((p, k) => <tr key={k}><td className="mono">{p.number}</td><td>{p.client}<div className="small muted">{p.contract || 'no contract'}{p.po_number ? ` · PO ${p.po_number}` : ''}</div></td>
+                  <td className="small">{p.lines.map((l: any, j: number) => <div key={j}>{l.description}: {inr(l.amount, 2)}</div>)}</td><td className="n">{inr(p.subtotal, 2)}</td><td className="n"><b>{inr(p.total, 2)}</b></td></tr>)}
+              </tbody></table></div></div> : <Alert tone="warn">No approved, un-invoiced timesheets in that month.</Alert>)}
           </> : <>
             {made.length ? <Alert tone="good">{made.length} draft invoice(s) created: {made.map((m) => m.number).join(', ')}</Alert> : <Alert tone="warn">No approved, un-invoiced timesheets in that month.</Alert>}
             <div className="modal-foot"><Button kind="primary" onClick={() => setRun(false)}>Done</Button></div></>}
