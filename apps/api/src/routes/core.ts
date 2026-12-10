@@ -39,6 +39,42 @@ export default async function coreRoutes(app: FastifyInstance) {
     return saveSettings(req.body as any);
   });
 
+  /** Search box (Ctrl/Cmd+K): clients, people, requirements, contractors on assignment, timesheets and invoices. */
+  app.get('/search', async (req) => {
+    const raw = String((req.query as any).q ?? '').trim();
+    if (raw.length < 2) return { results: [] };
+    const like = `%${raw.replace(/[%_\\]/g, (m) => '\\' + m)}%`, start = `${raw.replace(/[%_\\]/g, (m) => '\\' + m)}%`;
+    const role = req.user?.role ?? '';
+    const fin = ['admin', 'finance', 'account_manager'].includes(role);
+    const [clients, people, reqs, placements, invoices] = await Promise.all([
+      q(`SELECT id, name, code, legal_name, stage FROM clients WHERE name ILIKE $1 OR legal_name ILIKE $1 OR code ILIKE $1 OR gstin ILIKE $1
+        ORDER BY (name ILIKE $2 OR code ILIKE $2) DESC, name LIMIT 5`, [like, start]),
+      q(`SELECT id, full_name, coalesce(profile_headline, headline) AS sub, status, email FROM persons
+        WHERE archived_at IS NULL AND quality <> 'junk' AND (full_name ILIKE $1 OR email ILIKE $1 OR phone ILIKE $1)
+        ORDER BY (full_name ILIKE $2) DESC, (status = 'active') DESC, full_name LIMIT 6`, [like, start]),
+      q(`SELECT r.id, r.title, c.name AS client, r.status FROM requirements r JOIN clients c ON c.id = r.client_id
+        WHERE r.title ILIKE $1 OR c.name ILIKE $1 ORDER BY (r.status = 'open') DESC, r.id DESC LIMIT 5`, [like]),
+      q(`SELECT pl.id, pl.person_id, p.full_name, pl.role_title, c.name AS client, pl.status,
+          (SELECT ts.id FROM timesheets ts WHERE ts.placement_id = pl.id ORDER BY ts.period_start DESC LIMIT 1) AS timesheet_id,
+          (SELECT to_char(ts.period_start, 'Mon YYYY') FROM timesheets ts WHERE ts.placement_id = pl.id ORDER BY ts.period_start DESC LIMIT 1) AS timesheet_month
+        FROM placements pl JOIN persons p ON p.id = pl.person_id JOIN clients c ON c.id = pl.client_id
+        WHERE p.full_name ILIKE $1 ORDER BY (pl.status = 'active') DESC, pl.start_date DESC LIMIT 4`, [like]),
+      fin ? q(`SELECT i.id, i.number, c.name AS client, i.status, i.total FROM invoices i JOIN clients c ON c.id = i.client_id
+        WHERE i.number ILIKE $1 OR c.name ILIKE $2 OR i.po_number ILIKE $1 ORDER BY (i.number ILIKE $3) DESC, i.issue_date DESC, i.id DESC LIMIT 5`, [like, like, start]) : Promise.resolve([]),
+    ]);
+    const results: { kind: string; label: string; sub: string; href: string }[] = [];
+    for (const c of clients) results.push({ kind: 'Client', label: c.name + (c.code ? ` · ${c.code}` : ''), sub: [c.legal_name, c.stage].filter(Boolean).join(' · '), href: `/clients/${c.id}` });
+    for (const p of placements) {
+      results.push({ kind: 'Contractor', label: p.full_name, sub: `${p.role_title} at ${p.client} · ${p.status}`, href: `/talent/${p.person_id}` });
+      if (p.timesheet_id) results.push({ kind: 'Timesheet', label: `${p.full_name} · ${p.timesheet_month}`, sub: `${p.client} · latest timesheet`, href: `/timesheets/${p.timesheet_id}` });
+    }
+    const shown = new Set(placements.map((p: any) => p.person_id));
+    for (const p of people) if (!shown.has(p.id)) results.push({ kind: 'Person', label: p.full_name, sub: [p.sub, p.email].filter(Boolean).join(' · ').slice(0, 120), href: `/talent/${p.id}` });
+    for (const r of reqs) results.push({ kind: 'Requirement', label: r.title, sub: `${r.client} · ${r.status}`, href: `/requirements/${r.id}` });
+    for (const i of invoices) results.push({ kind: 'Invoice', label: i.number, sub: `${i.client} · ${i.status} · ₹${Number(i.total).toLocaleString('en-IN')}`, href: `/invoices/${i.id}` });
+    return { results };
+  });
+
   app.get('/dashboard', async () => {
     const [counts] = await q(`SELECT
       (SELECT count(*) FROM requirements WHERE status NOT IN ('filled','cancelled')) AS open_requirements,
@@ -59,7 +95,7 @@ export default async function coreRoutes(app: FastifyInstance) {
       round(avg(CASE WHEN pl.bill_rate > 0 THEN (pl.bill_rate - pl.pay_rate) / pl.bill_rate * 100 END), 1) AS avg_margin_pct
       FROM placements pl JOIN clients c ON c.id = pl.client_id WHERE pl.status = 'active' GROUP BY c.name ORDER BY contractors DESC`);
     const funnel = await q(`SELECT stage, count(*) AS n FROM submissions GROUP BY stage`);
-    const upcoming = await q(`SELECT i.id, i.start_at, i.round, i.status, p.full_name, r.title, c.name AS client FROM interviews i
+    const upcoming = await q(`SELECT i.id, i.start_at, i.round, i.status, p.full_name, p.id AS person_id, r.title, c.name AS client FROM interviews i
       JOIN submissions s ON s.id = i.submission_id JOIN persons p ON p.id = s.person_id JOIN requirements r ON r.id = s.requirement_id
       JOIN clients c ON c.id = r.client_id WHERE i.start_at >= now() - interval '2 hours' AND i.status NOT IN ('cancelled','completed') ORDER BY i.start_at LIMIT 8`);
     return { counts, margins, funnel, upcoming };

@@ -2,7 +2,7 @@
 import { useState } from 'react';
 import { useRouter } from 'next/navigation';
 import { api } from '@/lib/api';
-import { Alert, Badge, Button, Card, Empty, Field, Loading, Modal, Page, Stat, date, inr, useAction, useApi } from '@/lib/ui';
+import { Alert, Badge, Button, Card, Empty, Field, Loading, Modal, Page, Stat, date, inr, useAction, useApi, useOpenFromUrl } from '@/lib/ui';
 import { useTable, QuickSearch } from '@/lib/table';
 import { EINV_BADGE, ProblemList, RecordIrnModal, downloadEInvoiceJson } from '@/components/EInvoice';
 import { InvoicePreview } from '@/components/InvoicePreview';
@@ -19,6 +19,7 @@ export default function InvoicesPage() {
   const ageing = useApi('/reports/ageing');
   const clients = useApi<any[]>('/clients');
   const [run, setRun] = useState(false);
+  useOpenFromUrl('run', () => setRun(true));
   const [period, setPeriod] = useState(lastMonth());
   const [client, setClient] = useState('');
   const [made, setMade] = useState<any[] | null>(null);

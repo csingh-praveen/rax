@@ -300,7 +300,7 @@ function InvoiceEditor({ id, ed, onSaved, result, setResult }: { id: string; ed:
   const addressSingle = used.has('client_address') && !['client_address_1', 'client_address_2', 'client_address_3'].some((k) => used.has(k));
 
   return (
-    <Page title={`${editable ? 'Edit' : 'View'} invoice ${i.number}`} subtitle={<><Link href={`/invoices/${id}`}>Back to invoice</Link> · <Link href={`/clients/${i.client_id}`}>{i.client}</Link> · preview uses the <b>{ed.template.name}</b> template</>}
+    <Page title={`${editable ? 'Edit' : 'View'} invoice ${i.number}`} crumb={editable ? 'Edit' : 'As printed'} subtitle={<><Link href={`/clients/${i.client_id}`}>{i.client}</Link> · preview uses the <b>{ed.template.name}</b> template</>}
       actions={<>
         <Badge>{i.status}</Badge>
         {editable && dirty && <Button onClick={reset}>Undo changes</Button>}

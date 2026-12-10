@@ -873,3 +873,14 @@ test('invoice form: a line\'s Particulars wording is printed as typed and become
   const sheet2 = await (await JSZip.loadAsync((await app.inject({ method: 'GET', url: `/invoices/${inv.id}/xlsx`, headers: H() })).rawPayload)).file('xl/worksheets/sheet1.xml')!.async('string');
   assert.match(sheet2, /Resource on Contract - /);
 });
+
+test('search box: clients, people, contractors with their latest timesheet, requirements and invoices in one search', async () => {
+  const r = (await call('GET', '/search?q=globex')).body.results;
+  assert.ok(r.some((x: any) => x.kind === 'Client' && x.href.startsWith('/clients/')));
+  assert.ok(r.some((x: any) => x.kind === 'Invoice'));
+  const m = (await call('GET', '/search?q=mannoj')).body.results;
+  assert.ok(m.some((x: any) => x.kind === 'Contractor') && m.some((x: any) => x.kind === 'Timesheet' && x.href.startsWith('/timesheets/')));
+  assert.deepEqual((await call('GET', '/search?q=a')).body.results, []);
+  // invoices only for roles that see invoices
+  assert.ok(!(await call('GET', '/search?q=globex', undefined, recruiterToken)).body.results.some((x: any) => x.kind === 'Invoice'));
+});

@@ -1,6 +1,8 @@
 'use client';
 import { useCallback, useEffect, useState, type ReactNode, type CSSProperties } from 'react';
 import { api } from './api';
+import Link from 'next/link';
+import { useCrumb } from './nav';
 
 // ------------------------------------------------------------------ data hooks
 export function useApi<T = any>(path: string | null, deps: unknown[] = []) {
@@ -28,6 +30,18 @@ export function useAction() {
   return { busy, error, run, setError };
 }
 
+/** Open a dialog when the page is opened with ?param=1 (from the New menu or search), then tidy the address. */
+export function useOpenFromUrl(param: string, open: () => void) {
+  useEffect(() => {
+    const u = new URL(window.location.href);
+    if (!u.searchParams.get(param)) return;
+    open();
+    u.searchParams.delete(param);
+    window.history.replaceState(window.history.state, '', u.pathname + (u.search ? u.search : '') + u.hash);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+}
+
 // ------------------------------------------------------------------ formatting
 export const inr = (n?: number | null, digits = 0) => n == null ? '—' : `₹${Number(n).toLocaleString('en-IN', { maximumFractionDigits: digits, minimumFractionDigits: digits })}`;
 export const num = (n?: number | null) => n == null ? '—' : Number(n).toLocaleString('en-IN');
@@ -38,7 +52,9 @@ export const label = (s?: string | null) => s ? s.replace(/_/g, ' ').replace(/^\
 export const rate = (v?: number | null, unit?: string | null) => v == null ? '—' : `${inr(v)}/${unit === 'hour' ? 'hr' : 'mo'}`;
 
 // ------------------------------------------------------------------ layout
-export function Page({ title, subtitle, actions, children }: { title: string; subtitle?: ReactNode; actions?: ReactNode; children: ReactNode }) {
+/** A page: title, subtitle, actions. `crumb` names it in the breadcrumb (defaults to the title). */
+export function Page({ title, subtitle, actions, children, crumb }: { title: string; subtitle?: ReactNode; actions?: ReactNode; children: ReactNode; crumb?: string }) {
+  useCrumb(crumb ?? title);
   return (
     <div className="page">
       <header className="page-head">
@@ -59,8 +75,9 @@ export function Card({ title, actions, children, pad = true, style }: { title?: 
   );
 }
 
-export function Stat({ label: l, value, hint, tone }: { label: string; value: ReactNode; hint?: ReactNode; tone?: 'good' | 'warn' | 'bad' }) {
-  return <div className={`stat ${tone ?? ''}`}><div className="stat-label">{l}</div><div className="stat-value">{value}</div>{hint && <div className="stat-hint">{hint}</div>}</div>;
+export function Stat({ label: l, value, hint, tone, href }: { label: string; value: ReactNode; hint?: ReactNode; tone?: 'good' | 'warn' | 'bad'; href?: string }) {
+  const body = <><div className="stat-label">{l}</div><div className="stat-value">{value}</div>{hint && <div className="stat-hint">{hint}</div>}</>;
+  return href ? <Link href={href} className={`stat link ${tone ?? ''}`}>{body}<span className="stat-go" aria-hidden>→</span></Link> : <div className={`stat ${tone ?? ''}`}>{body}</div>;
 }
 
 const TONES: Record<string, string> = {
@@ -93,7 +110,7 @@ export function Alert({ children, tone = 'bad' }: { children: ReactNode; tone?: 
 }
 
 export function Empty({ children }: { children: ReactNode }) { return <div className="empty">{children}</div>; }
-export function Loading() { return <div className="empty">Loading…</div>; }
+export function Loading() { return <div className="empty loading"><span className="spinner" />Loading…</div>; }
 
 export function Modal({ title, onClose, children, wide }: { title: string; onClose: () => void; children: ReactNode; wide?: boolean }) {
   useEffect(() => { const h = (e: KeyboardEvent) => e.key === 'Escape' && onClose(); window.addEventListener('keydown', h); return () => window.removeEventListener('keydown', h); }, [onClose]);

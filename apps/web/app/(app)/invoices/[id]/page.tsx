@@ -21,7 +21,7 @@ export default function InvoiceDetail({ params }: { params: Promise<{ id: string
   const i = data.invoice;
   const outstanding = i.total - i.amount_received - i.tds_received;
   return (
-    <Page title={`Invoice ${i.number}`} subtitle={<><Link href={`/clients/${i.client_id}`}>{i.client}</Link> · {date(i.period_start)} – {date(i.period_end)} {i.po_number && `· PO ${i.po_number}`}</>}
+    <Page title={`Invoice ${i.number}`} crumb={i.number} subtitle={<><Link href={`/clients/${i.client_id}`}>{i.client}</Link> · {date(i.period_start)} – {date(i.period_end)} {i.po_number && `· PO ${i.po_number}`}</>}
       actions={<>
         <Badge>{i.status}</Badge>
         <Link className="btn" href={`/invoices/${id}/edit`}>{['draft', 'issued'].includes(i.status) && i.einv_status !== 'registered' && !(i.amount_received > 0) ? 'Edit invoice' : 'View as printed'}</Link>
@@ -43,7 +43,7 @@ export default function InvoiceDetail({ params }: { params: Promise<{ id: string
       <div className="grid g2">
         <Card title="Lines" pad={false}>
           <table className="t"><thead><tr><th>Description</th><th className="n">Qty</th><th className="n">Rate</th><th className="n">Amount</th></tr></thead><tbody>
-            {data.lines.map((l: any) => <tr key={l.id}><td>{l.description}</td><td className="n">{l.qty} {l.unit}</td><td className="n">{inr(l.rate, 2)}</td><td className="n">{inr(l.amount, 2)}</td></tr>)}
+            {data.lines.map((l: any) => <tr key={l.id}><td>{l.timesheet_id ? <Link href={`/timesheets/${l.timesheet_id}`} title="Open the timesheet">{l.description}</Link> : l.description}</td><td className="n">{l.qty} {l.unit}</td><td className="n">{inr(l.rate, 2)}</td><td className="n">{inr(l.amount, 2)}</td></tr>)}
             <tr><td colSpan={3}>Subtotal</td><td className="n">{inr(i.subtotal, 2)}</td></tr>
             {i.igst > 0 ? <tr><td colSpan={3}>IGST</td><td className="n">{inr(i.igst, 2)}</td></tr> : <><tr><td colSpan={3}>CGST</td><td className="n">{inr(i.cgst, 2)}</td></tr><tr><td colSpan={3}>SGST</td><td className="n">{inr(i.sgst, 2)}</td></tr></>}
             <tr><td colSpan={3}><b>Total</b></td><td className="n"><b>{inr(i.total, 2)}</b></td></tr>

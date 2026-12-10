@@ -27,7 +27,7 @@ export default function PersonDetail({ params }: { params: Promise<{ id: string 
   const download = (d: any) => downloadUrl(d.id);
   const set = (body: any) => a.run(async () => { await api(`/persons/${id}`, { method: 'PATCH', body }); reload(); });
   return (
-    <Page title={p.full_name} subtitle={<Link href="/talent">Contractor database</Link>}
+    <Page title={p.full_name}
       actions={<>
         <select style={{ width: 150 }} value={p.status} onChange={(e) => set({ status: e.target.value })}>{['candidate', 'active', 'bench', 'alumni', 'do_not_engage'].map((s) => <option key={s} value={s}>{s.replace(/_/g, ' ')}</option>)}</select>
         <select style={{ width: 230 }} value="" onChange={(e) => e.target.value && a.run(async () => { await api('/submissions', { body: { requirement_id: Number(e.target.value), person_id: Number(id) } }); router.push(`/requirements/${e.target.value}`); })}>

@@ -2,7 +2,7 @@
 import { useRef, useState } from 'react';
 import Link from 'next/link';
 import { api, fileUrl, getUser } from '@/lib/api';
-import { Alert, Badge, Button, Card, Empty, Field, Loading, Modal, Page, dateTime, inr, useAction, useApi, useForm } from '@/lib/ui';
+import { Alert, Badge, Button, Card, Empty, Field, Loading, Modal, Page, dateTime, inr, useAction, useApi, useForm, useOpenFromUrl } from '@/lib/ui';
 import { useTable, QuickSearch } from '@/lib/table';
 import { ImportTimesheets } from '@/components/TimesheetImport';
 
@@ -11,6 +11,7 @@ const thisMonth = () => new Date().toISOString().slice(0, 7);
 export default function TimesheetsPage() {
   const [period, setPeriod] = useState(() => (typeof window !== 'undefined' && /^\d{4}-\d{2}$/.test(new URLSearchParams(window.location.search).get('period') ?? '') ? new URLSearchParams(window.location.search).get('period')! : thisMonth()));
   const [importing, setImporting] = useState(false);
+  useOpenFromUrl('import', () => setImporting(true));
   const [status, setStatus] = useState('');
   const { data, error, reload } = useApi<any[]>(`/timesheets?period=${period}${status ? `&status=${status}` : ''}`, [period, status]);
   const tbl = useTable(data, { text: (x) => [x.full_name, x.role_title, x.client, x.status, x.approved_by],

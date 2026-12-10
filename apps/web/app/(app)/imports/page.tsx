@@ -3,7 +3,7 @@ import { useAiAvailable } from '@/lib/ai';
 import { useEffect, useState } from 'react';
 import Link from 'next/link';
 import { api, fileUrl, getUser } from '@/lib/api';
-import { Alert, Badge, Button, Card, Empty, Field, Loading, Page, Tabs, dateTime, years, useAction, useApi } from '@/lib/ui';
+import { Alert, Badge, Button, Card, Empty, Field, Loading, Page, Tabs, dateTime, years, useAction, useApi, useOpenFromUrl } from '@/lib/ui';
 import { useTable, QuickSearch } from '@/lib/table';
 import { PersonReview } from '@/components/PersonReview';
 import { UploadResumes } from '@/components/UploadResumes';
@@ -31,6 +31,7 @@ export default function ImportsPage() {
   const aiOn = useAiAvailable();
   const [reviewId, setReviewId] = useState<number | null>(null);
   const [upload, setUpload] = useState(false);
+  useOpenFromUrl('upload', () => setUpload(true));
   const [info, setInfo] = useState<string | null>(null);
   const a = useAction();
   const isAdmin = getUser()?.role === 'admin';

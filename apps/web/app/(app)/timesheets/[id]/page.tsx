@@ -89,7 +89,6 @@ export default function TimesheetFormPage({ params }: { params: Promise<{ id: st
   return (
     <Page title={`${data.full_name} · ${month}`} subtitle={<>{data.client} · {data.role_title} · billed {hourly ? 'by the hour' : 'by the month'}{data.invoice_number && <> · invoiced on <Link href={`/invoices/${data.invoice_id}`}>{data.invoice_number}</Link></>}</>}
       actions={<>
-        <Link className="btn" href={`/timesheets?period=${data.period_start.slice(0, 7)}`}>← Timesheets</Link>
         <a className="btn" href={fileUrl(`/timesheets/${data.id}/form.xlsx`)} title="Download in the daily layout, to print and sign">Excel</a>
         {can && <><input ref={fileRef} type="file" hidden accept=".xlsx,.xls,.csv,.pdf" onChange={(e) => { const f = e.target.files?.[0]; if (f) readFile(f); e.target.value = ''; }} /></>}
       </>}>

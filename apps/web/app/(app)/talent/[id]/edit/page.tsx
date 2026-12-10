@@ -32,7 +32,7 @@ export default function EditProfilePage({ params }: { params: Promise<{ id: stri
   if (!data) return <Page title="Edit profile"><Loading /></Page>;
   const p = data.person;
   return (
-    <Page title={`Edit ${p.full_name}`} subtitle={<><Link href={`/talent/${id}`}>Back to the profile</Link> · changes show everywhere at once: search, roles, exports and the LinkedIn-style profile</>}
+    <Page title={`Edit ${p.full_name}`} crumb="Edit" subtitle={<>Changes show everywhere at once: search, roles, exports and the LinkedIn-style profile</>}
       actions={<Button kind="primary" onClick={() => { if (!dirty || confirm('Leave without saving this tab?')) router.push(`/talent/${id}`); }}>Done</Button>}>
       <Tabs value={tab} onChange={go} tabs={TABS.map((t) => ({ ...t, label: <>{t.label}{dirty && t.id === tab ? ' •' : ''}</> }))} />
       <Alert tone="good">{saved}</Alert>

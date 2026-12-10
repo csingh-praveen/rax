@@ -21,8 +21,8 @@ export default function LoginPage() {
     <div className="login">
       <form className="card" onSubmit={submit}>
         <div className="card-body stack">
-          <div className="brand" style={{ color: 'var(--ink)', padding: 0 }}><div className="brand-mark" style={{ color: '#fff' }}>RX</div>RAX</div>
-          <p className="muted" style={{ marginTop: -8 }}>Resource augmentation: clients, talent, contractors and billing.</p>
+          <div className="brand-link" style={{ marginBottom: 6 }}><span className="brand-mark">RX</span>RAX</div>
+          <div><h1 style={{ fontSize: 22 }}>Welcome back</h1><p className="muted" style={{ marginTop: 4 }}>Sign in to manage clients, talent, contractors and billing.</p></div>
           <Alert>{error}</Alert>
           <Field label="Email"><input type="email" value={email} onChange={(e) => setEmail(e.target.value)} autoFocus required /></Field>
           <Field label="Password"><input type="password" value={password} onChange={(e) => setPassword(e.target.value)} required /></Field>
