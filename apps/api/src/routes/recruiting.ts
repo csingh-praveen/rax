@@ -7,7 +7,7 @@ import { ingestFile, stageFile, refreshTags, addToRequirement } from '../lib/ing
 import { processImportJob, jobCounts } from '../lib/bulk.js';
 import { runImportJob, queueImport, syncDriveJob } from '../lib/importer.js';
 import { buildTailoredResume, TEMPLATES as RESUME_TEMPLATES } from '../lib/resumegen.js';
-import { readFile } from '../lib/storage.js';
+import { readFile, mimeFromName } from '../lib/storage.js';
 import { scoreMatch } from '../lib/match.js';
 import { canonicalSkill } from '../lib/skills.js';
 import { getSettings } from '../lib/settings.js';
@@ -141,7 +141,7 @@ export default async function recruitingRoutes(app: FastifyInstance) {
     const [skills, employment, documents, submissions, placements, resumes, bank] = await Promise.all([
       q('SELECT * FROM person_skills WHERE person_id = $1 ORDER BY months DESC, skill', [id]),
       q('SELECT * FROM employment_entries WHERE person_id = $1 ORDER BY start_date DESC NULLS LAST', [id]),
-      q('SELECT id, filename, doc_class, class_confidence, sensitive, source, source_path, status, error, created_at FROM documents WHERE person_id = $1 ORDER BY id DESC', [id]),
+      q('SELECT id, filename, mime, doc_class, class_confidence, sensitive, source, source_path, status, error, created_at, (storage_path IS NOT NULL) AS has_file FROM documents WHERE person_id = $1 ORDER BY id DESC', [id]),
       q('SELECT s.*, r.title, c.name AS client FROM submissions s JOIN requirements r ON r.id = s.requirement_id JOIN clients c ON c.id = r.client_id WHERE s.person_id = $1 ORDER BY s.id DESC', [id]),
       q('SELECT pl.*, c.name AS client FROM placements pl JOIN clients c ON c.id = pl.client_id WHERE pl.person_id = $1 ORDER BY pl.start_date DESC', [id]),
       q('SELECT id, requirement_id, template, changes, created_at, approved_at FROM resume_versions WHERE person_id = $1 ORDER BY id DESC', [id]),
@@ -344,7 +344,11 @@ export default async function recruitingRoutes(app: FastifyInstance) {
     const d = await one('SELECT * FROM documents WHERE id = $1', [Number((req.params as any).id)]);
     if (!d || !d.storage_path) return reply.code(404).send({ error: 'Not found' });
     if (d.sensitive && !['admin', 'finance', 'hr_ops'].includes(req.user!.role)) return reply.code(403).send({ error: 'Restricted document' });
-    reply.header('content-type', d.mime ?? 'application/octet-stream').header('content-disposition', `inline; filename="${d.filename.replace(/"/g, '')}"`);
+    // ?download=1 saves the original file as uploaded; otherwise the browser shows it where it can
+    const how = (req.query as any)?.download ? 'attachment' : 'inline';
+    const name = String(d.filename ?? `document-${d.id}`).replace(/[\r\n"]/g, '');
+    const ascii = name.replace(/[^\x20-\x7e]/g, '_');
+    reply.header('content-type', d.mime ?? mimeFromName(name)).header('content-disposition', `${how}; filename="${ascii}"; filename*=UTF-8''${encodeURIComponent(name)}`);
     return reply.send(await readFile(d.storage_path));
   });
 

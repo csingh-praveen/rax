@@ -45,3 +45,12 @@ export async function api<T = any>(path: string, opts: { method?: string; body?:
 
 /** URL for a file endpoint that needs the token (opened in a new tab / downloaded). */
 export const fileUrl = (path: string) => `/api${path}${path.includes('?') ? '&' : '?'}token=${encodeURIComponent(getToken() ?? '')}`;
+
+/** Link that saves a stored document exactly as it was uploaded. */
+export const downloadUrl = (docId: number) => fileUrl(`/documents/${docId}/file?download=1`);
+
+/** The candidate's original resume: newest processed resume file, else any resume, else any file this user may open. */
+export function originalResume(documents: any[] | undefined, role?: string): any | null {
+  const ok = (documents ?? []).filter((d) => d.has_file && !(d.sensitive && !['admin', 'finance', 'hr_ops'].includes(role ?? '')));
+  return ok.find((d) => d.doc_class === 'resume' && d.status !== 'duplicate') ?? ok.find((d) => d.doc_class === 'resume') ?? ok[0] ?? null;
+}

@@ -2,7 +2,7 @@
 import { use, useState } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
-import { api, fileUrl, getUser } from '@/lib/api';
+import { api, fileUrl, getUser, downloadUrl, originalResume } from '@/lib/api';
 import { Alert, Badge, Button, Card, Empty, Field, Loading, Modal, Page, Tabs, date, dateTime, rate, useAction, useApi, useForm } from '@/lib/ui';
 import { PersonReview } from '@/components/PersonReview';
 import { LinkedInProfile } from '@/components/LinkedInProfile';
@@ -23,6 +23,8 @@ export default function PersonDetail({ params }: { params: Promise<{ id: string 
   if (error) return <Page title="Profile"><Alert>{error}</Alert></Page>;
   if (!data) return <Page title="Profile"><Loading /></Page>;
   const p = data.person;
+  const original = originalResume(data.documents, user?.role);
+  const download = (d: any) => downloadUrl(d.id);
   const set = (body: any) => a.run(async () => { await api(`/persons/${id}`, { method: 'PATCH', body }); reload(); });
   return (
     <Page title={p.full_name} subtitle={<Link href="/talent">Contractor database</Link>}
@@ -30,6 +32,7 @@ export default function PersonDetail({ params }: { params: Promise<{ id: string 
         <select style={{ width: 150 }} value={p.status} onChange={(e) => set({ status: e.target.value })}>{['candidate', 'active', 'bench', 'alumni', 'do_not_engage'].map((s) => <option key={s} value={s}>{s.replace(/_/g, ' ')}</option>)}</select>
         <select style={{ width: 230 }} value="" onChange={(e) => e.target.value && a.run(async () => { await api('/submissions', { body: { requirement_id: Number(e.target.value), person_id: Number(id) } }); router.push(`/requirements/${e.target.value}`); })}>
           <option value="">Add to requirement…</option>{(reqs.data ?? []).filter((r) => !['filled', 'cancelled'].includes(r.status)).map((r) => <option key={r.id} value={r.id}>{r.client}: {r.title}</option>)}</select>
+        {original && <a className="btn" href={download(original)} download={original.filename} title={`Download ${original.filename} exactly as it was uploaded`}>Download resume</a>}
         {p.needs_review && <Button onClick={() => setReview(true)}>Review & approve</Button>}
         {user?.role !== 'finance' && <Button kind="primary" onClick={() => router.push(`/talent/${id}/edit`)}>Edit profile</Button>}
         {user?.role === 'admin' && <Button kind="danger" onClick={() => setDel(true)}>Delete</Button>}</>}>
@@ -46,7 +49,8 @@ export default function PersonDetail({ params }: { params: Promise<{ id: string 
           <Card title="Source documents" pad={false}>
             {data.documents.length ? <table className="t"><tbody>{data.documents.map((d: any) => (
               <tr key={d.id}><td><a href={fileUrl(`/documents/${d.id}/file`)} target="_blank" rel="noreferrer">{d.filename}</a>{d.variant && <> <Badge tone={d.variant === 'original' ? 'green' : 'violet'}>{d.variant === 'original' ? 'original resume' : `repurposed for ${d.role_name}`}</Badge></>}<div className="small muted">{d.source}{d.source_path ? ` · ${d.source_path}` : ''} · {date(d.created_at)}</div></td>
-                <td><Badge tone={d.sensitive ? 'red' : 'blue'}>{d.doc_class ?? 'unclassified'}</Badge></td><td><Badge>{d.status}</Badge></td></tr>))}</tbody></table> : <Empty>No documents</Empty>}
+                <td><Badge tone={d.sensitive ? 'red' : 'blue'}>{d.doc_class ?? 'unclassified'}</Badge></td><td><Badge>{d.status}</Badge></td>
+                <td style={{ textAlign: 'right' }}>{d.has_file && <a href={download(d)} download={d.filename}>Download</a>}</td></tr>))}</tbody></table> : <Empty>No documents</Empty>}
           </Card>
           <Card title="Generated resumes" pad={false}>
             {data.resumes.length ? <table className="t"><tbody>{data.resumes.map((r: any) => (

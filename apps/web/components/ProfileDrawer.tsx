@@ -1,7 +1,7 @@
 'use client';
 import { useEffect, useState } from 'react';
 import Link from 'next/link';
-import { getUser } from '@/lib/api';
+import { getUser, downloadUrl, originalResume } from '@/lib/api';
 import { Alert, Button, Loading, useApi } from '@/lib/ui';
 import { LinkedInProfile } from '@/components/LinkedInProfile';
 import { KeywordsFound } from '@/components/Highlight';
@@ -35,6 +35,7 @@ export function ProfileDrawer({ id, onClose, onPrev, onNext, position, actions, 
           <div className="row" style={{ gap: 6 }}>
             {actions}
             {user?.role === 'admin' && <Button small kind="ghost" onClick={() => setDel(true)} title="Delete this profile">Delete</Button>}
+            {(() => { const o = originalResume(data?.documents, user?.role); return o ? <a className="btn small" href={downloadUrl(o.id)} download={o.filename} title={`Download ${o.filename} as uploaded`}>Resume ↓</a> : null; })()}
             <Link className="btn small" href={`/talent/${id}`} target="_blank">Open full profile</Link>
             {user?.role !== 'finance' && <Link className="btn small" href={`/talent/${id}/edit`} target="_blank">Edit</Link>}
             <Button small kind="ghost" onClick={onClose} title="Close (Esc)">✕</Button>
