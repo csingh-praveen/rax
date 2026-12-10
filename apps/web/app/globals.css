@@ -315,3 +315,5 @@ a.pill:hover { text-decoration: none; border-color: var(--accent); }
 .lm { padding: 4px 0; }
 .lm-v { font-size: 20px; font-weight: 650; margin: 2px 0; }
 .pill.green { background: #e6f4ea; color: #137333; }
+.proj-edit { border: 1px solid var(--line-2); border-radius: 8px; padding: 10px 12px; background: #fbfcfe; display: flex; flex-direction: column; gap: 8px; margin-top: 8px; }
+.grid.g1 { display: grid; grid-template-columns: 1fr; gap: 12px; }

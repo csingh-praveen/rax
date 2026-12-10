@@ -102,8 +102,10 @@ ${JSON.stringify({ name: p.full_name, current: [p.current_designation, p.current
 /** Structured profile for a person row, rebuilt when missing or when the resume text it came from changed. */
 export function resumeProfileOf(p: { resume_text?: string | null; resume_profile?: any; full_name?: string | null }): ResumeProfile | null {
   const text = p.resume_text ?? '';
+  if (p.resume_profile?.edited) return p.resume_profile;
   if (!text.trim()) return null;
   const cur = p.resume_profile;
+  if (cur?.edited) return cur;                     // edited in the app: never rebuilt over
   if (cur && cur.v === PROFILE_VERSION && cur.len === text.length) return cur;
   return { ...structureResume(text, p.full_name), len: text.length } as ResumeProfile;
 }
@@ -142,12 +144,15 @@ export function experienceWithDetails(jobs: any[], resume: ResumeProfile | null)
     used.add(i);
     return roles[i];
   };
+  // work history edited in the app: exactly what was saved, nothing added from the resume
+  const curated = jobs.some((j) => j.details);
   const out: any[] = jobs.map((j) => {
     const r = pick(j);
+    if (j.details) return { ...j, details: { lines: j.details.lines ?? [], projects: j.details.projects ?? [], technologies: j.details.technologies ?? [] } };
     return r ? { ...j, details: { lines: r.lines, projects: r.projects, technologies: r.technologies } } : { ...j };
-  }).filter((j) => j.details || !roles.length); // the resume's own roles win over entries an older import misread
+  }).filter((j) => curated || j.details || !roles.length); // the resume's own roles win over entries an older import misread
   roles.forEach((r, k) => {
-    if (used.has(k) || (!r.title && !r.employer)) return;
+    if (curated || used.has(k) || (!r.title && !r.employer)) return;
     out.push({ id: `r${k}`, employer: r.employer, title: r.title ?? r.header, start_date: r.start, end_date: r.end, location: r.location,
       details: { lines: r.lines, projects: r.projects, technologies: r.technologies } });
   });

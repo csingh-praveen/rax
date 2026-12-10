@@ -172,18 +172,41 @@ export async function linkedinSummary(importJobId?: number) {
   return { ...s, enabled: linkedinEnabled() };
 }
 
-export async function linkedinList(filter: string, offset = 0, importJobId?: number) {
-  const where = filter === 'has' ? 'linkedin_url IS NOT NULL'
+const LI_SORTS: Record<string, string> = {
+  smart: "(linkedin_status = 'suggested') DESC NULLS LAST, lower(full_name), id",
+  name: 'lower(full_name), id', name_desc: 'lower(full_name) DESC, id',
+  newest: 'created_at DESC, id DESC', oldest: 'created_at, id',
+  updated: 'updated_at DESC NULLS LAST, id DESC', checked: 'linkedin_checked_at DESC NULLS LAST, id DESC',
+  confidence: 'linkedin_confidence DESC NULLS LAST, lower(full_name)', company: 'lower(current_org) NULLS LAST, lower(full_name)',
+  city: 'lower(city) NULLS LAST, lower(full_name)', experience: 'total_exp_months DESC NULLS LAST, lower(full_name)',
+};
+export const LINKEDIN_SORTS = Object.keys(LI_SORTS);
+export async function linkedinList(filter: string, offset = 0, importJobId?: number, search?: string, sort = 'smart') {
+  const where = filter === 'all' ? 'true'
+    : filter === 'has' ? 'linkedin_url IS NOT NULL'
     : filter === 'suggested' ? "linkedin_url IS NULL AND linkedin_status = 'suggested'"
     : filter === 'not_found' ? "linkedin_url IS NULL AND linkedin_status IN ('not_found','error','rejected')"
     : 'linkedin_url IS NULL';
-  return q(`SELECT id, full_name, current_designation, current_org, city, email, linkedin_url, linkedin_status, linkedin_candidates, linkedin_confidence, linkedin_evidence, linkedin_checked_at,
+  const params: any[] = [offset];
+  let find = '';
+  const t = String(search ?? '').trim();
+  if (t) {
+    // name, email, phone, company, title, city or the LinkedIn link itself; every word must match somewhere
+    const words = t.split(/\s+/).slice(0, 6);
+    find = words.map((w) => { params.push(`%${w.replace(/[%_\\]/g, '\\$&')}%`); const i = params.length;
+      return `(full_name ILIKE $${i} OR email ILIKE $${i} OR phone ILIKE $${i} OR current_org ILIKE $${i} OR current_designation ILIKE $${i} OR city ILIKE $${i} OR linkedin_url ILIKE $${i} OR array_to_string(alt_emails, ' ') ILIKE $${i} OR array_to_string(tech_roles, ' ') ILIKE $${i})`; }).join(' AND ');
+  }
+  return q(`SELECT id, full_name, current_designation, current_org, city, email, phone, total_exp_months, tech_roles, created_at, linkedin_url, linkedin_status, linkedin_candidates, linkedin_confidence, linkedin_evidence, linkedin_checked_at,
       count(*) OVER() AS total
-    FROM persons WHERE ${scopeSql(importJobId)} AND ${where} ORDER BY (linkedin_status = 'suggested') DESC NULLS LAST, lower(full_name), id LIMIT 200 OFFSET $1`, [offset]);
+    FROM persons WHERE ${scopeSql(importJobId)} AND ${where}${find ? ` AND ${find}` : ''} ORDER BY ${LI_SORTS[sort] ?? LI_SORTS.smart} LIMIT 200 OFFSET $1`, params);
 }
 
 /** Recruiter decision on a lookup: confirm a URL (picked from candidates or typed), or say none is right. */
-export async function decideLinkedIn(personId: number, decision: { url?: string | null; reject?: boolean }) {
+export async function decideLinkedIn(personId: number, decision: { url?: string | null; reject?: boolean; remove?: boolean }) {
+  if (decision.remove) {
+    await q(`UPDATE persons SET linkedin_url = NULL, linkedin_status = NULL, linkedin_candidates = '[]', linkedin_checked_at = now() WHERE id = $1`, [personId]);
+    return { ok: true, status: null };
+  }
   if (decision.reject) {
     await q(`UPDATE persons SET linkedin_status = 'rejected', linkedin_url = CASE WHEN linkedin_status = 'found' THEN NULL ELSE linkedin_url END, linkedin_checked_at = now() WHERE id = $1`, [personId]);
     return { ok: true, status: 'rejected' };

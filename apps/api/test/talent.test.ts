@@ -715,3 +715,53 @@ test('delete profiles: record, history and files gone; people with assignments k
   assert.equal(again.status, 'duplicate'); assert.equal(again.personId, undefined);
   assert.equal((await db.one(`SELECT count(*)::int AS n FROM persons WHERE email = 'deepa.menon@example.com'`)).n, 0);
 });
+
+test('edit the whole profile: details, LinkedIn, skills, work history with projects, resume sections; kept on rebuild; LinkedIn search and sort', async () => {
+  const { ingestFile } = await import('../src/lib/ingest.js');
+  const r = await ingestFile(fs.readFileSync(new URL('./fixtures/resume_ravi_mixed.txt', import.meta.url)), 'Ravi_Edit.txt', { source: 'upload' } as any, 'text/plain');
+  const id = r.personId!;
+  const ed = (await call('GET', `/persons/${id}/edit`)).body;
+  assert.ok(ed.jobs.length >= 2 && ed.jobs[0].projects.length >= 1, 'projects come from the resume');
+  // details + LinkedIn + headline
+  let res = await call('PUT', `/persons/${id}/basics`, { ...ed.person, full_name: 'Ravi K. Kumar', linkedin_url: 'linkedin.com/in/ravi-kumar-sap', alt_emails: ['ravi.alt@example.com'],
+    profile_headline: 'SAP FICO Lead', profile_about: 'Leads S/4HANA finance rollouts.', total_exp_years: '9.5', custom_tags: ['strong communicator'] });
+  assert.equal(res.status, 200, JSON.stringify(res.body));
+  let p = await db.one('SELECT * FROM persons WHERE id = $1', [id]);
+  assert.equal(p.full_name, 'Ravi K. Kumar'); assert.equal(p.linkedin_url, 'https://www.linkedin.com/in/ravi-kumar-sap'); assert.equal(p.linkedin_status, 'confirmed');
+  assert.equal(p.profile_source, 'edited'); assert.equal(p.total_exp_months, 114); assert.ok(p.tags.includes('custom:strong communicator'));
+  assert.equal((await call('PUT', `/persons/${id}/basics`, { ...ed.person, linkedin_url: 'not a link' })).status, 400);
+  // skills: exactly this list
+  await call('PUT', `/persons/${id}/skills`, { skills: [{ skill: 'SAP FICO', years: 9 }, { skill: 'ABAP', years: 4 }] });
+  assert.deepEqual((await db.q('SELECT skill FROM person_skills WHERE person_id = $1 ORDER BY skill', [id])).map((x: any) => x.skill).sort(), ['SAP ABAP', 'SAP FICO'].sort());
+  // work history with an edited project and a new role
+  const jobs = ed.jobs.map((j: any) => ({ ...j, current: !j.end_date }));
+  jobs[0].projects[0].client = 'Tata Steel Ltd'; jobs[0].projects.push({ name: 'Treasury Automation', client: 'Unilever', responsibilities: ['Automated bank statement loads'], technologies: ['SAP TRM'] });
+  jobs.push({ employer: 'Wipro', title: 'Associate', start_date: '2013-07', end_date: '2016-05', lines: ['SAP support'], projects: [] });
+  res = await call('PUT', `/persons/${id}/employment`, { jobs });
+  assert.equal(res.status, 200, JSON.stringify(res.body));
+  p = await db.one('SELECT * FROM persons WHERE id = $1', [id]);
+  assert.match(p.current_org, /Deloitte/); assert.ok(p.total_exp_months >= 150, String(p.total_exp_months));
+  const prof = (await call('GET', `/persons/${id}/profile`)).body;
+  const roles = prof.experience.flatMap((g: any) => g.roles);
+  assert.ok(roles.some((x: any) => x.employer === 'Wipro'));
+  assert.ok(roles.some((x: any) => (x.details?.projects ?? []).some((pp: any) => pp.name === 'Treasury Automation')));
+  // resume sections, kept when the profile is rebuilt
+  await call('PUT', `/persons/${id}/resume-sections`, { summary: ['Finance transformation lead.'], skills: [{ category: 'SAP', items: 'FI, CO, TRM' }], education: ['MBA Finance – Symbiosis, 2016'], certifications: ['SAP Certified FI'], sections: [{ title: 'Languages', lines: ['English', 'Telugu'] }] });
+  const { buildResumeProfile } = await import('../src/lib/profile.js');
+  await db.q(`UPDATE persons SET resume_text = resume_text || ' ' WHERE id = $1`, [id]);   // resume text changes
+  await buildResumeProfile(id);
+  const rp = (await db.one('SELECT resume_profile, certifications FROM persons WHERE id = $1', [id]));
+  assert.deepEqual(rp.resume_profile.summary, ['Finance transformation lead.']); assert.deepEqual(rp.certifications, ['SAP Certified FI']);
+  // the Word export uses the edits
+  const { buildResumeContent } = await import('../src/lib/resumegen.js');
+  const { content } = await buildResumeContent(id, null, {});
+  assert.ok(content.experience.some((e) => e.projects.some((pp) => pp.name === 'Treasury Automation')));
+  assert.ok(content.certifications.includes('SAP Certified FI'));
+  // LinkedIn page: search and sort
+  const li = (await call('GET', '/linkedin?filter=all&q=ravi-kumar-sap')).body.items;
+  assert.equal(li.length, 1); assert.equal(li[0].id, id);
+  const byName = (await call('GET', '/linkedin?filter=all&sort=name_desc')).body.items.map((x: any) => x.full_name.toLowerCase());
+  assert.deepEqual(byName, [...byName].sort().reverse());
+  await call('POST', `/persons/${id}/linkedin`, { remove: true });
+  assert.equal((await db.one('SELECT linkedin_url FROM persons WHERE id = $1', [id])).linkedin_url, null);
+});

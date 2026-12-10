@@ -7,6 +7,7 @@ import { recordError } from './lib/errlog.js';
 import coreRoutes from './routes/core.js';
 import aiUsageRoutes from './routes/aiUsage.js';
 import learningRoutes from './routes/learning.js';
+import profileEditRoutes from './routes/profileEdit.js';
 import crmRoutes from './routes/crm.js';
 import recruitingRoutes from './routes/recruiting.js';
 import deliveryRoutes from './routes/delivery.js';
@@ -36,5 +37,6 @@ export async function buildApp() {
   await app.register(talentRoutes);
   await app.register(aiUsageRoutes);
   await app.register(learningRoutes);
+  await app.register(profileEditRoutes);
   return app;
 }

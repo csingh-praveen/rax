@@ -14,22 +14,28 @@ export default function LinkedInPage() {
   const [imp, setImp] = useState('');
   const [ready, setReady] = useState(false);
   const [offset, setOffset] = useState(0);
-  useEffect(() => { const sp = new URLSearchParams(location.search); setImp(sp.get('import') ?? ''); if (sp.get('filter')) setTab(sp.get('filter')!); setReady(true); }, []);
-  const { data, error, reload } = useApi(ready ? `/linkedin?filter=${tab}&offset=${offset}${imp ? `&import=${imp}` : ''}` : null, [tab, imp, ready, offset]);
+  const [search, setSearch] = useState('');
+  const [find, setFind] = useState('');   // what the list is filtered by (typed text, after a short pause)
+  const [sort, setSort] = useState('smart');
+  useEffect(() => { const sp = new URLSearchParams(location.search); setImp(sp.get('import') ?? ''); if (sp.get('filter')) setTab(sp.get('filter')!); if (sp.get('q')) { setSearch(sp.get('q')!); setFind(sp.get('q')!); } if (sp.get('sort')) setSort(sp.get('sort')!); setReady(true); }, []);
+  useEffect(() => { const t = setTimeout(() => { setFind(search.trim()); setOffset(0); }, 300); return () => clearTimeout(t); }, [search]);
+  const { data, error, reload } = useApi(ready ? `/linkedin?filter=${tab}&offset=${offset}&sort=${sort}${find ? `&q=${encodeURIComponent(find)}` : ''}${imp ? `&import=${imp}` : ''}` : null, [tab, imp, ready, offset, find, sort]);
   const [sel, setSel] = useState<Set<number>>(new Set());
   const [shown, setShown] = useState<number | null>(null);
   const [typed, setTyped] = useState<Record<number, string>>({});
+  const [editing, setEditing] = useState<number | null>(null);
   const [info, setInfo] = useState<string | null>(null);
   const a = useAction();
   const s = data?.summary;
   const items: any[] = data?.items ?? [];
   const total = Number(items[0]?.total ?? 0);
   const ai = !!s?.enabled;
-  const save = (id: number, body: any, msg: string) => a.run(async () => { await api(`/persons/${id}/linkedin`, { body }); setInfo(msg); setTyped((t) => ({ ...t, [id]: '' })); reload(); });
+  const save = (id: number, body: any, msg: string) => a.run(async () => { await api(`/persons/${id}/linkedin`, { body }); setInfo(msg); setTyped((t) => ({ ...t, [id]: '' })); setEditing(null); reload(); });
   const toggle = (id: number) => setSel((x) => { const n = new Set(x); if (n.has(id)) n.delete(id); else n.add(id); return n; });
   const lookupable = items.filter((x) => !x.linkedin_url);
   const t = data?.task;
   const TABS = [
+    { id: 'all', label: <>All {s && <span className="muted">{s.people}</span>}</> },
     { id: 'missing', label: <>No LinkedIn {s && <span className="muted">{s.without_linkedin}</span>}</> },
     { id: 'has', label: <>Have LinkedIn {s && <span className="muted">{s.with_linkedin}</span>}</> },
     { id: 'suggested', label: <>Possible match to confirm {s && <span className="muted">{s.suggested}</span>}</> },
@@ -57,6 +63,19 @@ export default function LinkedInPage() {
         <Stat label="Possible matches to confirm" value={s.suggested} />
       </div>}
       <Tabs value={tab} onChange={(x) => { setTab(x); setSel(new Set()); setOffset(0); }} tabs={TABS} />
+      <div className="row" style={{ margin: '10px 0', gap: 10, flexWrap: 'wrap' }}>
+        <input type="search" style={{ flex: '1 1 320px', maxWidth: 520 }} placeholder="Search by name, email, phone, company, title, city, role or LinkedIn link" value={search} onChange={(e) => setSearch(e.target.value)} />
+        <label className="row small" style={{ gap: 6 }}>Sort
+          <select style={{ width: 230 }} value={sort} onChange={(e) => { setSort(e.target.value); setOffset(0); }}>
+            <option value="smart">Matches to confirm first</option>
+            <option value="name">Name, A to Z</option><option value="name_desc">Name, Z to A</option>
+            <option value="newest">Newest imports first</option><option value="oldest">Oldest imports first</option>
+            <option value="updated">Recently updated</option><option value="checked">Recently looked up</option>
+            <option value="confidence">Look-up confidence, highest first</option>
+            <option value="company">Company</option><option value="city">City</option><option value="experience">Most experienced first</option>
+          </select></label>
+        {find && <span className="small muted">{total.toLocaleString('en-IN')} match{total === 1 ? '' : 'es'} for “{find}” <button className="linklike" onClick={() => setSearch('')}>clear</button></span>}
+      </div>
       <Card pad={false}
         title={tab !== 'has' && lookupable.length > 0 ? <label className="row small" style={{ gap: 6 }}><input type="checkbox" style={{ width: 'auto' }} checked={sel.size > 0 && sel.size === lookupable.length} onChange={(e) => setSel(e.target.checked ? new Set(lookupable.map((x) => x.id)) : new Set())} />{sel.size ? `${sel.size} selected` : 'Select all on this page'}</label> : undefined}
         actions={tab !== 'has' && <>
@@ -74,6 +93,13 @@ export default function LinkedInPage() {
               <div className="mt">{[x.current_designation, x.current_org, x.city].filter(Boolean).join(' · ') || x.email || '—'}</div>
               {x.linkedin_url && <div className="cur"><LinkedInLink url={x.linkedin_url} /> <a href={x.linkedin_url} target="_blank" rel="noreferrer">{slug(x.linkedin_url)}</a>{' '}
                 <Badge tone={x.linkedin_status === 'from_resume' ? 'green' : x.linkedin_status === 'found' ? 'blue' : 'gray'}>{x.linkedin_status === 'from_resume' ? 'in resume' : x.linkedin_status === 'found' ? 'found by lookup' : 'added / confirmed'}</Badge></div>}
+              {x.linkedin_url && (editing === x.id
+                ? <div className="row" style={{ marginTop: 6, gap: 6 }}>
+                    <input style={{ maxWidth: 380 }} autoFocus value={typed[x.id] ?? x.linkedin_url} onChange={(e) => setTyped({ ...typed, [x.id]: e.target.value })}
+                      onKeyDown={(e) => { if (e.key === 'Enter') save(x.id, { url: typed[x.id] ?? x.linkedin_url }, `Updated LinkedIn for ${x.full_name}.`); if (e.key === 'Escape') setEditing(null); }} />
+                    <Button small onClick={() => save(x.id, { url: typed[x.id] ?? x.linkedin_url }, `Updated LinkedIn for ${x.full_name}.`)}>Save</Button>
+                    <Button small kind="ghost" onClick={() => setEditing(null)}>Cancel</Button></div>
+                : <div className="small" style={{ marginTop: 4 }}><button className="linklike" onClick={() => { setEditing(x.id); setTyped({ ...typed, [x.id]: x.linkedin_url }); }}>Change link</button> · <button className="linklike" onClick={() => confirm(`Remove the LinkedIn link from ${x.full_name}?`) && save(x.id, { remove: true }, `Removed the LinkedIn link from ${x.full_name}.`)}>Remove</button> · <a href={`/talent/${x.id}/edit`}>Edit profile</a></div>)}
               {!x.linkedin_url && x.linkedin_status && <div className="cur small">{x.linkedin_status === 'suggested' ? 'Possible match' : x.linkedin_status === 'rejected' ? 'Marked: no match' : 'Searched, no confident match'}{x.linkedin_checked_at ? ` · ${date(x.linkedin_checked_at)}` : ''}{x.linkedin_evidence ? ` · ${x.linkedin_evidence}` : ''}</div>}
               {!x.linkedin_url && (x.linkedin_candidates ?? []).length > 0 && <div className="snip">
                 {x.linkedin_candidates.map((c: any) => (

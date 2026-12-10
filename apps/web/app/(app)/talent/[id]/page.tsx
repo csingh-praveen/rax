@@ -30,7 +30,8 @@ export default function PersonDetail({ params }: { params: Promise<{ id: string 
         <select style={{ width: 150 }} value={p.status} onChange={(e) => set({ status: e.target.value })}>{['candidate', 'active', 'bench', 'alumni', 'do_not_engage'].map((s) => <option key={s} value={s}>{s.replace(/_/g, ' ')}</option>)}</select>
         <select style={{ width: 230 }} value="" onChange={(e) => e.target.value && a.run(async () => { await api('/submissions', { body: { requirement_id: Number(e.target.value), person_id: Number(id) } }); router.push(`/requirements/${e.target.value}`); })}>
           <option value="">Add to requirement…</option>{(reqs.data ?? []).filter((r) => !['filled', 'cancelled'].includes(r.status)).map((r) => <option key={r.id} value={r.id}>{r.client}: {r.title}</option>)}</select>
-        <Button kind="primary" onClick={() => setReview(true)}>{p.needs_review ? 'Review & approve' : 'Edit profile'}</Button>
+        {p.needs_review && <Button onClick={() => setReview(true)}>Review & approve</Button>}
+        {user?.role !== 'finance' && <Button kind="primary" onClick={() => router.push(`/talent/${id}/edit`)}>Edit profile</Button>}
         {user?.role === 'admin' && <Button kind="danger" onClick={() => setDel(true)}>Delete</Button>}</>}>
       {del && <DeleteProfiles ids={[Number(id)]} onClose={() => setDel(false)} onDone={(r) => { setDel(false); if (r.deleted) router.push('/talent'); }} />}
       <Alert>{a.error}</Alert>

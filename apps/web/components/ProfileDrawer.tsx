@@ -36,6 +36,7 @@ export function ProfileDrawer({ id, onClose, onPrev, onNext, position, actions, 
             {actions}
             {user?.role === 'admin' && <Button small kind="ghost" onClick={() => setDel(true)} title="Delete this profile">Delete</Button>}
             <Link className="btn small" href={`/talent/${id}`} target="_blank">Open full profile</Link>
+            {user?.role !== 'finance' && <Link className="btn small" href={`/talent/${id}/edit`} target="_blank">Edit</Link>}
             <Button small kind="ghost" onClick={onClose} title="Close (Esc)">✕</Button>
             {del && <DeleteProfiles ids={[id]} onClose={() => setDel(false)} onDone={(r) => { setDel(false); if (r.deleted) { onDeleted?.(); onClose(); } }} />}
           </div>

@@ -166,10 +166,10 @@ export default async function talentRoutes(app: FastifyInstance) {
 
   // ---------------- LinkedIn profile URLs
   app.get('/linkedin', async (req) => {
-    const { filter, offset, import: imp } = req.query as any;
+    const { filter, offset, import: imp, q: search, sort } = req.query as any;
     const importJobId = imp ? Number(imp) : undefined;
     const imports = await q(`SELECT id, folder_ref, created_at, status FROM import_jobs ORDER BY id DESC LIMIT 30`);
-    return { summary: await linkedinSummary(importJobId), items: await linkedinList(filter ?? 'missing', Number(offset ?? 0), importJobId), imports,
+    return { summary: await linkedinSummary(importJobId), items: await linkedinList(filter ?? 'missing', Number(offset ?? 0), importJobId, search, sort), imports,
       task: await taskStatus('linkedin_find'), scan: await taskStatus('linkedin_scan_files') };
   });
   app.post('/persons/:id/linkedin/find', { preHandler: canRecruit }, async (req, reply) => {

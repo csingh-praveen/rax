@@ -78,6 +78,7 @@ export function LinkedInProfile({ data, onChanged, canEdit, finance, compact, hi
               {p.expected_ctc != null && ` · expects ${inr(p.expected_ctc)}`}
             </div>
             {canEdit && <div className="row" style={{ marginTop: 12 }}>
+              <Link className="btn small primary" href={`/talent/${p.id}/edit`}>Edit everything</Link>
               <Button small onClick={() => setEdit(true)}>Edit headline & About</Button>
               {x?.ai_enabled && <Button small busy={a.busy} onClick={() => a.run(async () => { await api(`/persons/${p.id}/profile/ai`, { body: {} }); reload(); })}>Write with AI (uses credits)</Button>}
               {x?.ai_enabled && p.resume_text && <Button small kind="ghost" busy={a.busy} onClick={() => confirm('Read this resume again with AI? Work history, dates, skills and education are replaced with what AI reads. Uses credits.') && a.run(async () => { await api(`/ai/reread/${p.id}`, { body: {} }); reload(); })}>Re-read resume with AI (credits)</Button>}
