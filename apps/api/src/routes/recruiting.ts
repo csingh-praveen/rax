@@ -1,5 +1,6 @@
 import type { FastifyInstance } from 'fastify';
 import { q, one, insert, update } from '../db/index.js';
+import { listBlockedFiles, unblockFiles } from '../lib/personDelete.js';
 import { roles, RECRUITING } from '../lib/auth.js';
 import { parseJD } from '../lib/parser.js';
 import { searchPersons } from '../lib/search.js';
@@ -250,14 +251,15 @@ export default async function recruitingRoutes(app: FastifyInstance) {
         for (const entry of Object.values(zip.files)) if (!entry.dir && !entry.name.startsWith('__MACOSX')) expanded.push({ buf: await entry.async('nodebuffer'), name: entry.name.split('/').pop()!, mime: '' });
       } else expanded.push(f);
     }
-    const job = await insert('import_jobs', { kind: 'upload', status: 'running', created_by: req.user!.id, options: { sourceLabel: fields.source } });
+    const allowBlocked = fields.allow_blocked === 'true' && req.user!.role === 'admin';
+    const job = await insert('import_jobs', { kind: 'upload', status: 'running', created_by: req.user!.id, options: { sourceLabel: fields.source, ...(allowBlocked ? { allowBlocked: true } : {}) } });
     const results = [];
     for (const f of expanded) {
       results.push({ filename: f.name, ...(await ingestFile(f.buf, f.name, {
         source: 'upload', importJobId: job.id, ownerId: Number(fields.owner_id || req.user!.id), sourceLabel: fields.source || 'upload',
         requirementId: fields.requirement_id ? Number(fields.requirement_id) : undefined,
         personId: fields.person_id ? Number(fields.person_id) : undefined,
-        sendConsent: fields.send_consent === 'true', useAi: fields.use_ai === 'true' ? true : undefined,
+        sendConsent: fields.send_consent === 'true', useAi: fields.use_ai === 'true' ? true : undefined, allowBlocked,
       }, f.mime)) });
     }
     const counts = { found: results.length, processed: results.filter((r) => r.status === 'processed').length, review: results.filter((r) => r.status === 'review').length,
@@ -271,7 +273,8 @@ export default async function recruitingRoutes(app: FastifyInstance) {
     const b = req.body as any;
     return insert('import_jobs', { kind: 'upload', status: 'uploading', folder_ref: b.folder_name ?? null, created_by: req.user!.id,
       options: { sourceLabel: b.source || 'bulk_upload', sendConsent: b.send_consent === true, ownerId: b.owner_id ? Number(b.owner_id) : req.user!.id,
-        requirementId: b.requirement_id ? Number(b.requirement_id) : null, totalFiles: Number(b.total_files ?? 0), uploadComplete: false, useAi: b.use_ai === true } });
+        requirementId: b.requirement_id ? Number(b.requirement_id) : null, totalFiles: Number(b.total_files ?? 0), uploadComplete: false, useAi: b.use_ai === true,
+        ...(b.allow_blocked === true && req.user!.role === 'admin' ? { allowBlocked: true } : {}) } });
   });
   // multipart: a 'meta' field (JSON array of {path, lastModified} in file order) followed by the files
   app.post('/imports/:id/files', { preHandler: canRecruit }, async (req, reply) => {
@@ -368,16 +371,42 @@ export default async function recruitingRoutes(app: FastifyInstance) {
   });
 
   // ---------------- Imports (Google Drive / server folder)
-  app.get('/imports', async () => q('SELECT j.*, u.name AS created_by_name FROM import_jobs j LEFT JOIN users u ON u.id = j.created_by ORDER BY j.id DESC LIMIT 100'));
+  app.get('/imports', async () => q(`SELECT j.*, u.name AS created_by_name,
+      (SELECT count(*)::int FROM documents d WHERE d.import_job_id = j.id AND d.outcome = 'blocked' AND EXISTS (SELECT 1 FROM blocked_files b WHERE b.sha256 = d.sha256)) AS blocked_files
+    FROM import_jobs j LEFT JOIN users u ON u.id = j.created_by ORDER BY j.id DESC LIMIT 100`));
   app.post('/imports', { preHandler: canRecruit }, async (req) => {
     const b = req.body as any;
     if (!['drive', 'local'].includes(b.kind)) return { error: 'kind must be drive or local' };
-    const job = await insert('import_jobs', { kind: b.kind, folder_ref: b.folder_ref, created_by: req.user!.id, options: { sendConsent: b.send_consent === true, useAi: b.use_ai === true, sourceLabel: b.source ?? (b.kind === 'drive' ? 'google_drive' : 'folder_import') } });
+    const job = await insert('import_jobs', { kind: b.kind, folder_ref: b.folder_ref, created_by: req.user!.id, options: { sendConsent: b.send_consent === true, useAi: b.use_ai === true, sourceLabel: b.source ?? (b.kind === 'drive' ? 'google_drive' : 'folder_import'), ...(b.allow_blocked === true && req.user!.role === 'admin' ? { allowBlocked: true } : {}) } });
     // run in the background; progress is visible via GET /imports
     void queueImport(job.id);
     return job;
   });
-  app.post('/imports/:id/rerun', { preHandler: canRecruit }, async (req) => { const id = Number((req.params as any).id); void queueImport(id); return { ok: true }; });
+  app.post('/imports/:id/rerun', { preHandler: canRecruit }, async (req, reply) => {
+    const id = Number((req.params as any).id);
+    const b = (req.body ?? {}) as any;
+    if (b.allow_blocked === true) {
+      if (req.user!.role !== 'admin') return reply.code(403).send({ error: 'Only an admin can import files that were blocked when their profiles were deleted' });
+      await q(`UPDATE import_jobs SET options = options || '{"allowBlocked": true}'::jsonb WHERE id = $1`, [id]);
+    }
+    void queueImport(id); return { ok: true };
+  });
+
+  // ---------------- Files blocked when their profiles were deleted ("don't import again"), and the admin override
+  app.get('/blocked-files', { preHandler: roles() }, async () => listBlockedFiles());
+  app.post('/blocked-files/unblock', { preHandler: roles() }, async (req, reply) => {
+    const b = (req.body ?? {}) as any;
+    if (b.all === true) return unblockFiles('all', req.user!.id);
+    const shas = (Array.isArray(b.sha256) ? b.sha256 : [b.sha256]).filter((x: any) => typeof x === 'string' && /^[0-9a-f]{64}$/.test(x));
+    if (!shas.length) return reply.code(400).send({ error: 'Choose the files to allow again' });
+    return unblockFiles(shas, req.user!.id);
+  });
+  /** From an import result that was skipped because of the block. */
+  app.post('/documents/:id/unblock', { preHandler: roles() }, async (req, reply) => {
+    const d = await one(`SELECT sha256 FROM documents WHERE id = $1 AND outcome = 'blocked'`, [Number((req.params as any).id)]);
+    if (!d?.sha256) return reply.code(404).send({ error: 'This file was not blocked' });
+    return unblockFiles([d.sha256], req.user!.id);
+  });
   app.post('/imports/:id/sync', { preHandler: canRecruit }, async (req) => { await syncDriveJob(Number((req.params as any).id)); return one('SELECT * FROM import_jobs WHERE id = $1', [Number((req.params as any).id)]); });
 
   // ---------------- Submissions (pipeline / shortlist)

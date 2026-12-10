@@ -714,6 +714,32 @@ test('delete profiles: record, history and files gone; people with assignments k
   const again = await ingestFile(txt, 'Deepa_Menon.txt', { source: 'upload' } as any, 'text/plain');
   assert.equal(again.status, 'duplicate'); assert.equal(again.personId, undefined);
   assert.equal((await db.one(`SELECT count(*)::int AS n FROM persons WHERE email = 'deepa.menon@example.com'`)).n, 0);
+  assert.equal(again.blocked, true);
+
+  // override: the admin sees the block (no name kept: the candidate asked to be removed) and can lift it
+  let list = (await call('GET', '/blocked-files')).body;
+  const entry = list.find((b: any) => b.reason === 'Candidate asked to be removed');
+  assert.ok(entry); assert.equal(entry.filename, null); assert.equal(entry.person_name, null); assert.equal(entry.times_skipped, 1);
+  // an import with "import blocked files too" brings it in and clears the block for good
+  const forced = await ingestFile(txt, 'Deepa_Menon.txt', { source: 'upload', allowBlocked: true } as any, 'text/plain');
+  assert.notEqual(forced.status, 'duplicate'); assert.ok(forced.personId);
+  assert.equal((await call('GET', '/blocked-files')).body.some((b: any) => b.sha256 === entry.sha256), false);
+  // block it again (other reason: file and person names are kept), then allow it from the list
+  await call('POST', '/persons/delete', { ids: [forced.personId], reason: 'Outdated profile', block_files: true });
+  list = (await call('GET', '/blocked-files')).body;
+  assert.equal(list[0].filename, 'Deepa_Menon.txt'); assert.equal(list[0].person_name, 'Deepa Menon');
+  const skipped = await ingestFile(txt, 'Deepa_Menon.txt', { source: 'upload' } as any, 'text/plain');
+  assert.equal(skipped.blocked, true);
+  assert.equal((await call('POST', `/documents/${skipped.documentId}/unblock`, {})).body.unblocked, 1);
+  assert.match((await db.one('SELECT error FROM documents WHERE id = $1', [skipped.documentId])).error, /Allowed again/);
+  const normal = await ingestFile(txt, 'Deepa_Menon.txt', { source: 'upload' } as any, 'text/plain');
+  assert.ok(normal.personId && !normal.blocked, 'imported normally once allowed');
+  // an import job flagged by an admin carries the override to every file in it
+  await call('POST', '/persons/delete', { ids: [normal.personId], reason: 'Outdated profile', block_files: true });
+  const job = await db.insert('import_jobs', { kind: 'upload', status: 'running', options: { allowBlocked: true } });
+  assert.ok((await ingestFile(txt, 'Deepa_Menon.txt', { source: 'upload', importJobId: job.id } as any, 'text/plain')).personId);
+  assert.equal((await call('POST', '/blocked-files/unblock', { all: true })).status, 200);
+  assert.equal((await call('POST', '/blocked-files/unblock', { sha256: ['nope'] })).status, 400);
 });
 
 test('edit the whole profile: details, LinkedIn, skills, work history with projects, resume sections; kept on rebuild; LinkedIn search and sort', async () => {

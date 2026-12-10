@@ -19,6 +19,7 @@ export default function ImportsPage() {
   const [folder, setFolder] = useState('');
   const [consent, setConsent] = useState(false);
   const [useAi, setUseAi] = useState(false);
+  const [allowBlocked, setAllowBlocked] = useState(false);
   const aiOn = useAiAvailable();
   const [reviewId, setReviewId] = useState<number | null>(null);
   const [upload, setUpload] = useState(false);
@@ -26,13 +27,14 @@ export default function ImportsPage() {
   const a = useAction();
   const isAdmin = getUser()?.role === 'admin';
   const errors = useApi<any[]>(isAdmin ? '/system/errors' : null);
+  const blockedList = useApi<any[]>(isAdmin ? '/blocked-files' : null);
   const recent = (errors.data ?? []).filter((e) => Date.now() - new Date(e.at).getTime() < 48 * 3600e3);
   const running = (jobs.data ?? []).some((j) => ACTIVE.includes(j.status));
   useEffect(() => { if (!running) return; const t = setInterval(() => { jobs.reload(); review.reload(); failed.reload(); }, 2500); return () => clearInterval(t); }, [running]); // eslint-disable-line
   // one or more folders, one per line: each becomes its own import (they run one after another)
   const folderList = folder.split(/\n+/).map((f) => f.trim()).filter(Boolean);
   const start = () => a.run(async () => {
-    for (const f of folderList) await api('/imports', { body: { kind, folder_ref: f, send_consent: consent, use_ai: useAi } });
+    for (const f of folderList) await api('/imports', { body: { kind, folder_ref: f, send_consent: consent, use_ai: useAi, allow_blocked: isAdmin && allowBlocked } });
     setInfo(folderList.length > 1 ? `Started ${folderList.length} imports.` : null);
     setFolder(''); jobs.reload(); setTab('jobs');
   });
@@ -53,6 +55,7 @@ export default function ImportsPage() {
             </Field>
             <label className="check-line"><input type="checkbox" checked={consent} onChange={(e) => setConsent(e.target.checked)} /> Send new people a consent and confirmation message (leave off for contractors you already work with)</label>
             {aiOn && <label className="check-line"><input type="checkbox" checked={useAi} onChange={(e) => setUseAi(e.target.checked)} /> Read these resumes with AI (uses credits for every file; the built-in rules are used otherwise)</label>}
+            {isAdmin && <label className="check-line"><input type="checkbox" checked={allowBlocked} onChange={(e) => setAllowBlocked(e.target.checked)} /> Import blocked files too (files whose profiles were deleted with “don&apos;t import again”)</label>}
             <div><Button kind="primary" busy={a.busy} disabled={!folderList.length || (kind === 'drive' && !driveReady)} onClick={start}>{folderList.length > 1 ? `Start ${folderList.length} imports` : 'Start import'}</Button></div>
           </div>
         </Card>
@@ -72,7 +75,7 @@ export default function ImportsPage() {
         <summary className="small" style={{ cursor: 'pointer' }}><b style={{ color: 'var(--bad)' }}>{recent.length} server problem{recent.length > 1 ? 's' : ''} in the last 48 hours</b> · imports keep going; send a screenshot of this to whoever supports RAX</summary>
         <table className="t" style={{ marginTop: 8 }}><tbody>{recent.slice(0, 15).map((e, i) => <tr key={i}><td className="small" style={{ whiteSpace: 'nowrap' }}>{dateTime(e.at)}</td><td className="small mono">{e.source}</td><td className="small">{e.message}{e.code ? ` (${e.code})` : ''}<div className="muted">{e.stack}</div></td></tr>)}</tbody></table>
       </details>}
-      <Tabs value={tab} onChange={setTab} tabs={[{ id: 'jobs', label: `Imports${running ? ' (running)' : ''}` }, { id: 'review', label: `Review queue (${review.data?.length ?? 0})` }, { id: 'duplicates', label: 'Duplicate people' }, { id: 'failed', label: `Failed (${failed.data?.length ?? 0})` }]} />
+      <Tabs value={tab} onChange={setTab} tabs={[{ id: 'jobs', label: `Imports${running ? ' (running)' : ''}` }, { id: 'review', label: `Review queue (${review.data?.length ?? 0})` }, { id: 'duplicates', label: 'Duplicate people' }, { id: 'failed', label: `Failed (${failed.data?.length ?? 0})` }, ...(isAdmin ? [{ id: 'blocked', label: `Blocked files (${blockedList.data?.length ?? 0})` }] : [])]} />
 
       {tab === 'jobs' && <Card pad={false}>{!jobs.data ? <Loading /> : !jobs.data.length ? <Empty>No imports yet. Use “Upload folder or files” to bring in your resume archive.</Empty> : (
         <div className="table-wrap"><table className="t"><thead><tr><th>Import</th><th>Status</th><th style={{ width: 220 }}>Progress</th><th className="n">New</th><th className="n">Merged</th><th className="n">Duplicates</th><th className="n">Review</th><th className="n">Failed</th><th></th></tr></thead><tbody>
@@ -82,7 +85,7 @@ export default function ImportsPage() {
             return (
               <tr key={j.id}>
                 <td><b>{j.folder_ref || `#${j.id}`}</b><div className="small muted">{j.kind} · {dateTime(j.created_at)} · {j.created_by_name}</div></td>
-                <td><Badge>{j.status}</Badge>{j.error && <div className="small" style={{ color: 'var(--bad)' }}>{j.error}</div>}</td>
+                <td><Badge>{j.status}</Badge>{j.error && <div className="small" style={{ color: 'var(--bad)' }}>{j.error}</div>}{j.blocked_files > 0 && <div className="small" style={{ color: 'var(--warn)' }} title="Files whose profiles were deleted with “don't import again”">{j.blocked_files} blocked file{j.blocked_files > 1 ? 's' : ''} skipped</div>}</td>
                 <td><div className="small">{doneN} of {found} read{c.pending ? ` · ${c.pending} waiting` : ''}</div><div className="bar"><div style={{ width: `${(doneN / Math.max(1, found)) * 100}%` }} /></div></td>
                 <td className="n">{c.created ?? 0}</td><td className="n">{c.merged ?? 0}</td><td className="n">{c.duplicate ?? 0}</td><td className="n">{c.review ?? 0}</td><td className="n">{c.failed ?? 0}</td>
                 <td><div className="row" style={{ justifyContent: 'flex-end' }}>
@@ -90,6 +93,7 @@ export default function ImportsPage() {
                   {!ACTIVE.includes(j.status) && <Link className="btn small" href={`/linkedin?import=${j.id}`}>LinkedIn</Link>}
                   {!ACTIVE.includes(j.status) && (c.failed ?? 0) > 0 && <Button small onClick={() => act(`/imports/${j.id}/retry-failed`, (r) => `Retrying ${r.retried} file(s)`)}>Retry failed</Button>}
                   {j.kind === 'drive' && j.status === 'done' && <Button small onClick={() => act(`/imports/${j.id}/sync`, () => 'Drive changes synced')}>Sync Drive</Button>}
+                  {isAdmin && !ACTIVE.includes(j.status) && j.blocked_files > 0 && ['drive', 'local'].includes(j.kind) && <Button small title="Run this import again, this time bringing in the files that were blocked" onClick={() => confirm(`Import the ${j.blocked_files} blocked file(s) from this folder? Their profiles were deleted earlier with “don't import again”; they will be allowed from now on.`) && a.run(async () => { await api(`/imports/${j.id}/rerun`, { body: { allow_blocked: true } }); setInfo('Re-running the import with the blocked files included'); jobs.reload(); blockedList.reload(); })}>Import blocked files</Button>}
                   {isAdmin && !ACTIVE.includes(j.status) && <Button small kind="ghost" title="Read every resume in this import again, e.g. after a parser improvement" onClick={() => confirm('Re-read every resume in this import? Profiles are updated in place.') && act(`/imports/${j.id}/reprocess`, (r) => `Re-reading ${r.reprocessing} resume(s)`)}>Re-run</Button>}
                 </div></td>
               </tr>);
@@ -108,6 +112,21 @@ export default function ImportsPage() {
       {tab === 'duplicates' && <Card><p style={{ margin: 0 }}>Duplicate people are now handled on the <Link href="/duplicates">Duplicates</Link> page: grouped records, AI checks, a field-by-field merge preview and one-click merging of the safe ones. A scan runs automatically after every import.</p></Card>}
 
       {tab === 'failed' && <Card pad={false}>{!(failed.data ?? []).length ? <Empty>No failures</Empty> : <table className="t"><tbody>{failed.data!.map((d) => <tr key={d.id}><td>{d.filename}<div className="small muted">{d.source_path}</div></td><td className="small">{d.error}</td></tr>)}</tbody></table>}</Card>}
+
+      {tab === 'blocked' && isAdmin && <Card title="Files blocked when their profiles were deleted" pad={false}
+        actions={(blockedList.data?.length ?? 0) > 1 && <Button small onClick={() => confirm(`Allow all ${blockedList.data!.length} blocked files to be imported again?`) && a.run(async () => { const r = await api('/blocked-files/unblock', { body: { all: true } }); setInfo(`${r.unblocked} file(s) allowed again. Upload them again or re-run their imports.`); blockedList.reload(); jobs.reload(); })}>Allow all again</Button>}>
+        <p className="small muted" style={{ margin: '10px 16px' }}>When a profile is deleted with “don&apos;t import again”, only a fingerprint of each resume file is kept, so the same file is skipped by later imports. Allow a file again to import it the next time it is uploaded or its folder is imported.</p>
+        {!blockedList.data ? <Loading /> : !blockedList.data.length ? <Empty>No blocked files</Empty> : <div className="table-wrap"><table className="t">
+          <thead><tr><th>File</th><th>Deleted profile</th><th>Reason</th><th>Blocked</th><th className="n">Skipped since</th><th></th></tr></thead>
+          <tbody>{blockedList.data.map((b) => <tr key={b.sha256}>
+            <td>{b.filename ?? <span className="muted">name not kept</span>}<div className="small muted mono" title={b.sha256}>{b.sha256.slice(0, 12)}…</div></td>
+            <td>{b.person_name ?? <span className="muted">{b.filename ? '—' : 'removed at their request'}</span>}</td>
+            <td className="small">{b.reason}</td>
+            <td className="small">{dateTime(b.created_at)}{b.blocked_by ? <div className="muted">by {b.blocked_by}</div> : null}</td>
+            <td className="n">{b.times_skipped}{b.last_skipped && <div className="small muted">last {dateTime(b.last_skipped)}</div>}</td>
+            <td><Button small onClick={() => a.run(async () => { await api('/blocked-files/unblock', { body: { sha256: [b.sha256] } }); setInfo(`${b.filename ?? 'The file'} can be imported again: upload it again or re-run its import.`); blockedList.reload(); jobs.reload(); })}>Allow import again</Button></td>
+          </tr>)}</tbody></table></div>}
+      </Card>}
 
       {reviewId && <PersonReview personId={reviewId} onClose={() => { setReviewId(null); review.reload(); }} />}
       {upload && <UploadResumes onClose={() => { setUpload(false); review.reload(); jobs.reload(); }} onDone={() => jobs.reload()} />}

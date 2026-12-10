@@ -31,6 +31,7 @@ export function DeleteProfiles({ ids, onClose, onDone }: { ids: number[]; onClos
         {ok.length > 0 && <>
           <label className="small"><b>Reason</b><select value={reason} onChange={(e) => setReason(e.target.value)}>{REASONS.map((r) => <option key={r}>{r}</option>)}</select></label>
           <label className="row small"><input type="checkbox" style={{ width: 'auto' }} checked={block} onChange={(e) => setBlock(e.target.checked)} /> Don&apos;t import these resume files again (only a fingerprint of each file is kept)</label>
+          {block && <div className="small muted" style={{ marginTop: -6 }}>You can change your mind later: an admin can allow them again under Imports &amp; review → Blocked files, or tick “Import blocked files too” when importing.</div>}
           <label className="row small"><input type="checkbox" style={{ width: 'auto' }} checked={sure} onChange={(e) => setSure(e.target.checked)} /> I understand this deletes {ok.length === 1 ? 'the profile' : 'these profiles'} permanently</label>
         </>}
         <div className="modal-foot"><Button onClick={onClose}>Cancel</Button>

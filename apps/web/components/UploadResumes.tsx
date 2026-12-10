@@ -2,7 +2,7 @@
 import { useAiAvailable } from '@/lib/ai';
 import { useEffect, useRef, useState } from 'react';
 import Link from 'next/link';
-import { api } from '@/lib/api';
+import { api, getUser } from '@/lib/api';
 import { Alert, Badge, Button, Field, Modal, useAction, useApi } from '@/lib/ui';
 import { PersonReview } from './PersonReview';
 import { SUPPORTED, bulkUpload, fromDrop, fromInput, type BulkProgress, type PickedFile } from '@/lib/bulkUpload';
@@ -20,6 +20,8 @@ export function UploadResumes({ requirementId, onClose, onDone }: { requirementI
   const [req, setReq] = useState(requirementId ? String(requirementId) : '');
   const [sendConsent, setSendConsent] = useState(false);
   const [useAi, setUseAi] = useState(false);
+  const [allowBlocked, setAllowBlocked] = useState(false);
+  const isAdmin = getUser()?.role === 'admin';
   const aiOn = useAiAvailable();
   const [out, setOut] = useState<any>(null);
   const [review, setReview] = useState<number | null>(null);
@@ -83,6 +85,7 @@ export function UploadResumes({ requirementId, onClose, onDone }: { requirementI
     const fd = new FormData();
     fd.append('send_consent', String(sendConsent)); fd.append('source', source);
     if (useAi) fd.append('use_ai', 'true');
+    if (allowBlocked) fd.append('allow_blocked', 'true');
     if (owner) fd.append('owner_id', owner);
     if (req) fd.append('requirement_id', req);
     supported.forEach((f) => fd.append('files', f.file, f.file.name));
@@ -90,9 +93,23 @@ export function UploadResumes({ requirementId, onClose, onDone }: { requirementI
     setOut(r); onDone?.();
     if (r.results.length === 1 && r.results[0].personId && r.results[0].status !== 'duplicate') setReview(r.results[0].personId);
   });
+  /** Admin override for one file the block skipped: allow it again and upload it once more. */
+  const importAnyway = (r: any) => a.run(async () => {
+    const f = supported.find((x) => x.file.name === r.filename || x.path.endsWith(r.filename));
+    await api(`/documents/${r.documentId}/unblock`, { body: {} });
+    if (!f) throw new Error('Allowed again. Upload the file once more to import it.');
+    const fd = new FormData();
+    fd.append('send_consent', String(sendConsent)); fd.append('source', source); fd.append('allow_blocked', 'true');
+    if (owner) fd.append('owner_id', owner);
+    if (req) fd.append('requirement_id', req);
+    fd.append('files', f.file, f.file.name);
+    const again = await api('/uploads/resumes', { form: fd });
+    setOut((o: any) => ({ ...o, results: o.results.map((x: any) => (x === r ? { filename: r.filename, ...again.results[0] } : x)) }));
+    onDone?.();
+  });
   const startBulk = () => a.run(async () => {
     cancel.current = { cancelled: false };
-    await bulkUpload(supported, { source, ownerId: owner, requirementId: req, sendConsent, folderName, useAi }, setBulk, cancel.current);
+    await bulkUpload(supported, { source, ownerId: owner, requirementId: req, sendConsent, folderName, useAi, allowBlocked }, setBulk, cancel.current);
   });
 
   if (review) return <PersonReview personId={review} onClose={() => { setReview(null); onClose(); }} />;
@@ -186,6 +203,7 @@ export function UploadResumes({ requirementId, onClose, onDone }: { requirementI
           </div>
           <label className="check-line"><input type="checkbox" checked={sendConsent} onChange={(e) => setSendConsent(e.target.checked)} /> Send new people a consent and confirmation message (only for people you have not worked with or contacted before)</label>
           {aiOn && <label className="check-line"><input type="checkbox" checked={useAi} onChange={(e) => setUseAi(e.target.checked)} /> Read these resumes with AI and have AI check new duplicates and junk (uses credits for every file; the built-in rules are used otherwise)</label>}
+          {isAdmin && <label className="check-line"><input type="checkbox" checked={allowBlocked} onChange={(e) => setAllowBlocked(e.target.checked)} /> Import blocked files too: files whose profiles were deleted with “don&apos;t import again” are imported and allowed from now on</label>}
           <div className="modal-foot"><Button onClick={onClose}>Cancel</Button>
             <Button kind="primary" busy={a.busy} disabled={!supported.length} onClick={isBulk ? startBulk : startDirect}>
               {isBulk ? `Import ${supported.length} files` : `Upload ${supported.length || ''} file${supported.length === 1 ? '' : 's'}`}</Button></div>
@@ -195,9 +213,10 @@ export function UploadResumes({ requirementId, onClose, onDone }: { requirementI
           <div className="row">{Object.entries(out.counts).map(([k, v]) => <Badge key={k} tone={k === 'failed' && Number(v) ? 'red' : k === 'review' && Number(v) ? 'amber' : 'gray'}>{`${k}: ${v}`}</Badge>)}</div>
           <table className="t"><thead><tr><th>File</th><th>Result</th><th>Type</th><th>Person</th><th></th></tr></thead><tbody>
             {out.results.map((r: any, i: number) => (
-              <tr key={i}><td>{r.filename}</td><td><Badge>{r.status}</Badge>{r.created === false && r.personId && r.status !== 'duplicate' && <span className="small muted"> merged ({r.matchedBy})</span>}</td>
+              <tr key={i}><td>{r.filename}</td><td>{r.blocked ? <><Badge tone="red">blocked</Badge><div className="small muted">Its profile was deleted with “don&apos;t import again”</div></> : <Badge>{r.status}</Badge>}{r.created === false && r.personId && r.status !== 'duplicate' && <span className="small muted"> merged ({r.matchedBy})</span>}</td>
                 <td>{r.docClass ?? '—'}</td><td>{r.personId ? <Link href={`/talent/${r.personId}`}>#{r.personId}</Link> : '—'}{r.missing?.length ? <div className="small muted">missing: {r.missing.join(', ')}</div> : null}</td>
-                <td>{r.personId && <Button small onClick={() => setReview(r.personId)}>Review</Button>}</td></tr>))}
+                <td>{r.personId && <Button small onClick={() => setReview(r.personId)}>Review</Button>}
+                  {r.blocked && isAdmin && <Button small busy={a.busy} title="Allow this file again and import it now" onClick={() => importAnyway(r)}>Import anyway</Button>}</td></tr>))}
           </tbody></table>
           <div className="modal-foot"><Button onClick={() => { setOut(null); setFiles([]); }}>Upload more</Button><Button kind="primary" onClick={onClose}>Done</Button></div>
         </div>

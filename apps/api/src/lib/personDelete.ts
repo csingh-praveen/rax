@@ -26,12 +26,15 @@ export async function deletePersons(ids: number[], opts: { userId?: number; reas
   const ok = preview.filter((p) => !p.blocked);
   if (!ok.length) return { deleted: 0, kept, files_removed: 0 };
   const okIds = ok.map((p) => p.id);
-  const docs = await q(`SELECT storage_path, sha256 FROM documents WHERE person_id = ANY($1)`, [okIds]);
+  const docs = await q(`SELECT d.storage_path, d.sha256, d.filename, p.full_name FROM documents d JOIN persons p ON p.id = d.person_id WHERE d.person_id = ANY($1)`, [okIds]);
+  // a candidate who asked to be removed: keep no name, not even the file name (it often carries the name)
+  const anonymous = /asked to be removed/i.test(opts.reason ?? '');
   const versions = await q(`SELECT file_path FROM resume_versions WHERE person_id = ANY($1) AND file_path IS NOT NULL`, [okIds]);
   const client = await pool.connect();
   try {
     await client.query('BEGIN');
-    if (opts.blockFiles) for (const d of docs) if (d.sha256) await client.query(`INSERT INTO blocked_files (sha256, reason) VALUES ($1, $2) ON CONFLICT (sha256) DO NOTHING`, [d.sha256, opts.reason ?? 'deleted profile']);
+    if (opts.blockFiles) for (const d of docs) if (d.sha256) await client.query(`INSERT INTO blocked_files (sha256, reason, filename, person_name, blocked_by) VALUES ($1, $2, $3, $4, $5) ON CONFLICT (sha256) DO NOTHING`,
+      [d.sha256, opts.reason ?? 'deleted profile', anonymous ? null : d.filename, anonymous ? null : d.full_name, opts.userId ?? null]);
     await client.query('DELETE FROM documents WHERE person_id = ANY($1)', [okIds]);
     await client.query('UPDATE ai_usage SET person_id = NULL WHERE person_id = ANY($1)', [okIds]);
     await client.query('DELETE FROM persons WHERE id = ANY($1)', [okIds]);   // work history, skills, pipeline, resumes, bank details, duplicate pairs go with it
@@ -48,4 +51,25 @@ export async function deletePersons(ids: number[], opts: { userId?: number; reas
     try { await deleteFile(f); removed++; } catch { /* already gone */ }
   }
   return { deleted: okIds.length, kept, files_removed: removed };
+}
+
+
+// ---------------------------------------------------------------- overriding "don't import again"
+/** Fingerprints blocked when profiles were deleted, with how often an import has run into each since. */
+export async function listBlockedFiles() {
+  return q(`SELECT b.sha256, b.reason, b.filename, b.person_name, b.created_at, u.name AS blocked_by,
+      (SELECT count(*)::int FROM documents d WHERE d.sha256 = b.sha256 AND d.outcome = 'blocked') AS times_skipped,
+      (SELECT max(d.created_at) FROM documents d WHERE d.sha256 = b.sha256 AND d.outcome = 'blocked') AS last_skipped
+    FROM blocked_files b LEFT JOIN users u ON u.id = b.blocked_by ORDER BY b.created_at DESC`);
+}
+
+/** Let these files be imported again. The skipped import rows say so, so nobody wonders why they were skipped. */
+export async function unblockFiles(shas: string[] | 'all', userId?: number) {
+  const rows = shas === 'all' ? await q('DELETE FROM blocked_files RETURNING sha256') : await q('DELETE FROM blocked_files WHERE sha256 = ANY($1) RETURNING sha256', [shas]);
+  const list = rows.map((r) => r.sha256);
+  if (list.length) {
+    await q(`UPDATE documents SET error = 'Allowed again after this import: upload the file again or re-run the import to bring it in' WHERE sha256 = ANY($1) AND outcome = 'blocked'`, [list]);
+    await q(`INSERT INTO audit_log (user_id, entity, entity_id, action, diff) VALUES ($1, 'blocked_files', 0, 'unblock', $2)`, [userId ?? null, JSON.stringify({ count: list.length })]);
+  }
+  return { unblocked: list.length };
 }

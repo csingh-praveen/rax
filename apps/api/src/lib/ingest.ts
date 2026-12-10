@@ -20,6 +20,7 @@ export interface IngestOptions {
   requirementId?: number;    // add straight to this requirement's pipeline
   personId?: number;         // attach to a known person
   sendConsent?: boolean;     // true: ask new people for consent by SMS/email. Default false: consent already held (existing contractors / contacts)
+  allowBlocked?: boolean;    // import files blocked when their profile was deleted (admin override); unset = the import job's option decides
   autoApproveAt?: number;    // confidence threshold for auto-create without review (default 0.8)
   today?: Date;
 }
@@ -35,9 +36,10 @@ export interface IngestResult {
   confidence?: number;
   missing?: string[];
   error?: string;
+  blocked?: boolean;          // skipped: its profile was deleted with "don't import again"
 }
 
-export interface StageResult { documentId: number; status: 'pending' | 'duplicate'; personId?: number }
+export interface StageResult { documentId: number; status: 'pending' | 'duplicate'; personId?: number; blocked?: boolean }
 
 /**
  * Phase 1 (fast): hash, skip exact duplicate files, store the file and queue it.
@@ -50,9 +52,13 @@ export async function stageFile(buf: Buffer, filename: string, opts: IngestOptio
   const folder = { variant: fi.variant, role_folder: fi.roleFolder, role_name: fi.roleName };
   // a file whose profile was deleted with "don't import again"
   if (await one('SELECT 1 FROM blocked_files WHERE sha256 = $1', [hash])) {
+    const allow = opts.allowBlocked ?? (opts.importJobId ? (await one('SELECT options FROM import_jobs WHERE id = $1', [opts.importJobId]))?.options?.allowBlocked === true : false);
+    if (allow) await q('DELETE FROM blocked_files WHERE sha256 = $1', [hash]); // overridden: from now on it is an ordinary file
+  }
+  if (await one('SELECT 1 FROM blocked_files WHERE sha256 = $1', [hash])) {
     const d = await insert('documents', { filename, mime, storage_path: '', sha256: hash, source: opts.source, source_ref: opts.sourceRef, source_path: opts.sourcePath,
       import_job_id: opts.importJobId, status: 'duplicate', outcome: 'blocked', file_modified_at: fileModifiedAt, ...folder, error: 'This file belonged to a profile that was deleted; it is not imported again' });
-    return { documentId: d.id, status: 'duplicate' };
+    return { documentId: d.id, status: 'duplicate', blocked: true };
   }
   const dup = await one('SELECT id, person_id FROM documents WHERE sha256 = $1 AND status <> $2 ORDER BY id LIMIT 1', [hash, 'duplicate']);
   if (dup) {
@@ -75,7 +81,7 @@ export async function stageFile(buf: Buffer, filename: string, opts: IngestOptio
 /** Stage + process in one go (single uploads, Drive and folder imports). */
 export async function ingestFile(buf: Buffer, filename: string, opts: IngestOptions, mimeIn?: string, fileModifiedAt?: Date): Promise<IngestResult> {
   const st = await stageFile(buf, filename, opts, mimeIn, fileModifiedAt);
-  if (st.status === 'duplicate') return { documentId: st.documentId, status: 'duplicate', personId: st.personId };
+  if (st.status === 'duplicate') return { documentId: st.documentId, status: 'duplicate', personId: st.personId, ...(st.blocked ? { blocked: true, error: 'Its profile was deleted with "don\'t import again"' } : {}) };
   return processDocument(st.documentId, opts, buf);
 }
 
