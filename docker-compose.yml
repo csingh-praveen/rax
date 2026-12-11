@@ -23,7 +23,7 @@ services:
     volumes:
       - storage:/data/storage
       - ./import:/data/import            # drop folders here for "Server folder" imports
-      # - ./secrets/drive-sa.json:/secrets/drive-sa.json:ro   # Google Drive service account
+      - ./secrets:/secrets:ro            # keys kept out of Git: e-invoice public key (einvoice.pem), Drive service account
     depends_on:
       db: { condition: service_healthy }
     ports: ["4000:4000"]

@@ -1005,3 +1005,115 @@ test('delete timesheets (admin, not on an issued invoice), requirements on hold 
   await call('POST', `/invoices/${inv2.id}/issue`);
   assert.match((await call('DELETE', `/timesheets/${ts2.id}`)).body.error, /issued/);
 });
+
+test('e-invoice API: sign-in, generate IRN, duplicate, token refresh, fetch, cancel on the IRP, auto on issue, GSTIN lookup', async () => {
+  const { startMockIrp } = await import('./mockIrp.js');
+  const { config } = await import('../src/config.js');
+  const { resetIrpSession } = await import('../src/lib/irp.js');
+  const creds = { clientId: 'AAACD29TXP1ZKZY', clientSecret: 'sekret', username: 'demo_api', password: 'pass@123', gstin: '29AAACD1234E1Z5' };
+  const irp = await startMockIrp(creds);
+  const saved = { ...config.einvoice };
+  try {
+    // not set up: clear message, no call made
+    assert.equal((await call('GET', '/einvoice/connection')).body.configured, false);
+    const anyInv = (await db.q(`SELECT id FROM invoices WHERE status <> 'draft' LIMIT 1`))[0];
+    assert.match((await call('POST', `/invoices/${anyInv.id}/einvoice/generate`)).body.error, /not set up/);
+
+    Object.assign(config.einvoice, { mode: 'sandbox', baseUrl: irp.url, clientId: creds.clientId, clientSecret: creds.clientSecret, username: creds.username, password: 'wrong', publicKey: irp.publicKeyPem, gstin: '' });
+    resetIrpSession();
+    const conn = (await call('GET', '/einvoice/connection')).body;
+    assert.equal(conn.configured, true); assert.equal(conn.gstin, creds.gstin); assert.equal(conn.mode, 'sandbox');
+    assert.equal(JSON.stringify(conn).includes('sekret'), false); // secrets never leave the server
+    const bad = await call('POST', '/einvoice/connection/test');
+    assert.equal(bad.status, 400); assert.match(bad.body.error, /Sign-in .* failed: Invalid user name or password \(1005\)/);
+    config.einvoice.password = creds.password;
+    assert.equal((await call('POST', '/einvoice/connection/test')).body.ok, true);
+
+    // two fresh invoices for the client with a complete address
+    const drafts = (await db.q(`SELECT id FROM invoices WHERE client_id = $1 AND status = 'draft' ORDER BY id`, [ctx.client.id]));
+    let ids: number[] = drafts.map((d: any) => d.id);
+    if (ids.length < 2) {
+      const made = (await call('POST', '/invoices/run', { period_start: '2027-04-01', period_end: '2027-04-30', client_id: ctx.client.id })).body;
+      ids = ids.concat((Array.isArray(made) ? made : []).map((x: any) => x.id));
+    }
+    const fresh = (await db.q(`SELECT id, number, status FROM invoices WHERE client_id = $1 AND einv_status IS NULL AND status IN ('draft','issued') ORDER BY id`, [ctx.client.id]));
+    assert.ok(fresh.length >= 2, `need two invoices, have ${fresh.length}`);
+    const [a, b] = fresh;
+    for (const x of [a]) if (x.status === 'draft') await call('POST', `/invoices/${x.id}/issue`);
+
+    // a draft can't be registered
+    if (b.status === 'draft') assert.match((await call('POST', `/invoices/${b.id}/einvoice/generate`)).body.error, /draft/);
+
+    // generate: IRN, Ack and signed QR saved; the payload sent is the checked INV-01 JSON
+    const g = await call('POST', `/invoices/${a.id}/einvoice/generate`);
+    assert.equal(g.status, 200, JSON.stringify(g.body));
+    assert.match(g.body.irn, /^[0-9a-f]{64}$/); assert.equal(g.body.qr, true);
+    assert.equal(irp.state.lastPayload.DocDtls.No, a.number);
+    let e = (await call('GET', `/invoices/${a.id}/einvoice`)).body;
+    assert.equal(e.einv_status, 'registered'); assert.equal(e.has_qr, true); assert.equal(e.api, true); assert.ok(e.ack_no);
+    // and printed on the invoice
+    const png = await app.inject({ method: 'GET', url: `/invoices/${a.id}/einvoice/qr.png`, headers: H() });
+    assert.equal(png.statusCode, 200);
+    // asking again is refused in the app; if the app lost track, the IRP's duplicate answer is turned into the saved IRN
+    assert.match((await call('POST', `/invoices/${a.id}/einvoice/generate`)).body.error, /already has an IRN/);
+    await db.q(`UPDATE invoices SET einv_status = NULL, irn = NULL, ack_no = NULL WHERE id = $1`, [a.id]);
+    const dup = (await call('POST', `/invoices/${a.id}/einvoice/generate`)).body;
+    assert.equal(dup.duplicate, true); assert.equal(dup.irn, g.body.irn);
+    assert.equal((await call('GET', `/invoices/${a.id}/einvoice`)).body.has_qr, true);
+    // fetch by document
+    await db.q(`UPDATE invoices SET einv_status = NULL, irn = NULL WHERE id = $1`, [a.id]);
+    assert.equal((await call('POST', `/invoices/${a.id}/einvoice/fetch`)).body.irn, g.body.irn);
+
+    // an expired token is renewed without the user noticing
+    irp.state.expireNextToken = true;
+    const authsBefore = irp.state.calls.filter((c) => c.endsWith('/auth')).length;
+    assert.equal((await call('POST', `/invoices/${a.id}/einvoice/fetch`)).status, 200);
+    assert.equal(irp.state.calls.filter((c) => c.endsWith('/auth')).length, authsBefore + 1);
+
+    // the IRP's own errors come back word for word and are kept in the history
+    if (b.status === 'draft') await call('POST', `/invoices/${b.id}/issue`);
+    irp.state.failNext = { code: '2172', message: 'Buyer Pin code is not valid for the state' };
+    const rej = await call('POST', `/invoices/${b.id}/einvoice/generate`);
+    assert.equal(rej.status, 400); assert.match(rej.body.error, /Buyer Pin code .* \(2172\)/);
+    assert.ok((await call('GET', `/invoices/${b.id}/einvoice`)).body.history.some((h: any) => h.event === 'rejected'));
+    // bulk: the rest still go through
+    const bulk = (await call('POST', '/einvoice/generate', { ids: [b.id, a.id] })).body;
+    assert.deepEqual(bulk.done.map((x: any) => x.invoice_id), [b.id]);
+    assert.match(bulk.failed[0].error, /already has an IRN/);
+
+    // cancel on the IRP within 24 hours
+    assert.equal((await call('POST', `/invoices/${b.id}/einvoice/cancel`, { reason: '2', remark: '' })).status, 400);
+    const cn = await call('POST', `/invoices/${b.id}/einvoice/cancel`, { reason: '2', remark: 'Wrong rate' });
+    assert.equal(cn.body.ok, true, JSON.stringify(cn.body));
+    assert.ok(irp.state.calls.includes('POST /eicore/v1.03/Invoice/Cancel'));
+    assert.equal((await call('GET', `/invoices/${b.id}/einvoice`)).body.einv_status, 'cancelled');
+
+    // network trouble is reported as such
+    config.einvoice.baseUrl = 'http://127.0.0.1:1'; resetIrpSession();
+    const down = await call('POST', '/einvoice/connection/test');
+    assert.equal(down.status, 503); assert.match(down.body.error, /Could not reach/);
+    config.einvoice.baseUrl = irp.url;
+
+    // GSTIN lookup fills in the client's details
+    const gl = (await call('GET', '/gstin/27AAACG2222C1ZC')).body;
+    assert.equal(gl.legal_name, 'GLOBEX RETAIL PRIVATE LIMITED'); assert.equal(gl.state_code, '27'); assert.equal(gl.pincode, '400051'); assert.equal(gl.city, 'Mumbai');
+    assert.match(gl.address, /C-66, G Block, Bandra Kurla Complex, Mumbai/);
+    assert.match((await call('GET', '/gstin/27AAACG2222C1ZX')).body.error, /check digit|valid/i);
+
+    // auto-register when an invoice is issued
+    await call('PUT', '/settings', { einvoice_auto_on_issue: 'yes' });
+    const run = (await call('POST', '/invoices/run', { period_start: '2027-05-01', period_end: '2027-05-31', client_id: ctx.client.id })).body;
+    const nd = (await db.q(`SELECT id FROM invoices WHERE client_id = $1 AND status = 'draft' ORDER BY id DESC LIMIT 1`, [ctx.client.id]))[0] ?? (Array.isArray(run) ? run[0] : null);
+    assert.ok(nd, 'a draft to issue');
+    {
+      const iss = (await call('POST', `/invoices/${nd.id}/issue`)).body;
+      assert.equal(iss.status, 'issued');
+      assert.equal(iss.einvoice?.ok, true, JSON.stringify(iss.einvoice));
+      assert.equal((await call('GET', `/invoices/${nd.id}/einvoice`)).body.einv_status, 'registered');
+    }
+    await call('PUT', '/settings', { einvoice_auto_on_issue: 'no' });
+  } finally {
+    Object.assign(config.einvoice, saved); resetIrpSession();
+    await irp.stop();
+  }
+});

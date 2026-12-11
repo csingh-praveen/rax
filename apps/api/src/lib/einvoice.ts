@@ -7,6 +7,8 @@
  * matched to the invoice, and the signed QR is printed on the invoice (Rule 46). Cancelling an IRN is allowed on
  * the IRP within 24 hours; after that a credit note is needed.
  */
+import { config } from '../config.js';
+import { IrpError as IrpApiError, generateIrn, irnByDocument, cancelIrn, type IrnResult } from './irp.js';
 import QRCode from 'qrcode';
 import JSZip from 'jszip';
 import { q, one } from '../db/index.js';
@@ -417,7 +419,7 @@ export async function importIrpResults(parsed: { results: IrpResult[]; failures:
   return { saved, skipped, rejected: parsed.failures };
 }
 
-export async function recordCancellation(invoiceId: number, reason: string, remark: string, userId?: number, cancelledAt?: Date) {
+export async function recordCancellation(invoiceId: number, reason: string, remark: string, userId?: number, cancelledAt?: Date, alreadyCancelledOnIrp = false) {
   const inv = await one('SELECT * FROM invoices WHERE id = $1', [invoiceId]);
   if (!inv) throw new Error('invoice not found');
   if (inv.einv_status !== 'registered' || !inv.irn) throw new Error('This invoice has no active IRN');
@@ -425,7 +427,7 @@ export async function recordCancellation(invoiceId: number, reason: string, rema
   if (!remark.trim()) throw new Error('Add a remark (the IRP needs one, up to 100 characters)');
   const deadline = cancelBy(inv.ack_date);
   const at = cancelledAt ?? new Date();
-  if (deadline && at > deadline) throw new Error(`The IRN can only be cancelled within 24 hours of registration (until ${deadline.toLocaleString('en-IN', { timeZone: 'Asia/Kolkata' })}). Issue a credit note instead.`);
+  if (deadline && at > deadline && !alreadyCancelledOnIrp) throw new Error(`The IRN can only be cancelled within 24 hours of registration (until ${deadline.toLocaleString('en-IN', { timeZone: 'Asia/Kolkata' })}). Issue a credit note instead.`);
   await q(`UPDATE invoices SET einv_status = 'cancelled', irn_cancelled_at = $2 WHERE id = $1`, [invoiceId, at]);
   await q(`INSERT INTO invoice_einvoice (invoice_id, cancel_reason, cancel_remark, cancelled_by) VALUES ($1,$2,$3,$4)
     ON CONFLICT (invoice_id) DO UPDATE SET cancel_reason = $2, cancel_remark = $3, cancelled_by = $4`, [invoiceId, reason, remark.trim().slice(0, 100), userId ?? null]);
@@ -446,4 +448,72 @@ export async function einvoiceInfo(invoiceId: number) {
   if (!inv) return null;
   const e = await one('SELECT exported_at, signed_qr, qr_data, mismatch, cancel_reason, cancel_remark, history, registered_at FROM invoice_einvoice WHERE invoice_id = $1', [invoiceId]);
   return { ...inv, ...(e ?? {}), cancel_by: cancelBy(inv.ack_date), report_by: reportBy(inv.issue_date), cancel_reason_label: e?.cancel_reason ? CANCEL_REASONS[e.cancel_reason] : null } as Record<string, any>;
+}
+
+// ---------------------------------------------------------------- live connection (GSP / IRP API)
+export class EInvoiceProblems extends Error { constructor(message: string, public problems: Issue[]) { super(message); } }
+
+/** One request per invoice at a time, so a double click can't register twice. */
+async function withInvoiceLock<T>(invoiceId: number, fn: () => Promise<T>): Promise<T> {
+  const got = await one('SELECT pg_try_advisory_lock(918273, $1) AS ok', [invoiceId]);
+  if (!got?.ok) throw new Error('This invoice is already being sent to the e-invoice system. Wait a moment and refresh.');
+  try { return await fn(); } finally { await q('SELECT pg_advisory_unlock(918273, $1)', [invoiceId]); }
+}
+
+function apiResult(r: IrnResult & { duplicate?: boolean }, docNo: string, extra: any = {}): IrpResult {
+  const qrData = decodeSigned(r.SignedQRCode);
+  return { docNo, sellerGstin: qrData?.SellerGstin ?? null, irn: String(r.Irn).toLowerCase(), ackNo: r.AckNo != null ? String(r.AckNo) : null, ackDate: parseIrpDate(r.AckDt),
+    signedQr: r.SignedQRCode ?? null, signedInvoice: r.SignedInvoice ?? null, qrData, status: r.Status ?? 'ACT', raw: { api: true, mode: config.einvoice.mode, ...extra } };
+}
+
+/** Register one issued invoice on the IRP and save the IRN, Ack and signed QR. */
+export async function registerViaApi(invoiceId: number, userId?: number) {
+  return withInvoiceLock(invoiceId, async () => {
+    const b = await buildEInvoice(invoiceId);
+    const inv = b.invoice;
+    if (inv.status === 'draft') throw new Error(`${inv.number} is still a draft: issue it first`);
+    if (inv.status === 'cancelled') throw new Error(`${inv.number} is cancelled`);
+    if (inv.einv_status === 'registered') throw new Error(`${inv.number} already has an IRN`);
+    if (b.errors.length) throw new EInvoiceProblems(`${inv.number} needs fixing before it can be registered`, b.errors);
+    await q(`INSERT INTO invoice_einvoice (invoice_id, payload, exported_at, exported_by) VALUES ($1, $2, now(), $3)
+      ON CONFLICT (invoice_id) DO UPDATE SET payload = $2, exported_at = now(), exported_by = $3`, [invoiceId, JSON.stringify(b.payload), userId ?? null]);
+    let r: IrnResult & { duplicate?: boolean };
+    try { r = await generateIrn(b.payload); }
+    catch (err: any) {
+      if (err instanceof IrpApiError && err.kind === 'irp') await logHistory(invoiceId, { event: 'rejected', messages: err.details.map((x: any) => `${x.message}${x.code ? ` (${x.code})` : ''}`), by: userId ?? null, api: true });
+      throw err;
+    }
+    if (r.duplicate || !r.SignedQRCode) {
+      // already registered earlier (e.g. on the portal): fetch the full record so the signed QR can be printed
+      try { r = { ...r, ...(await irnByDocument(b.payload.DocDtls.Typ, b.payload.DocDtls.No, b.payload.DocDtls.Dt)) }; } catch { /* keep what we have */ }
+    }
+    const saved = await saveRegistration(invoiceId, apiResult(r, inv.number, { duplicate: !!r.duplicate }), userId);
+    return { ...saved, invoice_id: invoiceId, irn: String(r.Irn).toLowerCase(), ack_no: r.AckNo, duplicate: !!r.duplicate };
+  });
+}
+
+/** Bring back an IRN already registered for this invoice (on the portal, or by a request that timed out). */
+export async function fetchViaApi(invoiceId: number, userId?: number) {
+  const inv = await one('SELECT id, number, issue_date, status FROM invoices WHERE id = $1', [invoiceId]);
+  if (!inv) throw new Error('invoice not found');
+  if (inv.status === 'draft') throw new Error(`${inv.number} is still a draft`);
+  let r: IrnResult;
+  try { r = await irnByDocument('INV', inv.number, dmy(inv.issue_date)); }
+  catch (err: any) { if (err instanceof IrpApiError && err.kind === 'irp') throw new Error(`The e-invoice system has no IRN for ${inv.number} dated ${dmy(inv.issue_date)} (${err.message})`); throw err; }
+  return { ...(await saveRegistration(invoiceId, apiResult(r, inv.number, { fetched: true }), userId)), irn: r.Irn };
+}
+
+/** Cancel the IRN on the IRP (within 24 hours), then record it. */
+export async function cancelViaApi(invoiceId: number, reason: string, remark: string, userId?: number) {
+  return withInvoiceLock(invoiceId, async () => {
+    const inv = await one('SELECT * FROM invoices WHERE id = $1', [invoiceId]);
+    if (!inv) throw new Error('invoice not found');
+    if (inv.einv_status !== 'registered' || !inv.irn) throw new Error('This invoice has no active IRN');
+    if (!CANCEL_REASONS[reason]) throw new Error('Choose a cancellation reason');
+    if (!remark.trim()) throw new Error('Add a remark (up to 100 characters)');
+    const deadline = cancelBy(inv.ack_date);
+    if (deadline && new Date() > deadline) throw new Error(`The IRN can only be cancelled within 24 hours of registration (until ${deadline.toLocaleString('en-IN', { timeZone: 'Asia/Kolkata' })}). Issue a credit note instead.`);
+    const r = await cancelIrn(inv.irn, reason, remark.trim().slice(0, 100));
+    return recordCancellation(invoiceId, reason, remark, userId, parseIrpDate(r?.CancelDate) ?? new Date(), true);
+  });
 }

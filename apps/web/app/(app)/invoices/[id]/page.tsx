@@ -15,6 +15,7 @@ export default function InvoiceDetail({ params }: { params: Promise<{ id: string
   const [preview, setPreview] = useState(false);
   const router = useRouter();
   const [info, setInfo] = useState<string | null>(null);
+  const [einvWarn, setEinvWarn] = useState<string | null>(null);
   const a = useAction();
   if (error) return <Page title="Invoice"><Alert>{error}</Alert></Page>;
   if (!data) return <Page title="Invoice"><Loading /></Page>;
@@ -28,12 +29,16 @@ export default function InvoiceDetail({ params }: { params: Promise<{ id: string
         <Button onClick={() => setPreview(true)}>Preview</Button>
         <a className="btn" href={fileUrl(`/invoices/${id}/xlsx`)}>Download Excel</a>
         <a className="btn" href={fileUrl(`/invoices/${id}/pdf`)} target="_blank" rel="noreferrer">PDF</a>
-        {i.status === 'draft' && <Button kind="primary" busy={a.busy} onClick={() => a.run(async () => { await api(`/invoices/${id}/issue`, { body: {} }); reload(); })}>Issue invoice</Button>}
+        {i.status === 'draft' && <Button kind="primary" busy={a.busy} onClick={() => a.run(async () => {
+          const r = await api(`/invoices/${id}/issue`, { body: {} });
+          if (r?.einvoice?.ok) setInfo(`Issued and registered on the IRP: IRN ${String(r.einvoice.irn).slice(0, 12)}…, Ack No ${r.einvoice.ack_no}.`);
+          else if (r?.einvoice) setEinvWarn(`Issued, but the IRN was not generated: ${r.einvoice.problems ? r.einvoice.problems.map((x: any) => String(x.message).replace(/\.$/, '')).join('; ') : r.einvoice.error}. Fix it and use Generate IRN below.`);
+          reload(); })}>Issue invoice</Button>}
         {['issued', 'part_paid'].includes(i.status) && <><Button onClick={() => a.run(async () => { await api(`/invoices/${id}/remind`, { body: {} }); setInfo('Payment reminder emailed to the client AP contact'); })}>Send reminder</Button><Button kind="primary" onClick={() => setPay(true)}>Record payment</Button></>}
         {i.status === 'draft' && !i.einv_status && <Button kind="danger" onClick={() => confirm(`Delete draft invoice ${i.number}? Its timesheets can be invoiced again. This cannot be undone.`) && a.run(async () => { await api(`/invoices/${id}`, { method: 'DELETE' }); router.push('/invoices'); })}>Delete draft</Button>}
         {i.status === 'issued' && i.amount_received === 0 && i.einv_status !== 'registered' && <Button kind="danger" onClick={() => confirm('Cancel this invoice? Its timesheets become billable again.') && a.run(async () => { await api(`/invoices/${id}/cancel`, { body: {} }); reload(); })}>Cancel</Button>}
       </>}>
-      <Alert>{a.error}</Alert><Alert tone="good">{info}</Alert>
+      <Alert>{a.error}</Alert><Alert tone="good">{info}</Alert><Alert tone="warn">{einvWarn}</Alert>
       {tpl.data && <p className="small muted" style={{ marginTop: 0 }}>Excel and PDF use the <b>{tpl.data.name}</b> template{tpl.data.is_master ? ' (master)' : ` (set for ${i.client})`}. Change it on the <Link href={`/clients/${i.client_id}`}>client</Link> or in <Link href="/settings">Settings</Link>.</p>}
       <div className="grid g4" style={{ marginBottom: 16 }}>
         <Stat label="Total (incl. GST)" value={inr(i.total, 2)} /><Stat label="Received" value={inr(i.amount_received, 2)} />

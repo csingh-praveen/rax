@@ -1,3 +1,5 @@
+import { irpConfigured, gstinDetails, IrpError as IrpApiError } from '../lib/irp.js';
+import { gstinProblem } from '../lib/einvoice.js';
 import { protectBeforeMasterUpdate } from '../lib/invoiceEdit.js';
 import { financialYear } from '../lib/accounting.js';
 import { refreshLaterMonths } from '../lib/timesheetForm.js';
@@ -66,6 +68,15 @@ export default async function crmRoutes(app: FastifyInstance) {
     return { client, contacts, contracts, requirements, placements, invoices, selected };
   });
 
+  /** Name, address, state and status of a GSTIN from the GST system (needs the e-invoice API connection). */
+  app.get('/gstin/:gstin', { preHandler: canEdit }, async (req, reply) => {
+    const g = String((req.params as any).gstin ?? '').trim().toUpperCase();
+    const bad = gstinProblem(g);
+    if (bad) return reply.code(400).send({ error: bad });
+    if (!irpConfigured()) return reply.code(400).send({ error: 'GSTIN lookup needs the e-invoice API connection (Settings → e-Invoicing)' });
+    try { const { raw, ...d } = await gstinDetails(g); return d; }
+    catch (e: any) { return reply.code(e instanceof IrpApiError && e.kind === 'network' ? 503 : 400).send({ error: e.message }); }
+  });
   app.post('/clients', { preHandler: canEdit }, async (req, reply) => {
     const body = withState(pick(req.body, CLIENT_FIELDS));
     const bad = await clientCodeProblem(body); if (bad) return reply.code(400).send({ error: bad });

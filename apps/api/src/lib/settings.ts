@@ -30,6 +30,7 @@ export interface CompanySettings {
   einvoice_enabled: string;         // 'yes' | 'no'
   einvoice_30_day_limit: string;    // 'yes' when turnover is ₹10 crore or more: the IRP refuses invoices older than 30 days
   einvoice_schema_version: string;  // '1.1'
+  einvoice_auto_on_issue: string;   // 'yes': register the IRN through the API as soon as an invoice is issued
 }
 
 export const DEFAULT_SETTINGS: CompanySettings = {
@@ -61,6 +62,7 @@ export const DEFAULT_SETTINGS: CompanySettings = {
   einvoice_enabled: 'yes',
   einvoice_30_day_limit: 'no',
   einvoice_schema_version: '1.1',
+  einvoice_auto_on_issue: 'no',
 };
 
 export async function getSettings(): Promise<CompanySettings> {

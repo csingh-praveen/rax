@@ -9,6 +9,8 @@ import { notifyPerson } from '../lib/messaging.js';
 import { saveFile, readFile } from '../lib/storage.js';
 import { periodLabel } from '../lib/hr.js';
 import { getSettings } from '../lib/settings.js';
+import { registerViaApi, fetchViaApi, cancelViaApi, EInvoiceProblems } from '../lib/einvoice.js';
+import { IrpError as IrpApiError, irpConfigured, irpStatus, testIrpConnection } from '../lib/irp.js';
 import { buildEInvoice, einvoiceInfo, markExported, readIrpFile, importIrpResults, saveRegistration, recordCancellation, decodeSigned, parseIrpDate, qrPng, CANCEL_REASONS, SUPPLY_TYPES } from '../lib/einvoice.js';
 import { invoiceEditor, editorLayout, saveInvoiceEdit, protectBeforeMasterUpdate } from '../lib/invoiceEdit.js';
 import { renderInvoiceXlsx, renderInvoicePdf, listTemplates, uploadTemplate, setMaster, deleteTemplate, previewTemplate, templateBytes, templateFor, PLACEHOLDER_HELP, templateWarnings } from '../lib/invoiceTemplate.js';
@@ -19,6 +21,13 @@ const disposition = (name: string) => `attachment; filename="${name.replace(/[^\
 const pick = (b: any, keys: string[]) => Object.fromEntries(keys.filter((k) => b[k] !== undefined).map((k) => [k, b[k] === '' ? null : b[k]]));
 const hr = roles('hr_ops', 'account_manager');
 const fin = roles(...FINANCE);
+
+/** e-invoice API failures -> a clear answer for the screen. */
+function einvError(reply: any, e: any, extra: any = {}) {
+  if (e instanceof EInvoiceProblems) return reply.code(400).send({ error: e.message, problems: [{ ...extra, errors: e.problems }] });
+  if (e instanceof IrpApiError) return reply.code(e.kind === 'network' ? 503 : 400).send({ error: e.message, irp_codes: e.codes, kind: e.kind });
+  return reply.code(400).send({ error: e?.message ?? String(e) });
+}
 
 export default async function deliveryRoutes(app: FastifyInstance) {
   // ---------------- Placements (contractors on assignment)
@@ -260,8 +269,15 @@ export default async function deliveryRoutes(app: FastifyInstance) {
   });
   app.post('/invoices/:id/issue', { preHandler: fin }, async (req) => {
     const id = Number((req.params as any).id);
-    return one(`UPDATE invoices SET status = 'issued', issue_date = CURRENT_DATE,
+    const inv = await one(`UPDATE invoices SET status = 'issued', issue_date = CURRENT_DATE,
       due_date = CURRENT_DATE + (SELECT payment_terms_days FROM clients WHERE id = invoices.client_id) WHERE id = $1 AND status = 'draft' RETURNING *`, [id]);
+    // optionally register the IRN straight away; the invoice stays issued even if that fails (retry from the invoice)
+    const s: any = await getSettings();
+    if (inv && s.einvoice_enabled !== 'no' && s.einvoice_auto_on_issue === 'yes' && irpConfigured()) {
+      try { return { ...inv, einvoice: { ok: true, ...(await registerViaApi(id, req.user!.id)) } }; }
+      catch (e: any) { return { ...inv, einvoice: { ok: false, error: e.message, problems: e instanceof EInvoiceProblems ? e.problems : undefined } }; }
+    }
+    return inv;
   });
   app.post('/invoices/:id/cancel', { preHandler: fin }, async (req, reply) => {
     const id = Number((req.params as any).id);
@@ -281,7 +297,7 @@ export default async function deliveryRoutes(app: FastifyInstance) {
     const s: any = await getSettings();
     const check = info.einv_status === 'registered' ? null : await buildEInvoice(id).then(({ payload, errors, warnings }) => ({ payload, errors, warnings }));
     const { signed_qr, ...rest } = info as any;
-    return { ...rest, has_qr: !!signed_qr, check, enabled: s.einvoice_enabled !== 'no', applies_30_day: s.einvoice_30_day_limit === 'yes', cancel_reasons: CANCEL_REASONS, supply_types: SUPPLY_TYPES };
+    return { ...rest, has_qr: !!signed_qr, check, enabled: s.einvoice_enabled !== 'no', api: irpConfigured(), api_mode: irpConfigured() ? (await irpStatus()).mode : null, applies_30_day: s.einvoice_30_day_limit === 'yes', cancel_reasons: CANCEL_REASONS, supply_types: SUPPLY_TYPES };
   });
   /** INV-01 JSON for one or more invoices, ready for the IRP's bulk upload (or a GSP). Refuses if any has errors. */
   app.get('/einvoice/json', { preHandler: fin }, async (req, reply) => {
@@ -336,8 +352,42 @@ export default async function deliveryRoutes(app: FastifyInstance) {
       return await saveRegistration(id, { docNo: qrData?.DocNo ?? null, sellerGstin: qrData?.SellerGstin ?? null, irn, ackNo, ackDate, signedQr, signedInvoice: null, qrData, status: 'ACT', raw: { entered: true } }, req.user!.id);
     } catch (e: any) { return reply.code(400).send({ error: e.message }); }
   });
+  // ---- live connection to the e-invoice system (GSP / IRP API)
+  app.get('/einvoice/connection', { preHandler: fin }, async () => ({ ...(await irpStatus()), auto_on_issue: (await getSettings() as any).einvoice_auto_on_issue === 'yes' }));
+  app.post('/einvoice/connection/test', { preHandler: fin }, async (req, reply) => {
+    try { return await testIrpConnection(); } catch (e: any) { return einvError(reply, e); }
+  });
+  app.post('/invoices/:id/einvoice/generate', { preHandler: fin }, async (req, reply) => {
+    const id = Number((req.params as any).id);
+    try { return await registerViaApi(id, req.user!.id); } catch (e: any) { return einvError(reply, e, { id }); }
+  });
+  /** Several invoices, one after another; each result reported separately. */
+  app.post('/einvoice/generate', { preHandler: fin }, async (req, reply) => {
+    const ids = ((req.body as any)?.ids ?? []).map(Number).filter(Boolean) as number[];
+    if (!ids.length) return reply.code(400).send({ error: 'Choose invoices' });
+    const done: any[] = [], failed: any[] = [];
+    for (const id of ids) {
+      const inv = await one('SELECT number FROM invoices WHERE id = $1', [id]);
+      try { done.push(await registerViaApi(id, req.user!.id)); }
+      catch (e: any) {
+        failed.push({ id, number: inv?.number ?? `#${id}`, error: e.message, errors: e instanceof EInvoiceProblems ? e.problems : undefined });
+        if (e instanceof IrpApiError && e.kind !== 'irp') { // sign-in or network trouble: the rest would fail the same way
+          for (const rest of ids.slice(ids.indexOf(id) + 1)) failed.push({ id: rest, number: (await one('SELECT number FROM invoices WHERE id = $1', [rest]))?.number, error: 'Not sent: ' + e.message });
+          break;
+        }
+      }
+    }
+    return { done, failed };
+  });
+  app.post('/invoices/:id/einvoice/fetch', { preHandler: fin }, async (req, reply) => {
+    try { return await fetchViaApi(Number((req.params as any).id), req.user!.id); } catch (e: any) { return einvError(reply, e); }
+  });
   app.post('/invoices/:id/einvoice/cancel', { preHandler: fin }, async (req, reply) => {
     const b = (req.body ?? {}) as any;
+    // with the live connection the IRN is cancelled on the IRP too; "record_only" just notes a cancellation done elsewhere
+    if (irpConfigured() && !b.record_only) {
+      try { return await cancelViaApi(Number((req.params as any).id), String(b.reason ?? ''), String(b.remark ?? ''), req.user!.id); } catch (e: any) { return einvError(reply, e); }
+    }
     try { return await recordCancellation(Number((req.params as any).id), String(b.reason ?? ''), String(b.remark ?? ''), req.user!.id, b.cancelled_at ? parseIrpDate(b.cancelled_at) ?? undefined : undefined); }
     catch (e: any) { return reply.code(400).send({ error: e.message }); }
   });

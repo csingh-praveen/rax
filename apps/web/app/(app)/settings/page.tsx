@@ -46,9 +46,10 @@ export default function SettingsPage() {
           <InvoiceTemplates canEdit={isAdmin || getUser()?.role === 'finance'} />
           <ResumeTemplate canEdit={getUser()?.role !== 'finance'} />
           <AiUse canEdit={isAdmin} />
+          {(f.v.einvoice_enabled ?? 'yes') !== 'no' && <EInvoiceConnection canEdit={isAdmin} />}
           <Card title="Integrations">
             <table className="t"><tbody>
-              {[['llm', 'AI resume parsing & rewriting', 'ANTHROPIC_API_KEY'], ['whatsapp', 'WhatsApp Cloud API', 'WHATSAPP_TOKEN, WHATSAPP_PHONE_NUMBER_ID'], ['sms', 'SMS (MSG91, DLT templates)', 'MSG91_AUTH_KEY, SMS_FLOWS'], ['email', 'Email (SMTP)', 'SMTP_HOST, SMTP_USER, SMTP_PASS'], ['googleDrive', 'Google Drive import', 'GOOGLE_SERVICE_ACCOUNT_FILE']].map(([k, l, env]) => (
+              {[['llm', 'AI resume parsing & rewriting', 'ANTHROPIC_API_KEY'], ['whatsapp', 'WhatsApp Cloud API', 'WHATSAPP_TOKEN, WHATSAPP_PHONE_NUMBER_ID'], ['sms', 'SMS (MSG91, DLT templates)', 'MSG91_AUTH_KEY, SMS_FLOWS'], ['email', 'Email (SMTP)', 'SMTP_HOST, SMTP_USER, SMTP_PASS'], ['googleDrive', 'Google Drive import', 'GOOGLE_SERVICE_ACCOUNT_FILE'], ['einvoiceApi', 'GST e-invoice API (GSP / IRP)', 'EINV_MODE, EINV_BASE_URL, EINV_CLIENT_ID …']].map(([k, l, env]) => (
                 <tr key={k}><td>{l}<div className="small muted mono">{env}</div></td><td><Badge tone={integ[k] ? 'green' : 'gray'}>{integ[k] ? 'connected' : 'not configured'}</Badge></td></tr>))}
             </tbody></table>
             <p className="small muted" style={{ marginBottom: 0 }}>Integrations are configured with environment variables on the API server. Until a channel is configured, its messages are logged as “simulated”. The resume parser works without AI using rules; AI improves accuracy on unusual layouts.</p>
@@ -102,6 +103,32 @@ function InvoiceTemplates({ canEdit }: { canEdit: boolean }) {
         <table className="t"><tbody>{data.placeholders.map((p: any) => <tr key={p.key}><td className="mono small">{p.key.split(' / ').map((k: string) => `{{${k}}}`).join(' ')}</td><td className="small">{p.label}</td></tr>)}</tbody></table>
       </div>}
       {upload && <UploadTemplate onClose={() => setUpload(false)} onSaved={() => { setUpload(false); reload(); }} />}
+    </Card>
+  );
+}
+
+/** Live connection to the e-invoice system: status, test, and whether to register on issue. */
+function EInvoiceConnection({ canEdit }: { canEdit: boolean }) {
+  const { data: c, reload } = useApi<any>('/einvoice/connection');
+  const t = useAction();
+  const [result, setResult] = useState<string | null>(null);
+  if (!c) return null;
+  const ENV = [['EINV_MODE', 'sandbox while testing, then live'], ['EINV_BASE_URL', 'API address from your GSP (or the IRP)'], ['EINV_CLIENT_ID', 'from the GSP / e-invoice portal'], ['EINV_CLIENT_SECRET', ''], ['EINV_USERNAME', 'API user created on the e-invoice portal'], ['EINV_PASSWORD', ''], ['EINV_PUBLIC_KEY_FILE', 'the portal\'s public key (.pem)']];
+  return (
+    <Card title={<span className="row" style={{ gap: 8 }}>GST e-invoice connection {c.configured ? <Badge tone={c.mode === 'live' ? 'green' : 'amber'}>{c.mode === 'live' ? 'Live' : 'Sandbox'}</Badge> : <Badge tone="gray">Not set up</Badge>}</span>}
+      actions={c.configured && <Button small busy={t.busy} onClick={() => t.run(async () => { setResult(null); const r = await api('/einvoice/connection/test', { method: 'POST' }); setResult(`Signed in as ${c.username} for GSTIN ${r.gstin}. Session valid until ${new Date(r.token_valid_until).toLocaleTimeString('en-IN')}.`); reload(); })}>Test connection</Button>}>
+      <Alert>{t.error}</Alert><Alert tone="good">{result}</Alert>
+      {c.configured ? <>
+        <p className="small" style={{ marginTop: 0 }}>Invoices are registered on the IRP from the app: <b>Generate IRN</b> on an invoice, or several at once from the Invoices list. GSTIN <span className="mono">{c.gstin}</span> · user <span className="mono">{c.username}</span> · <span className="mono">{c.base_url}</span></p>
+        <Field label="When an invoice is issued" hint="If registering fails, the invoice stays issued and you can retry from it">
+          <select value={c.auto_on_issue ? 'yes' : 'no'} disabled={!canEdit} onChange={(ev) => t.run(async () => { await api('/settings', { method: 'PUT', body: { einvoice_auto_on_issue: ev.target.value } }); reload(); })}>
+            <option value="no">Register the IRN when I click Generate IRN</option><option value="yes">Register the IRN automatically</option></select></Field>
+        {c.mode !== 'live' && <p className="small muted" style={{ marginBottom: 0 }}>Sandbox IRNs are for testing only. When testing is done, set <span className="mono">EINV_MODE=live</span> with your production details and restart.</p>}
+      </> : <>
+        <p className="small" style={{ marginTop: 0 }}>Register invoices on the IRP straight from the app instead of uploading files. Get API access through a GSP (e-invoice portal → API Registration → Create API User → Through GSP), then add these to the <span className="mono">.env</span> file and restart:</p>
+        <table className="t"><tbody>{ENV.map(([k, h]) => <tr key={k}><td className="mono small">{k}</td><td className="small muted">{h}</td><td>{c.missing.includes(k) ? <Badge tone="gray">missing</Badge> : <Badge tone="green">set</Badge>}</td></tr>)}</tbody></table>
+        <p className="small muted" style={{ marginBottom: 0 }}>Until then, use Download e-invoice JSON and Import IRP response.</p>
+      </>}
     </Card>
   );
 }

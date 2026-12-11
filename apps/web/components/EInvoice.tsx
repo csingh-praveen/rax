@@ -50,12 +50,21 @@ export function EInvoiceCard({ invoiceId, clientId, invoiceStatus, onChanged }: 
   const canCancel = e.einv_status === 'registered' && e.cancel_by && new Date(e.cancel_by) > new Date();
   const overdue = !e.irn && e.report_by && new Date(e.report_by + 'T23:59:59+05:30') < new Date();
   return (
-    <Card title={<span className="row" style={{ gap: 8 }}>GST e-Invoice <Badge tone={badge[0]}>{badge[1]}</Badge></span>}
+    <Card title={<span className="row" style={{ gap: 8 }}>GST e-Invoice <Badge tone={badge[0]}>{badge[1]}</Badge>{e.api_mode === 'sandbox' && <span title="Connected to the e-invoice sandbox: IRNs from here are test IRNs, not valid on real invoices"><Badge tone="amber">Sandbox</Badge></span>}</span>}
       actions={<div className="row" style={{ gap: 6 }}>
-        {e.einv_status !== 'registered' && invoiceStatus !== 'draft' && invoiceStatus !== 'cancelled' && <>
+        {e.api && e.einv_status !== 'registered' && e.einv_status !== 'cancelled' && invoiceStatus !== 'draft' && invoiceStatus !== 'cancelled' && <>
+          <Button small kind="primary" disabled={errors.length > 0} busy={a.busy} title={errors.length ? 'Fix the items below first' : 'Register this invoice on the IRP now and get its IRN and signed QR'}
+            onClick={() => a.run(async () => { const r = await api(`/invoices/${invoiceId}/einvoice/generate`, { method: 'POST' }); setMsg(r.duplicate ? `This invoice was already registered on the IRP: its IRN ${String(r.irn).slice(0, 12)}… and QR are now saved here.` : `Registered. IRN ${String(r.irn).slice(0, 12)}…, Ack No ${r.ack_no}. The QR now prints on the invoice.`); changed(); })}>Generate IRN</Button>
+          <Button small kind="ghost" busy={a.busy} title="Registered already (on the portal, or a request that timed out)? Bring its IRN and QR in"
+            onClick={() => a.run(async () => { await api(`/invoices/${invoiceId}/einvoice/fetch`, { method: 'POST' }); setMsg('IRN fetched from the IRP and saved.'); changed(); })}>Fetch IRN</Button></>}
+        {e.einv_status !== 'registered' && e.einv_status !== 'cancelled' && invoiceStatus !== 'draft' && invoiceStatus !== 'cancelled' && !e.api && <>
           <Button small kind={e.einv_status ? 'secondary' : 'primary'} disabled={errors.length > 0} busy={a.busy} title={errors.length ? 'Fix the items below first' : 'INV-01 JSON for the IRP bulk upload or your GSP'}
             onClick={() => a.run(async () => { const r = await downloadEInvoiceJson([invoiceId]); if (r.error) throw new Error(r.error); setMsg('JSON downloaded. Upload it on the IRP (Bulk Upload), then bring the IRP\'s answer back here with "Record IRN".'); changed(); })}>Download e-invoice JSON</Button>
           <Button small kind={e.einv_status === 'exported' ? 'primary' : 'secondary'} onClick={() => setModal('record')}>Record IRN</Button></>}
+        {e.api && e.einv_status !== 'registered' && e.einv_status !== 'cancelled' && invoiceStatus !== 'draft' && invoiceStatus !== 'cancelled' &&
+          <details className="menu-wrap menu-details"><summary className="btn ghost small" title="Without the live connection">Manual…</summary>
+            <div className="menu"><button disabled={errors.length > 0} onClick={() => a.run(async () => { const r = await downloadEInvoiceJson([invoiceId]); if (r.error) throw new Error(r.error); setMsg('JSON downloaded for the portal\'s bulk upload.'); changed(); })}>Download e-invoice JSON</button>
+              <button onClick={() => setModal('record')}>Record IRN from the portal</button></div></details>}
         {canCancel && <Button small kind="danger" onClick={() => setModal('cancel')}>Cancel IRN</Button>}
       </div>}>
       <Alert>{a.error}</Alert><Alert tone="good">{msg}</Alert>
@@ -88,7 +97,7 @@ export function EInvoiceCard({ invoiceId, clientId, invoiceStatus, onChanged }: 
         <ul style={{ margin: '6px 0 0', paddingLeft: 18 }}>{[...e.history].reverse().map((h: any, i: number) => <li key={i} className="small">{dateTime(h.at)} · {h.event.replace('_', ' ')}{h.ack_no ? ` · Ack ${h.ack_no}` : ''}{h.reason ? ` · ${h.reason}` : ''}{h.messages ? ` · ${h.messages.join('; ')}` : ''}</li>)}</ul></details>}
 
       {modal === 'record' && <RecordIrnModal invoiceId={invoiceId} onClose={() => setModal(null)} onDone={(m) => { setModal(null); setMsg(m); changed(); }} />}
-      {modal === 'cancel' && <CancelIrnModal invoiceId={invoiceId} reasons={e.cancel_reasons} until={e.cancel_by} onClose={() => setModal(null)} onDone={() => { setModal(null); setMsg('IRN cancellation recorded. You can now cancel this invoice and issue a new one.'); changed(); }} />}
+      {modal === 'cancel' && <CancelIrnModal invoiceId={invoiceId} live={!!e.api} reasons={e.cancel_reasons} until={e.cancel_by} onClose={() => setModal(null)} onDone={() => { setModal(null); setMsg(e.api ? 'IRN cancelled on the IRP. You can now cancel this invoice and issue a new one.' : 'IRN cancellation recorded. You can now cancel this invoice and issue a new one.'); changed(); }} />}
     </Card>
   );
 }
@@ -149,19 +158,20 @@ export function RecordIrnModal({ invoiceId, onClose, onDone }: { invoiceId?: num
   );
 }
 
-function CancelIrnModal({ invoiceId, reasons, until, onClose, onDone }: { invoiceId: number; reasons: Record<string, string>; until: string; onClose: () => void; onDone: () => void }) {
+function CancelIrnModal({ invoiceId, live, reasons, until, onClose, onDone }: { invoiceId: number; live: boolean; reasons: Record<string, string>; until: string; onClose: () => void; onDone: () => void }) {
   const [reason, setReason] = useState('2');
   const [remark, setRemark] = useState('');
   const a = useAction();
   return (
     <Modal title="Cancel the IRN" onClose={onClose}>
       <Alert>{a.error}</Alert>
-      <p className="small">Cancel the IRN on the IRP first (e-Invoice → Cancel, with the same reason), then record it here. This is possible until <b>{dateTime(until)}</b>. The invoice number cannot be used again on the IRP.</p>
+      {live ? <p className="small">This cancels the IRN on the IRP straight away. It is possible until <b>{dateTime(until)}</b>. The invoice number cannot be used again on the IRP.</p>
+        : <p className="small">Cancel the IRN on the IRP first (e-Invoice → Cancel, with the same reason), then record it here. This is possible until <b>{dateTime(until)}</b>. The invoice number cannot be used again on the IRP.</p>}
       <div className="form">
         <Field label="Reason"><select value={reason} onChange={(ev) => setReason(ev.target.value)}>{Object.entries(reasons).map(([k, v]) => <option key={k} value={k}>{v}</option>)}</select></Field>
-        <Field label="Remark" hint="Up to 100 characters, as entered on the IRP"><input maxLength={100} value={remark} onChange={(ev) => setRemark(ev.target.value)} /></Field>
+        <Field label="Remark" hint={live ? 'Up to 100 characters; sent to the IRP' : 'Up to 100 characters, as entered on the IRP'}><input maxLength={100} value={remark} onChange={(ev) => setRemark(ev.target.value)} /></Field>
       </div>
-      <div className="modal-foot"><Button onClick={onClose}>Back</Button><Button kind="danger" busy={a.busy} disabled={!remark.trim()} onClick={() => a.run(async () => { await api(`/invoices/${invoiceId}/einvoice/cancel`, { body: { reason, remark } }); onDone(); })}>Record cancellation</Button></div>
+      <div className="modal-foot"><Button onClick={onClose}>Back</Button><Button kind="danger" busy={a.busy} disabled={!remark.trim()} onClick={() => a.run(async () => { await api(`/invoices/${invoiceId}/einvoice/cancel`, { body: { reason, remark } }); onDone(); })}>{live ? 'Cancel IRN on the IRP' : 'Record cancellation'}</Button></div>
     </Modal>
   );
 }

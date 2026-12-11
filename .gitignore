@@ -7,3 +7,5 @@ import/
 *.log
 apps/web/next-env.d.ts
 *.tsbuildinfo
+secrets/*
+!secrets/README.md

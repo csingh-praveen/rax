@@ -1,6 +1,7 @@
 'use client';
 import { useState } from 'react';
 import { useRouter } from 'next/navigation';
+import Link from 'next/link';
 import { api } from '@/lib/api';
 import { Alert, Badge, Button, Card, Empty, Field, Loading, Modal, Page, Stat, date, inr, useAction, useApi, useOpenFromUrl, CheckAll } from '@/lib/ui';
 import { useTable, QuickSearch } from '@/lib/table';
@@ -30,6 +31,8 @@ export default function InvoicesPage() {
   const a = useAction();
   const settings = useApi('/settings');
   const einvOn = settings.data ? settings.data.company.einvoice_enabled !== 'no' : false;
+  const einvApi = !!settings.data?.integrations?.einvoiceApi;
+  const [genResult, setGenResult] = useState<any>(null);
   const [sel, setSel] = useState<number[]>([]);
   const [problems, setProblems] = useState<any[] | null>(null);
   const [importing, setImporting] = useState(false);
@@ -63,9 +66,14 @@ export default function InvoicesPage() {
         </span></div></Alert>}
       {einvOn && pending.length > 0 && <Alert tone="info">
         <div className="spread" style={{ gap: 12 }}>
-          <span><b>{pending.length}</b> issued invoice{pending.length > 1 ? 's are' : ' is'} not registered for GST e-invoicing yet. Tick them below (the box at the top of the e-invoice column ticks them all) and download one JSON for the IRP bulk upload.</span>
+ <span><b>{pending.length}</b> issued invoice{pending.length > 1 ? 's are' : ' is'} not registered for GST e-invoicing yet. Tick them below (the box at the top of the e-invoice column ticks them all) and {einvApi ? 'generate their IRNs in one go.' : 'download one JSON for the IRP bulk upload.'}</span>
           <span className="row" style={{ gap: 6 }}>
-            <Button small kind="primary" disabled={!sel.length} busy={ex.busy} onClick={() => ex.run(async () => {
+            {einvApi && <Button small kind="primary" disabled={!sel.length} busy={ex.busy} onClick={() => ex.run(async () => {
+              setProblems(null); setNote(null); setGenResult(null);
+              const r = await api('/einvoice/generate', { body: { ids: sel } });
+              setGenResult(r); setSel([]); reload();
+            })}>Generate IRNs{sel.length ? ` (${sel.length})` : ''}</Button>}
+            <Button small kind={einvApi ? 'secondary' : 'primary'} disabled={!sel.length} busy={ex.busy} onClick={() => ex.run(async () => {
               setProblems(null); setNote(null);
               const r = await downloadEInvoiceJson(sel);
               if (r.problems) setProblems(r.problems); else if (r.error) throw new Error(r.error);
@@ -73,6 +81,11 @@ export default function InvoicesPage() {
             })}>Download e-invoice JSON{sel.length ? ` (${sel.length})` : ''}</Button>
           </span>
         </div>
+      </Alert>}
+      {genResult && <Alert tone={genResult.failed.length ? 'warn' : 'good'}>
+        {genResult.done.length > 0 && <div><b>{genResult.done.length} registered:</b> {genResult.done.map((d: any) => d.number).join(', ')}. Their QR codes now print on the invoices.</div>}
+        {genResult.failed.length > 0 && <div style={{ marginTop: genResult.done.length ? 6 : 0 }}><b>{genResult.failed.length} not registered:</b>
+          <ul style={{ margin: '4px 0 0', paddingLeft: 18 }}>{genResult.failed.map((f: any) => <li key={f.id} className="small"><Link href={`/invoices/${f.id}`}>{f.number}</Link>: {f.errors ? f.errors.map((x: any) => String(x.message).replace(/\.$/, '')).join('; ') : f.error}</li>)}</ul></div>}
       </Alert>}
       {problems && <Alert tone="warn"><b>Not downloaded: fix these first</b> (open an invoice to see links to the fix)<div style={{ marginTop: 6 }}><ProblemList problems={problems} /></div></Alert>}
       {b && <div className="grid g4" style={{ marginBottom: 16, gridTemplateColumns: 'repeat(5, minmax(0,1fr))' }}>
