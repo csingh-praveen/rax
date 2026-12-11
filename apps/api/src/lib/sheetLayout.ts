@@ -33,7 +33,7 @@ export interface LayoutCell {
 export interface Shape {
   kind: 'pic' | 'shape' | 'line' | 'control';
   x: number; y: number; w: number; h: number;
-  src?: string; geom?: string; radius?: number; fill?: string | null; stroke?: string | null; strokeW?: number; flipH?: boolean; flipV?: boolean;
+  src?: string; crop?: { l: number; t: number; r: number; b: number }; geom?: string; radius?: number; fill?: string | null; stroke?: string | null; strokeW?: number; flipH?: boolean; flipV?: boolean;
   paras?: { align?: string; runs: Run[] }[]; anchor?: string; inset?: [number, number, number, number];
   control?: 'radio' | 'checkbox'; checked?: boolean; label?: string;
 }
@@ -257,7 +257,11 @@ function anchorShapes(a: string, box: { x: number; y: number; w: number; h: numb
   for (const p of a.matchAll(/<xdr:pic>([\s\S]*?)<\/xdr:pic>/g)) {
     const id = /<a:blip\b[^>]*r:embed="([^"]+)"/.exec(p[1])?.[1];
     const src = id ? imgs.get(id) : undefined;
-    if (src) out.push({ kind: 'pic', ...box, src });
+    // a cropped picture (Excel's "Crop"): fractions cut off each side
+    const cr = /<a:srcRect\b([^>]*)\/?>/.exec(p[1])?.[1] ?? '';
+    const side = (k: string) => Math.max(0, Math.min(0.99, Number(new RegExp(`\\b${k}="(-?\\d+)"`).exec(cr)?.[1] ?? 0) / 100000));
+    const crop = { l: side('l'), t: side('t'), r: side('r'), b: side('b') };
+    if (src) out.push({ kind: 'pic', ...box, src, ...(crop.l || crop.t || crop.r || crop.b ? { crop } : {}) });
   }
   // connectors (lines)
   for (const c of a.matchAll(/<xdr:cxnSp\b[\s\S]*?<\/xdr:cxnSp>/g)) {

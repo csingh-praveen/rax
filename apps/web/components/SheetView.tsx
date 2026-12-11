@@ -16,7 +16,7 @@ export interface CellStyle {
 export interface LayoutCell { ref: string; r: number; c: number; rs?: number; cs?: number; s: number; v?: string | number | boolean | null; runs?: Run[]; tpl?: string; f?: string; line?: number }
 export interface Shape {
   kind: 'pic' | 'shape' | 'line' | 'control'; x: number; y: number; w: number; h: number;
-  src?: string; geom?: string; radius?: number; fill?: string | null; stroke?: string | null; strokeW?: number; flipH?: boolean; flipV?: boolean;
+  src?: string; crop?: { l: number; t: number; r: number; b: number }; geom?: string; radius?: number; fill?: string | null; stroke?: string | null; strokeW?: number; flipH?: boolean; flipV?: boolean;
   paras?: { align?: string; runs: Run[] }[]; anchor?: string; inset?: [number, number, number, number];
   control?: 'radio' | 'checkbox'; checked?: boolean;
 }
@@ -127,7 +127,12 @@ export function SheetView({ layout, shown, renderPh, zoom = 1, overlay }: {
 
   const shapes = layout.shapes.map((sh, i) => {
     const box: CSSProperties = { position: 'absolute', left: sh.x, top: sh.y, width: Math.max(sh.w, 1), height: Math.max(sh.h, 1), zIndex: 2, pointerEvents: 'none' };
-    if (sh.kind === 'pic') return <img key={`s${i}`} src={sh.src} alt="" style={{ ...box, objectFit: 'fill' }} />;
+    if (sh.kind === 'pic') {
+      if (!sh.crop) return <img key={`s${i}`} src={sh.src} alt="" style={{ ...box, objectFit: 'fill' }} />;
+      // show only the cropped part, scaled to the box, as Excel does
+      const c = sh.crop, iw = sh.w / Math.max(0.01, 1 - c.l - c.r), ih = sh.h / Math.max(0.01, 1 - c.t - c.b);
+      return <div key={`s${i}`} style={{ ...box, overflow: 'hidden' }}><img src={sh.src} alt="" style={{ position: 'absolute', left: -c.l * iw, top: -c.t * ih, width: iw, height: ih, maxWidth: 'none' }} /></div>;
+    }
     if (sh.kind === 'line') {
       const [x1, x2] = sh.flipH ? [sh.w, 0] : [0, sh.w], [y1, y2] = sh.flipV ? [sh.h, 0] : [0, sh.h];
       return <svg key={`s${i}`} style={{ ...box, overflow: 'visible' }} width={Math.max(sh.w, 1)} height={Math.max(sh.h, 1)}><line x1={x1} y1={y1} x2={x2} y2={y2} stroke={sh.stroke ?? '#000'} strokeWidth={sh.strokeW ?? 1} /></svg>;

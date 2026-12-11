@@ -358,6 +358,7 @@ export async function fillTemplate(buf: Buffer, data: TemplateData): Promise<Buf
     wbx = wbx.replace(/(<definedName\b[^>]*name="_xlnm\.Print_Area"[^>]*>)([^<]*)(<\/definedName>)/g, (m, o, ref, c) => `${o}${ref.replace(/(\$?)(\d+)$/, (x: string, d: string, r: string) => `${d}${Math.max(Number(r), appendedTo)}`)}${c}`);
     zip.file('xl/workbook.xml', wbx);
   }
+  await keepPictureProportions(zip, sheetPath);
   if (anchors.length) await addPictures(zip, sheetPath, anchors.map((a) => ({ ...a, img: data.images![a.key] })), { lastCol, occupied });
   // recalc on open; the old calc chain would point at moved cells
   let wb = await zip.file('xl/workbook.xml')!.async('string');
@@ -373,6 +374,32 @@ export async function fillTemplate(buf: Buffer, data: TemplateData): Promise<Buf
 
 // ---------------------------------------------------------------- pictures
 const EMU_PER_INCH = 914400;
+
+/**
+ * A picture tied to two cell corners is stretched to whatever those cells measure, and Excel, LibreOffice and the
+ * on-screen preview each measure columns a little differently, so a logo can come out squeezed. Pin each picture
+ * at its top-left corner with the size its author gave it (a:xfrm) so it keeps its proportions everywhere.
+ * An offset larger than its column (which Excel quietly clamps) is moved into the right column first.
+ */
+export async function keepPictureProportions(zip: JSZip, sheetPath: string) {
+  const geo = sheetGeometry(await zip.file(sheetPath)!.async('string'));
+  for (const d of await relTargets(zip, sheetPath, 'drawing')) {
+    const f = zip.file(d); if (!f) continue;
+    const dx = await f.async('string');
+    const out = dx.replace(/<xdr:twoCellAnchor\b[^>]*>([\s\S]*?)<\/xdr:twoCellAnchor>/g, (whole, inner: string) => {
+      if (!/^\s*<xdr:from>[\s\S]*?<\/xdr:from>\s*<xdr:to>[\s\S]*?<\/xdr:to>\s*<xdr:pic>/.test(inner)) return whole; // pictures only
+      const ext = /<xdr:pic>[\s\S]*?<a:xfrm\b[^>]*>[\s\S]*?<a:ext\b[^>]*cx="(\d+)"[^>]*cy="(\d+)"/.exec(inner);
+      if (!ext || !Number(ext[1]) || !Number(ext[2])) return whole;
+      const from = /<xdr:from>([\s\S]*?)<\/xdr:from>/.exec(inner)![1];
+      const n = (k: string) => Number(new RegExp(`<xdr:${k}>(-?\\d+)</xdr:${k}>`).exec(from)?.[1] ?? 0);
+      let col = n('col'), colOff = n('colOff');
+      if (colOff > geo.colW(col)) { const at = geo.atX(geo.colX(col) + colOff); col = at.col; colOff = at.off; }
+      const rest = inner.replace(/^\s*<xdr:from>[\s\S]*?<\/xdr:from>\s*<xdr:to>[\s\S]*?<\/xdr:to>/, '');
+      return `<xdr:oneCellAnchor><xdr:from><xdr:col>${col}</xdr:col><xdr:colOff>${colOff}</xdr:colOff><xdr:row>${n('row')}</xdr:row><xdr:rowOff>${n('rowOff')}</xdr:rowOff></xdr:from><xdr:ext cx="${ext[1]}" cy="${ext[2]}"/>${rest}</xdr:oneCellAnchor>`;
+    });
+    if (out !== dx) zip.file(d, out);
+  }
+}
 /** Add PNG pictures to the sheet's drawing (created if the sheet has none), each anchored at a cell's top-left. */
 /** Sheet geometry in EMU from <cols>, row heights and the sheet defaults (close to how Excel lays it out). */
 function sheetGeometry(sx: string) {
