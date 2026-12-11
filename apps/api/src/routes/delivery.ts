@@ -188,7 +188,13 @@ export default async function deliveryRoutes(app: FastifyInstance) {
   app.post('/timesheets/run-chasers', { preHandler: hr }, async () => ({ sent: (await runTimesheetChasers(new Date())).length }));
 
   // ---------------- Invoices & receivables
-  app.get('/invoices', { preHandler: fin }, async () => q(`SELECT i.*, c.name AS client, (i.total - i.amount_received - i.tds_received) AS outstanding FROM invoices i JOIN clients c ON c.id = i.client_id ORDER BY i.issue_date DESC, i.id DESC`));
+  // contractor names as printed on the invoice (an edit to the name on the invoice wins), in line order
+  app.get('/invoices', { preHandler: fin }, async () => q(`SELECT i.*, c.name AS client, (i.total - i.amount_received - i.tds_received) AS outstanding,
+      (SELECT array_agg(n ORDER BY first_line) FROM (
+         SELECT coalesce(nullif(l.overrides->>'contractor', ''), p.full_name) AS n, min(l.id) AS first_line
+         FROM invoice_lines l LEFT JOIN placements pl ON pl.id = l.placement_id LEFT JOIN persons p ON p.id = pl.person_id
+         WHERE l.invoice_id = i.id GROUP BY 1) names WHERE n IS NOT NULL) AS contractors
+    FROM invoices i JOIN clients c ON c.id = i.client_id ORDER BY i.issue_date DESC, i.id DESC`));
   app.get('/invoices/:id', { preHandler: fin }, async (req) => {
     const id = Number((req.params as any).id);
     const invoice = await one(`SELECT i.*, c.name AS client, c.gstin FROM invoices i JOIN clients c ON c.id = i.client_id WHERE i.id = $1`, [id]);

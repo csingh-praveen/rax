@@ -605,3 +605,4 @@ input.check-all { width: 15px; height: 15px; cursor: pointer; vertical-align: mi
 .menu-details > summary { list-style: none; }
 .menu-details > summary::-webkit-details-marker { display: none; }
 .menu-details:not([open]) > .menu { display: none; }
+.nowrap { white-space: nowrap; }

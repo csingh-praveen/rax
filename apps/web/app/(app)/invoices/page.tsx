@@ -14,8 +14,8 @@ const lastMonth = () => { const d = new Date(); d.setDate(1); d.setMonth(d.getMo
 export default function InvoicesPage() {
   const router = useRouter();
   const { data, error, reload } = useApi<any[]>('/invoices');
-  const t = useTable(data, { text: (i) => [i.number, i.client, i.status, i.po_number, i.irn, i.einv_status],
-    sorts: { number: (i) => i.seq ?? i.number, client: (i) => i.client, period: (i) => i.period_start, issued: (i) => i.issue_date, due: (i) => i.due_date, subtotal: (i) => Number(i.subtotal),
+  const t = useTable(data, { text: (i) => [i.number, i.client, ...(i.contractors ?? []), i.status, i.po_number, i.irn, i.einv_status],
+    sorts: { number: (i) => i.seq ?? i.number, client: (i) => i.client, contractor: (i) => (i.contractors ?? [])[0] ?? '', period: (i) => i.period_start, issued: (i) => i.issue_date, due: (i) => i.due_date, subtotal: (i) => Number(i.subtotal),
       gst: (i) => Number(i.cgst) + Number(i.sgst) + Number(i.igst), total: (i) => Number(i.total), outstanding: (i) => Number(i.outstanding), status: (i) => i.status, einv: (i) => i.einv_status ?? '' } });
   const ageing = useApi('/reports/ageing');
   const clients = useApi<any[]>('/clients');
@@ -96,12 +96,12 @@ export default function InvoicesPage() {
       <Card pad={false}>
         {!data ? <Loading /> : !data.length ? <Empty>No invoices yet. Approve timesheets, then run invoicing for the month.</Empty> : (
           <div className="table-wrap"><table className="t">
-            <thead><tr>{draftRows.length > 0 && <th style={{ width: 28 }} title="Drafts to delete"><CheckAll ids={t.rows.filter((i) => i.status === 'draft' && !i.einv_status).map((i) => i.id)} selected={drafts} onChange={setDrafts} label="Tick all drafts" /></th>}{einvOn && <th style={{ width: 28 }} title="For the e-invoice JSON"><CheckAll ids={t.rows.filter(registrable).map((i) => i.id)} selected={sel} onChange={setSel} label="Tick all not yet e-invoiced" /></th>}<t.Th k="number">Number</t.Th><t.Th k="client">Client</t.Th><t.Th k="period">Period</t.Th><t.Th k="issued">Issued</t.Th><t.Th k="due">Due</t.Th><t.Th k="subtotal" className="n">Subtotal</t.Th><t.Th k="gst" className="n">GST</t.Th><t.Th k="total" className="n">Total</t.Th><t.Th k="outstanding" className="n">Outstanding</t.Th><t.Th k="status">Status</t.Th>{einvOn && <t.Th k="einv">e-Invoice</t.Th>}<th></th></tr></thead>
+            <thead><tr>{draftRows.length > 0 && <th style={{ width: 28 }} title="Drafts to delete"><CheckAll ids={t.rows.filter((i) => i.status === 'draft' && !i.einv_status).map((i) => i.id)} selected={drafts} onChange={setDrafts} label="Tick all drafts" /></th>}{einvOn && <th style={{ width: 28 }} title="For the e-invoice JSON"><CheckAll ids={t.rows.filter(registrable).map((i) => i.id)} selected={sel} onChange={setSel} label="Tick all not yet e-invoiced" /></th>}<t.Th k="number">Number</t.Th><t.Th k="client">Client</t.Th><t.Th k="contractor">Contractor</t.Th><t.Th k="period">Period</t.Th><t.Th k="issued">Issued</t.Th><t.Th k="due">Due</t.Th><t.Th k="subtotal" className="n">Subtotal</t.Th><t.Th k="gst" className="n">GST</t.Th><t.Th k="total" className="n">Total</t.Th><t.Th k="outstanding" className="n">Outstanding</t.Th><t.Th k="status">Status</t.Th>{einvOn && <t.Th k="einv">e-Invoice</t.Th>}<th></th></tr></thead>
             <tbody>{t.rows.map((i) => (
               <tr key={i.id} className="click" onClick={() => router.push(`/invoices/${i.id}`)}>
                 {draftRows.length > 0 && <td onClick={(ev) => ev.stopPropagation()}>{i.status === 'draft' && !i.einv_status && <input type="checkbox" checked={drafts.includes(i.id)} onChange={() => toggleDraft(i.id)} aria-label={`Tick draft ${i.number} to delete`} />}</td>}
                 {einvOn && <td onClick={(ev) => ev.stopPropagation()}>{registrable(i) && <input type="checkbox" checked={sel.includes(i.id)} onChange={() => toggle(i.id)} aria-label={`Select ${i.number}`} />}</td>}
-                <td className="mono">{i.number}</td><td>{i.client}</td><td className="small">{date(i.period_start)} – {date(i.period_end)}</td><td className="small">{date(i.issue_date)}</td><td className="small">{date(i.due_date)}</td>
+                <td className="mono">{i.number}</td><td>{i.client}</td><td><Contractors names={i.contractors} /></td><td className="small nowrap">{periodLabel(i.period_start, i.period_end)}</td><td className="small nowrap">{date(i.issue_date)}</td><td className="small nowrap">{date(i.due_date)}</td>
                 <td className="n">{inr(i.subtotal)}</td><td className="n">{inr(i.cgst + i.sgst + i.igst)}</td><td className="n"><b>{inr(i.total)}</b></td><td className="n">{inr(i.outstanding)}</td><td><Badge>{i.status}</Badge></td>
                 {einvOn && <td>{i.einv_status ? <Badge tone={EINV_BADGE[i.einv_status][0]}>{i.einv_status === 'exported' ? 'IRN pending' : i.einv_status === 'registered' ? 'IRN ✓' : 'IRN cancelled'}</Badge> : registrable(i) ? <span className="small muted">not registered</span> : null}</td>}
                 <td onClick={(ev) => ev.stopPropagation()} style={{ whiteSpace: 'nowrap' }}><Button small kind="ghost" onClick={() => setPreview({ id: i.id, number: i.number })}>Preview</Button>{i.status === 'draft' && !i.einv_status && <Button small kind="ghost" title={`Delete draft ${i.number}`} onClick={() => deleteDrafts([i.id])}>Delete</Button>}</td>
@@ -132,4 +132,22 @@ export default function InvoicesPage() {
       )}
     </Page>
   );
+}
+
+/** Contractor names on an invoice: the first two, then "+N more" (all of them on hover). */
+function Contractors({ names }: { names?: string[] | null }) {
+  const n = names ?? [];
+  if (!n.length) return <span className="muted">–</span>;
+  return <span title={n.length > 2 ? n.join(', ') : undefined}>{n.slice(0, 2).join(', ')}{n.length > 2 && <span className="muted small"> +{n.length - 2} more</span>}</span>;
+}
+
+/** "Nov 2026" for a whole calendar month, otherwise "1 – 15 Nov 2026" / "20 Oct – 5 Nov 2026". */
+function periodLabel(from?: string, to?: string) {
+  if (!from || !to) return '';
+  const a = new Date(from.slice(0, 10) + 'T00:00:00Z'), b = new Date(to.slice(0, 10) + 'T00:00:00Z');
+  const mon = (d: Date) => d.toLocaleString('en-GB', { month: 'short', timeZone: 'UTC' });
+  const lastDay = new Date(Date.UTC(b.getUTCFullYear(), b.getUTCMonth() + 1, 0)).getUTCDate();
+  if (a.getUTCDate() === 1 && b.getUTCDate() === lastDay && a.getUTCMonth() === b.getUTCMonth() && a.getUTCFullYear() === b.getUTCFullYear()) return `${mon(a)} ${a.getUTCFullYear()}`;
+  if (a.getUTCMonth() === b.getUTCMonth() && a.getUTCFullYear() === b.getUTCFullYear()) return `${a.getUTCDate()} – ${b.getUTCDate()} ${mon(b)} ${b.getUTCFullYear()}`;
+  return `${a.getUTCDate()} ${mon(a)} – ${b.getUTCDate()} ${mon(b)} ${b.getUTCFullYear()}`;
 }
