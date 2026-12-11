@@ -8,7 +8,7 @@
  * the IRP within 24 hours; after that a credit note is needed.
  */
 import { config } from '../config.js';
-import { IrpError as IrpApiError, generateIrn, irnByDocument, cancelIrn, type IrnResult } from './irp.js';
+import { IrpError as IrpApiError, irpActive, generateIrn, irnByDocument, cancelIrn, type IrnResult } from './irp.js';
 import QRCode from 'qrcode';
 import JSZip from 'jszip';
 import { q, one } from '../db/index.js';
@@ -453,6 +453,10 @@ export async function einvoiceInfo(invoiceId: number) {
 // ---------------------------------------------------------------- live connection (GSP / IRP API)
 export class EInvoiceProblems extends Error { constructor(message: string, public problems: Issue[]) { super(message); } }
 
+async function requireApi() {
+  if (!(await irpActive())) throw new IrpApiError('e-Invoices are registered by portal upload (Settings → e-invoice method). Download the JSON, upload it on the IRP, then import the result.', [], [], null, 'config');
+}
+
 /** One request per invoice at a time, so a double click can't register twice. */
 async function withInvoiceLock<T>(invoiceId: number, fn: () => Promise<T>): Promise<T> {
   const got = await one('SELECT pg_try_advisory_lock(918273, $1) AS ok', [invoiceId]);
@@ -468,6 +472,7 @@ function apiResult(r: IrnResult & { duplicate?: boolean }, docNo: string, extra:
 
 /** Register one issued invoice on the IRP and save the IRN, Ack and signed QR. */
 export async function registerViaApi(invoiceId: number, userId?: number) {
+  await requireApi();
   return withInvoiceLock(invoiceId, async () => {
     const b = await buildEInvoice(invoiceId);
     const inv = b.invoice;
@@ -494,6 +499,7 @@ export async function registerViaApi(invoiceId: number, userId?: number) {
 
 /** Bring back an IRN already registered for this invoice (on the portal, or by a request that timed out). */
 export async function fetchViaApi(invoiceId: number, userId?: number) {
+  await requireApi();
   const inv = await one('SELECT id, number, issue_date, status FROM invoices WHERE id = $1', [invoiceId]);
   if (!inv) throw new Error('invoice not found');
   if (inv.status === 'draft') throw new Error(`${inv.number} is still a draft`);
@@ -505,6 +511,7 @@ export async function fetchViaApi(invoiceId: number, userId?: number) {
 
 /** Cancel the IRN on the IRP (within 24 hours), then record it. */
 export async function cancelViaApi(invoiceId: number, reason: string, remark: string, userId?: number) {
+  await requireApi();
   return withInvoiceLock(invoiceId, async () => {
     const inv = await one('SELECT * FROM invoices WHERE id = $1', [invoiceId]);
     if (!inv) throw new Error('invoice not found');

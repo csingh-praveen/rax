@@ -1014,10 +1014,11 @@ test('e-invoice API: sign-in, generate IRN, duplicate, token refresh, fetch, can
   const irp = await startMockIrp(creds);
   const saved = { ...config.einvoice };
   try {
-    // not set up: clear message, no call made
-    assert.equal((await call('GET', '/einvoice/connection')).body.configured, false);
+    // not set up: portal upload is the method, clear message, no call made
+    const c0 = (await call('GET', '/einvoice/connection')).body;
+    assert.equal(c0.configured, false); assert.equal(c0.method, 'portal');
     const anyInv = (await db.q(`SELECT id FROM invoices WHERE status <> 'draft' LIMIT 1`))[0];
-    assert.match((await call('POST', `/invoices/${anyInv.id}/einvoice/generate`)).body.error, /not set up/);
+    assert.match((await call('POST', `/invoices/${anyInv.id}/einvoice/generate`)).body.error, /portal upload/);
 
     Object.assign(config.einvoice, { mode: 'sandbox', baseUrl: irp.url, clientId: creds.clientId, clientSecret: creds.clientSecret, username: creds.username, password: 'wrong', publicKey: irp.publicKeyPem, gstin: '' });
     resetIrpSession();
@@ -1027,7 +1028,13 @@ test('e-invoice API: sign-in, generate IRN, duplicate, token refresh, fetch, can
     const bad = await call('POST', '/einvoice/connection/test');
     assert.equal(bad.status, 400); assert.match(bad.body.error, /Sign-in .* failed: Invalid user name or password \(1005\)/);
     config.einvoice.password = creds.password;
-    assert.equal((await call('POST', '/einvoice/connection/test')).body.ok, true);
+    assert.equal((await call('POST', '/einvoice/connection/test')).body.ok, true); // testing works before switching over
+    // portal upload stays the method until it is switched deliberately
+    assert.equal((await call('GET', '/einvoice/connection')).body.method, 'portal');
+    assert.equal((await call('GET', `/invoices/${anyInv.id}/einvoice`)).body.api, false);
+    assert.match((await call('POST', `/invoices/${anyInv.id}/einvoice/generate`)).body.error, /portal upload/);
+    assert.equal((await call('PUT', '/settings', { einvoice_method: 'bogus' })).status, 400);
+    assert.equal((await call('PUT', '/settings', { einvoice_method: 'api' })).status, 200);
 
     // two fresh invoices for the client with a complete address
     const drafts = (await db.q(`SELECT id FROM invoices WHERE client_id = $1 AND status = 'draft' ORDER BY id`, [ctx.client.id]));
@@ -1112,6 +1119,11 @@ test('e-invoice API: sign-in, generate IRN, duplicate, token refresh, fetch, can
       assert.equal((await call('GET', `/invoices/${nd.id}/einvoice`)).body.einv_status, 'registered');
     }
     await call('PUT', '/settings', { einvoice_auto_on_issue: 'no' });
+    // back to the default; without credentials the API method can't be chosen
+    await call('PUT', '/settings', { einvoice_method: 'portal' });
+    Object.assign(config.einvoice, saved);
+    const refused = await call('PUT', '/settings', { einvoice_method: 'api' });
+    assert.equal(refused.status, 400); assert.match(refused.body.error, /not set up/);
   } finally {
     Object.assign(config.einvoice, saved); resetIrpSession();
     await irp.stop();

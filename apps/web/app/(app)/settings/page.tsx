@@ -1,4 +1,5 @@
 'use client';
+import Link from 'next/link';
 import { useEffect, useRef, useState } from 'react';
 import { api, fileUrl, getUser } from '@/lib/api';
 import { Alert, Badge, Button, Card, Field, Loading, Modal, Page, useAction, useApi, useForm } from '@/lib/ui';
@@ -30,7 +31,7 @@ export default function SettingsPage() {
       <div className="grid g2">
         <Card title="Company & billing rules" actions={isAdmin && <Button kind="primary" small busy={a.busy} onClick={() => a.run(async () => {
           const num = ['gst_rate', 'min_margin_pct', 'default_tds_pct', 'timesheet_due_day', 'escalate_after_days'];
-          await api('/settings', { method: 'PUT', body: Object.fromEntries(Object.entries(f.v).map(([k, v]) => [k, num.includes(k) ? Number(v) : k === 'invoice_next_seq' ? (v ? Number(v) : null) : v])) }); setSaved(true); reload(); })}>Save</Button>}>
+          await api('/settings', { method: 'PUT', body: Object.fromEntries(Object.entries(f.v).filter(([k]) => k !== 'einvoice_method' && k !== 'einvoice_auto_on_issue').map(([k, v]) => [k, num.includes(k) ? Number(v) : k === 'invoice_next_seq' ? (v ? Number(v) : null) : v])) }); setSaved(true); reload(); })}>Save</Button>}>
           <Alert>{a.error}</Alert>{saved && <Alert tone="good">Saved</Alert>}
           <div className="form">{FIELDS.map(([k, l, h]) => <Field key={k} label={l} hint={h}><input value={f.v[k] ?? ''} onChange={f.set(k)} disabled={!isAdmin} /></Field>)}
             <Field label="GST e-invoicing" hint="Prepare INV-01 JSON for the IRP and print the IRN and QR on invoices"><select value={f.v.einvoice_enabled ?? 'yes'} onChange={f.set('einvoice_enabled')} disabled={!isAdmin}>
@@ -107,27 +108,48 @@ function InvoiceTemplates({ canEdit }: { canEdit: boolean }) {
   );
 }
 
-/** Live connection to the e-invoice system: status, test, and whether to register on issue. */
+/** How e-invoices are registered: portal upload (free, the default) or the API connection. */
 function EInvoiceConnection({ canEdit }: { canEdit: boolean }) {
   const { data: c, reload } = useApi<any>('/einvoice/connection');
   const t = useAction();
   const [result, setResult] = useState<string | null>(null);
   if (!c) return null;
-  const ENV = [['EINV_MODE', 'sandbox while testing, then live'], ['EINV_BASE_URL', 'API address from your GSP (or the IRP)'], ['EINV_CLIENT_ID', 'from the GSP / e-invoice portal'], ['EINV_CLIENT_SECRET', ''], ['EINV_USERNAME', 'API user created on the e-invoice portal'], ['EINV_PASSWORD', ''], ['EINV_PUBLIC_KEY_FILE', 'the portal\'s public key (.pem)']];
+  const api_ = c.method === 'api';
+  const setMethod = (m: string) => t.run(async () => { setResult(null); await api('/settings', { method: 'PUT', body: { einvoice_method: m } }); reload(); });
+  const ENV = [['EINV_MODE', 'sandbox while testing, then live'], ['EINV_BASE_URL', 'API address from your GSP or the IRP'], ['EINV_CLIENT_ID', 'from the GSP / e-invoice portal'], ['EINV_CLIENT_SECRET', ''], ['EINV_USERNAME', 'API user created on the e-invoice portal'], ['EINV_PASSWORD', ''], ['EINV_PUBLIC_KEY_FILE', 'the portal\'s public key (.pem)']];
+  const connection = <>
+    {c.configured ? <>
+      <p className="small" style={{ marginTop: 0 }}><Badge tone={c.mode === 'live' ? 'green' : 'amber'}>{c.mode === 'live' ? 'Live' : 'Sandbox'}</Badge> GSTIN <span className="mono">{c.gstin}</span> · user <span className="mono">{c.username}</span> · <span className="mono">{c.base_url}</span></p>
+      <Button small busy={t.busy} onClick={() => t.run(async () => { setResult(null); const r = await api('/einvoice/connection/test', { method: 'POST' }); setResult(`Signed in as ${c.username} for GSTIN ${r.gstin}. Session valid until ${new Date(r.token_valid_until).toLocaleTimeString('en-IN')}.`); reload(); })}>Test connection</Button>
+    </> : <>
+      <p className="small" style={{ marginTop: 0 }}>To register invoices from the app later (after moving to a server with a fixed IP, or if volumes grow), get API access through Clear IRP / Cygnet IRP or a GSP, add these to <span className="mono">.env</span> and restart:</p>
+      <table className="t"><tbody>{ENV.map(([k, h]) => <tr key={k}><td className="mono small">{k}</td><td className="small muted">{h}</td><td>{c.missing.includes(k) ? <Badge tone="gray">missing</Badge> : <Badge tone="green">set</Badge>}</td></tr>)}</tbody></table>
+    </>}
+  </>;
   return (
-    <Card title={<span className="row" style={{ gap: 8 }}>GST e-invoice connection {c.configured ? <Badge tone={c.mode === 'live' ? 'green' : 'amber'}>{c.mode === 'live' ? 'Live' : 'Sandbox'}</Badge> : <Badge tone="gray">Not set up</Badge>}</span>}
-      actions={c.configured && <Button small busy={t.busy} onClick={() => t.run(async () => { setResult(null); const r = await api('/einvoice/connection/test', { method: 'POST' }); setResult(`Signed in as ${c.username} for GSTIN ${r.gstin}. Session valid until ${new Date(r.token_valid_until).toLocaleTimeString('en-IN')}.`); reload(); })}>Test connection</Button>}>
+    <Card title={<span className="row" style={{ gap: 8 }}>GST e-invoicing method <Badge tone={api_ ? 'blue' : 'green'}>{api_ ? 'API connection' : 'Portal upload · free'}</Badge></span>}>
       <Alert>{t.error}</Alert><Alert tone="good">{result}</Alert>
-      {c.configured ? <>
-        <p className="small" style={{ marginTop: 0 }}>Invoices are registered on the IRP from the app: <b>Generate IRN</b> on an invoice, or several at once from the Invoices list. GSTIN <span className="mono">{c.gstin}</span> · user <span className="mono">{c.username}</span> · <span className="mono">{c.base_url}</span></p>
+      <Field label="Register IRNs by" hint={c.configured ? 'Switch any time; nothing else changes' : 'The API connection can be chosen once it is set up (below)'}>
+        <select value={c.method} disabled={!canEdit || t.busy} onChange={(ev) => setMethod(ev.target.value)}>
+          <option value="portal">Portal upload: download JSON, upload on the IRP, import the result (free)</option>
+          <option value="api" disabled={!c.configured}>API connection: register from the app{c.configured ? '' : ' (not set up)'}</option>
+        </select></Field>
+      {!api_ ? <>
+        <p className="small" style={{ margin: '4px 0 6px' }}><b>Each month, before sending invoices to clients:</b></p>
+        <ol className="small" style={{ margin: 0, paddingLeft: 18, lineHeight: 1.7 }}>
+          <li>Issue the month's invoices.</li>
+          <li><Link href="/invoices">Invoices</Link>: tick the ones not registered and click <b>Download e-invoice JSON</b> (one file for all).</li>
+          <li>On <span className="mono">einvoice1.gst.gov.in</span>: <b>e-Invoice → Bulk Upload</b>, upload the file, then download the result.</li>
+          <li>Back on Invoices: <b>Import IRP response</b> with that file. IRNs and QR codes are saved and print on the invoices.</li>
+        </ol>
+        <details style={{ marginTop: 12 }}><summary className="small muted" style={{ cursor: 'pointer' }}>API connection (optional, for later){c.configured ? ' · set up' : ''}</summary><div style={{ marginTop: 8 }}>{connection}</div></details>
+      </> : <>
+        <p className="small" style={{ marginTop: 4 }}>Invoices are registered on the IRP from the app: <b>Generate IRN</b> on an invoice, or several at once from the Invoices list. The portal upload stays available on each invoice under <b>Manual…</b>.</p>
+        {connection}
         <Field label="When an invoice is issued" hint="If registering fails, the invoice stays issued and you can retry from it">
           <select value={c.auto_on_issue ? 'yes' : 'no'} disabled={!canEdit} onChange={(ev) => t.run(async () => { await api('/settings', { method: 'PUT', body: { einvoice_auto_on_issue: ev.target.value } }); reload(); })}>
             <option value="no">Register the IRN when I click Generate IRN</option><option value="yes">Register the IRN automatically</option></select></Field>
         {c.mode !== 'live' && <p className="small muted" style={{ marginBottom: 0 }}>Sandbox IRNs are for testing only. When testing is done, set <span className="mono">EINV_MODE=live</span> with your production details and restart.</p>}
-      </> : <>
-        <p className="small" style={{ marginTop: 0 }}>Register invoices on the IRP straight from the app instead of uploading files. Get API access through a GSP (e-invoice portal → API Registration → Create API User → Through GSP), then add these to the <span className="mono">.env</span> file and restart:</p>
-        <table className="t"><tbody>{ENV.map(([k, h]) => <tr key={k}><td className="mono small">{k}</td><td className="small muted">{h}</td><td>{c.missing.includes(k) ? <Badge tone="gray">missing</Badge> : <Badge tone="green">set</Badge>}</td></tr>)}</tbody></table>
-        <p className="small muted" style={{ marginBottom: 0 }}>Until then, use Download e-invoice JSON and Import IRP response.</p>
       </>}
     </Card>
   );

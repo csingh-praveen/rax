@@ -25,6 +25,9 @@ export function irpConfigured() {
   return !!(c.mode && c.baseUrl && c.clientId && c.clientSecret && c.username && c.password && (c.publicKey || c.publicKeyFile));
 }
 
+/** The connection is used only when Settings → e-invoice method is "API"; the free portal upload is the default. */
+export async function irpActive() { return irpConfigured() && (await getSettings() as any).einvoice_method === 'api'; }
+
 /** What the Settings page shows (never the secrets). */
 export async function irpStatus() {
   const c = e();
@@ -32,7 +35,7 @@ export async function irpStatus() {
     !c.mode && 'EINV_MODE', !c.baseUrl && 'EINV_BASE_URL', !c.clientId && 'EINV_CLIENT_ID', !c.clientSecret && 'EINV_CLIENT_SECRET',
     !c.username && 'EINV_USERNAME', !c.password && 'EINV_PASSWORD', !(c.publicKey || c.publicKeyFile) && 'EINV_PUBLIC_KEY_FILE',
   ].filter(Boolean) as string[];
-  return { configured: missing.length === 0, missing, mode: c.mode || null, base_url: c.baseUrl || null, gstin: await gstin(), username: c.username || null,
+  return { configured: missing.length === 0, active: missing.length === 0 && (await getSettings() as any).einvoice_method === 'api', missing, mode: c.mode || null, base_url: c.baseUrl || null, gstin: await gstin(), username: c.username || null,
     token_valid_until: session && session.expires > Date.now() ? new Date(session.expires).toISOString() : null };
 }
 

@@ -4,6 +4,7 @@ import { q, one, insert, update } from '../db/index.js';
 import { checkPassword, hashPassword, signUser, roles } from '../lib/auth.js';
 import { getSettings, saveSettings } from '../lib/settings.js';
 import { integrationStatus } from '../config.js';
+import { irpConfigured } from '../lib/irp.js';
 import { TEMPLATES } from '../lib/messaging.js';
 import { runDueJobs, runDailyIfDue } from '../lib/jobs.js';
 
@@ -34,7 +35,10 @@ export default async function coreRoutes(app: FastifyInstance) {
 
   app.get('/system/errors', { preHandler: roles() }, async () => (await import('../lib/errlog.js')).recentErrors());
   app.get('/settings', async () => ({ company: await getSettings(), integrations: integrationStatus(), templates: Object.entries(TEMPLATES).map(([k, t]) => ({ key: k, whatsapp_template: t.wa, text: t.text })) }));
-  app.put('/settings', { preHandler: roles() }, async (req) => {
+  app.put('/settings', { preHandler: roles() }, async (req, reply) => {
+    const m = (req.body as any)?.einvoice_method;
+    if (m !== undefined && m !== 'portal' && m !== 'api') return reply.code(400).send({ error: 'e-Invoice method is "portal" or "api"' });
+    if (m === 'api' && !irpConfigured()) return reply.code(400).send({ error: 'The e-invoice API connection is not set up yet: add the EINV_… values to .env and restart, then switch.' });
     await protectBeforeMasterUpdate('settings', null, req.body as any); // issued invoices keep the company and bank details they were sent with
     return saveSettings(req.body as any);
   });

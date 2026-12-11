@@ -31,7 +31,7 @@ export default function InvoicesPage() {
   const a = useAction();
   const settings = useApi('/settings');
   const einvOn = settings.data ? settings.data.company.einvoice_enabled !== 'no' : false;
-  const einvApi = !!settings.data?.integrations?.einvoiceApi;
+  const einvApi = !!settings.data?.integrations?.einvoiceApi && settings.data?.company?.einvoice_method === 'api';
   const [genResult, setGenResult] = useState<any>(null);
   const [sel, setSel] = useState<number[]>([]);
   const [problems, setProblems] = useState<any[] | null>(null);
@@ -66,7 +66,7 @@ export default function InvoicesPage() {
         </span></div></Alert>}
       {einvOn && pending.length > 0 && <Alert tone="info">
         <div className="spread" style={{ gap: 12 }}>
- <span><b>{pending.length}</b> issued invoice{pending.length > 1 ? 's are' : ' is'} not registered for GST e-invoicing yet. Tick them below (the box at the top of the e-invoice column ticks them all) and {einvApi ? 'generate their IRNs in one go.' : 'download one JSON for the IRP bulk upload.'}</span>
+ <span><b>{pending.length}</b> issued invoice{pending.length > 1 ? 's are' : ' is'} not registered for GST e-invoicing yet. Tick them below (the box at the top of the e-invoice column ticks them all) and {einvApi ? 'generate their IRNs in one go.' : <>download one JSON, upload it on <span className="mono">einvoice1.gst.gov.in</span> (e-Invoice → Bulk Upload), then bring the result back with <b>Import IRP response</b>.</>}</span>
           <span className="row" style={{ gap: 6 }}>
             {einvApi && <Button small kind="primary" disabled={!sel.length} busy={ex.busy} onClick={() => ex.run(async () => {
               setProblems(null); setNote(null); setGenResult(null);
