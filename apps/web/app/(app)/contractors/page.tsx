@@ -1,8 +1,9 @@
 'use client';
 import { Suspense, useEffect, useState } from 'react';
 import Link from 'next/link';
+import { KycDocuments } from '@/components/KycDocuments';
 import { useSearchParams } from 'next/navigation';
-import { api } from '@/lib/api';
+import { getUser, api } from '@/lib/api';
 import { Alert, Badge, Button, Card, Empty, Field, Loading, Modal, Page, date, rate, useAction, useApi, useForm } from '@/lib/ui';
 import { useTable } from '@/lib/table';
 
@@ -50,7 +51,8 @@ function Contractors() {
                   <td className="n" style={{ color: pl.margin_pct < 15 ? 'var(--bad)' : undefined }}>{pl.margin_pct}%</td>
                   <td className="small">{pl.approver ?? <span style={{ color: 'var(--warn)' }}>not set</span>}</td>
                   <td><details><summary className="small">{done}/{CHECKS.length} done</summary>
-                    <div className="stack" style={{ gap: 4, marginTop: 6 }}>{CHECKS.map(([k, l]) => <label key={k} className="row small"><input type="checkbox" checked={!!pl.onboarding?.[k]} onChange={() => toggle(pl, k)} />{l}</label>)}</div></details></td>
+                    <div className="stack" style={{ gap: 4, marginTop: 6 }}>{CHECKS.map(([k, l]) => <label key={k} className="row small"><input type="checkbox" checked={!!pl.onboarding?.[k]} onChange={() => toggle(pl, k)} />{l}</label>)}</div></details>
+                    <Link className="small" href={`/talent/${pl.person_id}?tab=kyc`} title="ID, address and education documents">{pl.kyc_docs ? `${pl.kyc_docs} document${pl.kyc_docs > 1 ? 's' : ''}` : <span style={{ color: 'var(--warn)' }}>no documents</span>}</Link></td>
                   <td><Badge>{pl.status}</Badge><div className="small muted">{pl.payout_policy.replace(/_/g, ' ')}</div></td>
                   <td><Button small onClick={() => setEdit(pl)}>Edit</Button></td>
                 </tr>);
@@ -65,6 +67,7 @@ function Contractors() {
 }
 
 function PlacementForm({ submissionId, placement, onClose, onSaved }: { submissionId?: number; placement?: any; onClose: () => void; onSaved: () => void }) {
+  const canKyc = ['admin', 'hr_ops', 'account_manager', 'finance'].includes(getUser()?.role ?? '');
   const [ctx, setCtx] = useState<any>(null);
   const f = useForm<any>({ start_date: '', end_date: '', bill_rate: '', pay_rate: '', rate_unit: 'month', approver_contact_id: '', payout_policy: '', tds_pct: '10', role_title: '', ...(placement ?? {}) });
   const a = useAction();
@@ -99,6 +102,9 @@ function PlacementForm({ submissionId, placement, onClose, onSaved }: { submissi
           <Field label="Payout policy"><select value={f.v.payout_policy ?? ''} onChange={f.set('payout_policy')}><option value="">From contract</option><option value="fixed_date">Fixed date</option><option value="pay_when_paid">Pay when client pays</option></select></Field>
           {placement && <Field label="Status"><select value={f.v.status} onChange={f.set('status')}><option value="upcoming">Upcoming</option><option value="active">Active</option><option value="ended">Ended</option></select></Field>}
         </div>)}
+      {(placement?.person_id ?? ctx?.sub?.person_id) && canKyc && <details className="kyc-section" open={!placement}>
+        <summary><b>ID, address &amp; education documents</b> <span className="small muted">Aadhaar, PAN, passport, certificates · saved as soon as uploaded</span></summary>
+        <div style={{ marginTop: 10 }}><KycDocuments personId={placement?.person_id ?? ctx.sub.person_id} name={placement?.full_name ?? ctx?.sub?.full_name} compact /></div></details>}
       <div className="modal-foot"><Button onClick={onClose}>Cancel</Button><Button kind="primary" busy={a.busy} disabled={!f.v.start_date || !f.v.pay_rate} onClick={save}>{placement ? 'Save' : 'Create placement'}</Button></div>
     </Modal>
   );

@@ -1,7 +1,9 @@
 'use client';
+import { KycDocuments } from './KycDocuments';
 import { useEffect, useRef, useState } from 'react';
 import Link from 'next/link';
 import { api } from '@/lib/api';
+import { getUser } from '@/lib/api';
 import { Alert, Badge, Button, Field, Modal, inr, rate, useAction, useForm } from '@/lib/ui';
 
 /** Type a name, pick a person. Shows where they are already working so nobody is double-booked by accident. */
@@ -66,6 +68,8 @@ function rowFromPool(item: any, key: number, contractStart: string, approver: st
 export function ContractForm({ clientId, clientName, contract, defaults, placements = [], contacts = [], selected = [], preselect = [], onClose, onSaved }: {
   clientId: number; clientName?: string; contract?: any; defaults?: any; placements?: any[]; contacts?: any[]; selected?: any[]; preselect?: number[]; onClose: () => void; onSaved: (c: any) => void;
 }) {
+  const canKyc = ['admin', 'hr_ops', 'account_manager', 'finance'].includes(getUser()?.role ?? '');
+  const [kycFor, setKycFor] = useState<{ id: number; name: string } | null>(null);
   const f = useForm<any>({ name: '', billing_model: 'monthly', po_number: '', ot_multiplier: '1.5', start_date: '', end_date: '', msa_expiry: '', payout_policy: 'fixed_date', paid_leave_per_month: '', leave_carry_forward: true, leave_carry_max: '', ...(contract ?? defaults ?? {}) });
   const [edits, setEdits] = useState<Record<number, any>>({});
   const setEdit = (id: number, patch: any) => setEdits((e) => ({ ...e, [id]: { ...(e[id] ?? {}), ...patch } }));
@@ -124,7 +128,8 @@ export function ContractForm({ clientId, clientName, contract, defaults, placeme
           const v = (k: string) => (k in e ? e[k] : k === 'leave_opening_month' ? (p[k] ? String(p[k]).slice(0, 7) : '') : p[k] ?? '');
           return <div key={p.id} className={`cp-row${off ? ' off' : ''}`} style={{ flexWrap: 'wrap' }}>
             <div className="spread" style={{ width: '100%' }}><div><Link href={`/talent/${p.person_id}`} target="_blank"><b>{p.full_name}</b></Link> <span className="small muted">{p.role_title} · {rate(p.bill_rate, p.rate_unit)}{p.end_date ? ` · until ${p.end_date}` : ''}</span> <Badge>{p.status}</Badge></div>
-              <Button small kind="ghost" onClick={() => setUnlink((u) => (off ? u.filter((x) => x !== p.id) : [...u, p.id]))}>{off ? 'Keep' : 'Take off this contract'}</Button></div>
+              <span className="row" style={{ gap: 4 }}>{canKyc && <Button small kind="ghost" title="Aadhaar, PAN, address proof, certificates" onClick={() => setKycFor({ id: p.person_id, name: p.full_name })}>ID documents</Button>}
+              <Button small kind="ghost" onClick={() => setUnlink((u) => (off ? u.filter((x) => x !== p.id) : [...u, p.id]))}>{off ? 'Keep' : 'Take off this contract'}</Button></span></div>
             {!off && <div className="form" style={{ gridTemplateColumns: 'repeat(4, minmax(0, 1fr))', width: '100%', marginTop: 6 }}>
               <Field label="Date of joining"><input type="date" value={v('start_date')} onChange={(ev) => setEdit(p.id, { start_date: ev.target.value })} /></Field>
               <Field label="Client's employee ID"><input value={v('client_employee_ref')} onChange={(ev) => setEdit(p.id, { client_employee_ref: ev.target.value })} placeholder="if the client gave one" /></Field>
@@ -142,7 +147,8 @@ export function ContractForm({ clientId, clientName, contract, defaults, placeme
           return <div key={r.key} className="cp-new">
             <div className="spread"><div><b>{r.person.full_name}</b> {r.submission_id && <Badge tone="green">{`selected for ${r.requirement}`}</Badge>} <span className="small muted">{[r.person.current_designation, r.person.email].filter(Boolean).join(' · ')}</span>
               {r.person.placements?.length > 0 && <div className="small" style={{ color: 'var(--warn)' }}>Already on assignment at {r.person.placements.map((x: any) => `${x.client} (${x.role_title})`).join(', ')}</div>}</div>
-              <Button small kind="ghost" onClick={() => setRows((rs) => rs.filter((x) => x.key !== r.key))}>Remove</Button></div>
+              <span className="row" style={{ gap: 4 }}>{canKyc && <Button small kind="ghost" title="Aadhaar, PAN, address proof, certificates" onClick={() => setKycFor({ id: r.person.id, name: r.person.full_name })}>ID documents</Button>}
+              <Button small kind="ghost" onClick={() => setRows((rs) => rs.filter((x) => x.key !== r.key))}>Remove</Button></span></div>
             <div className="form" style={{ gridTemplateColumns: 'repeat(4, minmax(0, 1fr))', marginTop: 8 }}>
               <Field label="Role title" span={rateCards.length ? 2 : 2}><input value={r.role_title} onChange={(e) => setRow(r.key, { role_title: e.target.value })} placeholder="e.g. Oracle Fusion SCM Lead" /></Field>
               {rateCards.length > 0 && <Field label="From the rate card" span={2}><select value="" onChange={(e) => { const rc = rateCards.find((x) => String(x.id) === e.target.value); if (rc) setRow(r.key, { role_title: r.role_title || rc.role, bill_rate: String(rc.bill_rate), rate_unit: rc.unit === 'hour' ? 'hour' : 'month' }); }}>
@@ -175,6 +181,10 @@ export function ContractForm({ clientId, clientName, contract, defaults, placeme
         </div>
       </div>
       <div className="modal-foot"><Button onClick={onClose}>Cancel</Button><Button kind="primary" busy={a.busy} disabled={!f.v.name} onClick={save}>{contract ? 'Save contract' : 'Create contract'}{rows.length ? ` and add ${rows.length} contractor${rows.length > 1 ? 's' : ''}` : ''}</Button></div>
+      {kycFor && <Modal title={`ID & certificates: ${kycFor.name}`} onClose={() => setKycFor(null)}>
+        <p className="small muted" style={{ marginTop: 0 }}>Documents are saved to {kycFor.name}'s profile as soon as they are uploaded, and stay with them on later contracts.</p>
+        <KycDocuments personId={kycFor.id} name={kycFor.name} compact />
+        <div className="modal-foot"><Button kind="primary" onClick={() => setKycFor(null)}>Done</Button></div></Modal>}
     </Modal>
   );
 }

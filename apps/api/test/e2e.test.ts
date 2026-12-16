@@ -1129,3 +1129,75 @@ test('e-invoice API: sign-in, generate IRN, duplicate, token refresh, fetch, can
     await irp.stop();
   }
 });
+
+test('contractor KYC documents: upload, checks, encryption, onboarding ticks, PAN, access control and log', async () => {
+  const pid = ctx.pl.person_id;
+  const { verhoeffOk } = await import('../src/lib/kyc.js');
+  // build a valid Aadhaar-format test number (Verhoeff check digit)
+  let aadhaar = '';
+  for (let d = 0; d < 10 && !aadhaar; d++) if (verhoeffOk(`23456789012${d}`)) aadhaar = `23456789012${d}`;
+  const pdf = Buffer.from('%PDF-1.4\n1 0 obj<<>>endobj\ntrailer<<>>\n%%EOF\n');
+  const png = Buffer.from('89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c4890000000d4944415478da63f8ffff3f0005fe02fe0dd4a2b70000000049454e44ae426082', 'hex');
+  const up = (fields: Record<string, string>, name: string, data: Buffer, t = token) => {
+    const m = multipart(fields, [{ name, data }]);
+    return app.inject({ method: 'POST', url: `/persons/${pid}/kyc`, payload: m.payload, headers: { ...H(t), ...m.headers } });
+  };
+  await call('PATCH', `/placements/${ctx.pl.id}`, { onboarding: { id_proof: false, pan: false } });
+  await db.q('UPDATE persons SET pan = NULL WHERE id = $1', [pid]);
+
+  // recruiters can't see or add identity documents
+  assert.equal((await call('GET', `/persons/${pid}/kyc`, undefined, recruiterToken)).status, 403);
+  assert.equal((await up({ kind: 'pan' }, 'pan.pdf', pdf, recruiterToken)).statusCode, 403);
+  // wrong file type, bad numbers
+  assert.match((await up({ kind: 'aadhaar' }, 'aadhaar.exe', Buffer.from('MZ\x90\x00binary'))).json().error, /PDF or a photo/);
+  assert.match((await up({ kind: 'aadhaar', number: '1234 5678 9012' }, 'a.pdf', pdf)).json().error, /not a valid Aadhaar/);
+  assert.match((await up({ kind: 'pan', number: 'ABC123' }, 'p.pdf', pdf)).json().error, /ABCDE1234F/);
+  assert.match((await up({ kind: 'nonsense' }, 'p.pdf', pdf)).json().error, /type of document/);
+
+  // Aadhaar: number kept encrypted, shown masked; ID proof ticked on the placement
+  const a = await up({ kind: 'aadhaar', number: aadhaar.replace(/(\d{4})(?=\d)/g, '$1 '), title: 'Aadhaar (front and back)' }, 'My Aadhaar.pdf', pdf);
+  assert.equal(a.statusCode, 200, a.body);
+  assert.equal(a.json().doc_number_masked, `XXXX XXXX ${aadhaar.slice(-4)}`);
+  assert.equal(JSON.stringify(a.json()).includes(aadhaar), false);
+  const row = (await db.q('SELECT * FROM person_kyc_documents WHERE id = $1', [a.json().id]))[0];
+  assert.equal(row.doc_number_enc.includes(aadhaar), false);
+  assert.equal(row.storage_path.includes('Aadhaar'), false); // no personal details in the stored file name
+  const fs = await import('node:fs/promises'); const path = await import('node:path');
+  const raw = await fs.readFile(path.join(process.env.STORAGE_DIR ?? '/tmp/rax-test-store', row.storage_path)).catch(async () => fs.readFile(path.join((await import('../src/config.js')).config.storageDir, row.storage_path)));
+  assert.notEqual(raw.subarray(0, 5).toString(), '%PDF-'); // encrypted at rest
+  assert.equal((await call('GET', '/placements?status=active')).body.find((p: any) => p.id === ctx.pl.id)?.onboarding.id_proof, true);
+
+  // PAN: fills the profile PAN used for TDS, ticks PAN
+  const p = await up({ kind: 'pan', number: 'abcpk1234q' }, 'pan.png', png);
+  assert.equal(p.json().doc_number_masked, 'ABCPK1234Q');
+  assert.equal((await db.q('SELECT pan FROM persons WHERE id = $1', [pid]))[0].pan, 'ABCPK1234Q');
+  const pl = (await call('GET', '/placements?status=active')).body.find((x: any) => x.id === ctx.pl.id);
+  assert.equal(pl.onboarding.pan, true); assert.equal(pl.kyc_docs, 2);
+  // a different PAN is flagged, not overwritten
+  const p2 = await up({ kind: 'pan', number: 'ZZZPK9999Z' }, 'pan2.pdf', pdf);
+  assert.match(p2.json().note, /differs/);
+  assert.equal((await db.q('SELECT pan FROM persons WHERE id = $1', [pid]))[0].pan, 'ABCPK1234Q');
+  // education certificate, any number of them
+  const e = await up({ kind: 'education', title: 'B.Tech degree' }, 'degree.pdf', pdf);
+  assert.equal(e.statusCode, 200);
+
+  // list: summary of what's on file; no secrets in the listing
+  const list = (await call('GET', `/persons/${pid}/kyc`)).body;
+  assert.equal(list.documents.length, 4);
+  assert.deepEqual([list.summary.id_proof, list.summary.address_proof, list.summary.pan, list.summary.education], [true, true, true, true]);
+  assert.equal(JSON.stringify(list).includes('storage_path'), false); assert.equal(JSON.stringify(list).includes('doc_number_enc'), false);
+
+  // view/download gives back the original file; full number on request; all logged
+  const file = await app.inject({ method: 'GET', url: `/persons/${pid}/kyc/${a.json().id}/file?download=1`, headers: H() });
+  assert.equal(file.statusCode, 200); assert.equal(file.headers['content-type'], 'application/pdf'); assert.ok(file.rawPayload.equals(pdf));
+  assert.match(String(file.headers['content-disposition']), /attachment; filename="My Aadhaar.pdf"/);
+  assert.equal((await call('GET', `/persons/${pid}/kyc/${a.json().id}/number`)).body.number, aadhaar);
+  // verify, edit, delete
+  assert.ok((await call('PATCH', `/persons/${pid}/kyc/${e.json().id}`, { verified: true })).body.verified_at);
+  assert.match((await call('PATCH', `/persons/${pid}/kyc/${a.json().id}`, { number: '999' })).body.error, /12 digits/);
+  assert.equal((await call('DELETE', `/persons/${pid}/kyc/${p2.json().id}`)).body.ok, true);
+  const log = (await call('GET', `/persons/${pid}/kyc-log`)).body.map((x: any) => x.action);
+  for (const act of ['upload', 'download', 'reveal_number', 'verify', 'delete']) assert.ok(log.includes(act), act);
+  // another person's document can't be reached through this person
+  assert.equal((await call('GET', `/persons/${pid + 99999}/kyc/${a.json().id}/file`)).status, 404);
+});

@@ -606,3 +606,11 @@ input.check-all { width: 15px; height: 15px; cursor: pointer; vertical-align: mi
 .menu-details > summary::-webkit-details-marker { display: none; }
 .menu-details:not([open]) > .menu { display: none; }
 .nowrap { white-space: nowrap; }
+/* contractor documents: drop zone */
+.kyc-drop { border: 1.5px dashed var(--line); border-radius: 12px; padding: 12px 14px; background: var(--panel-2, rgba(0,0,0,.015)); transition: border-color .15s, background .15s; }
+.kyc-drop.over { border-color: var(--accent); background: color-mix(in srgb, var(--accent) 6%, transparent); }
+button.link { background: none; border: 0; padding: 0; color: var(--accent); cursor: pointer; font: inherit; }
+button.link:hover { text-decoration: underline; }
+.kyc-list { border: 1px solid var(--line); border-radius: 10px; overflow: hidden; }
+.kyc-item { padding: 10px 12px; }
+.kyc-item + .kyc-item { border-top: 1px solid var(--line); }

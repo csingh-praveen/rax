@@ -30,6 +30,7 @@ export async function deletePersons(ids: number[], opts: { userId?: number; reas
   // a candidate who asked to be removed: keep no name, not even the file name (it often carries the name)
   const anonymous = /asked to be removed/i.test(opts.reason ?? '');
   const versions = await q(`SELECT file_path FROM resume_versions WHERE person_id = ANY($1) AND file_path IS NOT NULL`, [okIds]);
+  const kyc = await q(`SELECT storage_path FROM person_kyc_documents WHERE person_id = ANY($1)`, [okIds]); // ID proofs etc. go with the person
   const client = await pool.connect();
   try {
     await client.query('BEGIN');
@@ -44,7 +45,7 @@ export async function deletePersons(ids: number[], opts: { userId?: number; reas
   } catch (e) { await client.query('ROLLBACK'); throw e; } finally { client.release(); }
   // the files themselves, once the records are gone (a file shared with another document is kept)
   let removed = 0;
-  for (const f of [...docs.map((d) => d.storage_path), ...versions.map((v) => v.file_path)]) {
+  for (const f of [...docs.map((d) => d.storage_path), ...versions.map((v) => v.file_path), ...kyc.map((k) => k.storage_path)]) {
     if (!f) continue;
     const still = await q(`SELECT 1 FROM documents WHERE storage_path = $1 UNION ALL SELECT 1 FROM resume_versions WHERE file_path = $1 LIMIT 1`, [f]);
     if (still.length) continue;

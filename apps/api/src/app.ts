@@ -1,3 +1,4 @@
+import kycRoutes from './routes/kyc.js';
 import Fastify from 'fastify';
 import cors from '@fastify/cors';
 import { aiContext } from './lib/aiUsage.js';
@@ -40,5 +41,6 @@ export async function buildApp() {
   await app.register(learningRoutes);
   await app.register(profileEditRoutes);
   await app.register(timesheetFormRoutes);
+  await app.register(kycRoutes);
   return app;
 }

@@ -1,6 +1,7 @@
 'use client';
 import { use, useState } from 'react';
 import Link from 'next/link';
+import { KycDocuments } from '@/components/KycDocuments';
 import { useRouter } from 'next/navigation';
 import { api, fileUrl, getUser, downloadUrl, originalResume } from '@/lib/api';
 import { Alert, Badge, Button, Card, Empty, Field, Loading, Modal, Page, Tabs, date, dateTime, rate, useAction, useApi, useForm } from '@/lib/ui';
@@ -14,7 +15,7 @@ export default function PersonDetail({ params }: { params: Promise<{ id: string 
   const { data, error, reload } = useApi(`/persons/${id}`);
   const msgs = useApi<any[]>(`/messages?person_id=${id}`);
   const reqs = useApi<any[]>('/requirements');
-  const [tab, setTab] = useState('profile');
+  const [tab, setTab] = useState(() => (typeof window !== 'undefined' && new URLSearchParams(window.location.search).get('tab')) || 'profile');
   const [review, setReview] = useState(false);
   const [bank, setBank] = useState(false);
   const [del, setDel] = useState(false);
@@ -39,7 +40,8 @@ export default function PersonDetail({ params }: { params: Promise<{ id: string 
       {del && <DeleteProfiles ids={[Number(id)]} onClose={() => setDel(false)} onDone={(r) => { setDel(false); if (r.deleted) router.push('/talent'); }} />}
       <Alert>{a.error}</Alert>
       {p.needs_review && <Alert tone="warn">This profile was created automatically and needs a quick check. {data.documents.find((d: any) => d.error)?.error}</Alert>}
-      <Tabs value={tab} onChange={setTab} tabs={[{ id: 'profile', label: 'Profile' }, { id: 'docs', label: `Documents (${data.documents.length})` }, { id: 'work', label: `Submissions & assignments` }, { id: 'msgs', label: 'Messages' }]} />
+      <Tabs value={tab} onChange={setTab} tabs={[{ id: 'profile', label: 'Profile' }, { id: 'docs', label: `Documents (${data.documents.length})` }, { id: 'work', label: `Submissions & assignments` },
+        ...(['admin', 'hr_ops', 'account_manager', 'finance'].includes(user?.role ?? '') ? [{ id: 'kyc', label: 'ID & certificates' }] : []), { id: 'msgs', label: 'Messages' }]} />
       {tab === 'profile' && <LinkedInProfile data={data} onChanged={reload} canEdit={user?.role !== 'finance'}
         finance={['admin', 'finance', 'hr_ops'].includes(user?.role ?? '') && <div style={{ marginTop: 12 }}>
           <b className="small">Bank details</b><div className="small">{data.bank ? `${data.bank.account_name} · ${data.bank.account} · ${data.bank.ifsc}` : 'Not added'}</div>
@@ -67,6 +69,7 @@ export default function PersonDetail({ params }: { params: Promise<{ id: string 
             <tr key={pl.id}><td>{pl.role_title}<div className="small muted">{pl.client} · {date(pl.start_date)} – {date(pl.end_date)}</div></td><td className="n small">bill {rate(pl.bill_rate, pl.rate_unit)}<br />pay {rate(pl.pay_rate, pl.rate_unit)}</td><td><Badge>{pl.status}</Badge></td></tr>))}</tbody></table> : <Empty>No assignments</Empty>}</Card>
         </div>
       )}
+      {tab === 'kyc' && <Card title={<span>ID, address &amp; education documents <span className="small muted" style={{ fontWeight: 400 }}>Aadhaar, PAN, passport, address proof, degree and experience certificates</span></span>}><KycDocuments personId={Number(id)} name={p.full_name} /></Card>}
       {tab === 'msgs' && <Card pad={false}>{(msgs.data ?? []).length ? <table className="t"><tbody>{msgs.data!.map((m) => (
         <tr key={m.id}><td className="small">{dateTime(m.created_at)}</td><td><Badge tone="blue">{m.channel}</Badge></td><td className="small">{m.body}{m.reply && <div><b>Reply:</b> {m.reply}</div>}</td><td><Badge>{m.status}</Badge></td></tr>))}</tbody></table> : <Empty>No messages</Empty>}</Card>}
       {user?.role === 'admin' && <div style={{ marginTop: 24 }}><Button kind="danger" small onClick={() => confirm(`Erase ${p.full_name} and all their documents? This cannot be undone.`) && a.run(async () => { const r = await api(`/persons/${id}`, { method: 'DELETE' }); if (r.ok) router.push('/talent'); else throw new Error(r.error); })}>Erase person (data deletion request)</Button></div>}

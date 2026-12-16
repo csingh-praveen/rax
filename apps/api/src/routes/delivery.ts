@@ -41,7 +41,8 @@ export default async function deliveryRoutes(app: FastifyInstance) {
     const words = String(text ?? '').trim().split(/\s+/).filter(Boolean).slice(0, 6);
     for (const w of words) { params.push(`%${w}%`); const i = params.length; where.push(`(p.full_name ILIKE $${i} OR p.email ILIKE $${i} OR p.phone ILIKE $${i} OR c.name ILIKE $${i} OR pl.role_title ILIKE $${i} OR k.name ILIKE $${i} OR k.po_number ILIKE $${i})`); }
     return q(`SELECT pl.*, p.full_name, p.phone, p.email, c.name AS client, ct.name AS approver, k.name AS contract_name, k.po_number AS contract_po,
-        round(CASE WHEN pl.bill_rate > 0 THEN (pl.bill_rate - pl.pay_rate) / pl.bill_rate * 100 END, 1) AS margin_pct
+        round(CASE WHEN pl.bill_rate > 0 THEN (pl.bill_rate - pl.pay_rate) / pl.bill_rate * 100 END, 1) AS margin_pct,
+        (SELECT count(*)::int FROM person_kyc_documents kd WHERE kd.person_id = pl.person_id) AS kyc_docs
       FROM placements pl JOIN persons p ON p.id = pl.person_id JOIN clients c ON c.id = pl.client_id LEFT JOIN contacts ct ON ct.id = pl.approver_contact_id
       LEFT JOIN contracts k ON k.id = pl.contract_id
       ${where.length ? 'WHERE ' + where.join(' AND ') : ''} ORDER BY ${words.length ? `(lower(p.full_name) LIKE lower($${params.push(`${words[0]}%`)})) DESC, ` : ''}pl.status, p.full_name`, params);
