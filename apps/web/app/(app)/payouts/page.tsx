@@ -10,6 +10,7 @@ const lastMonth = () => { const d = new Date(); d.setDate(1); d.setMonth(d.getMo
 export default function PayoutsPage() {
   const { data, error, reload } = useApi<any[]>('/payouts');
   const t = useTable(data, { text: (p) => [p.full_name, p.client, p.invoice_number, p.status, p.reference],
+    persist: 'payouts', filters: { bank: { get: (p) => !!p.bank_last4, label: (v) => (v === 'true' ? 'Bank details on file' : 'Bank details missing') } },
     sorts: { name: (p) => p.full_name, client: (p) => p.client, period: (p) => p.period_start, gross: (p) => Number(p.gross), tds: (p) => Number(p.tds), net: (p) => Number(p.net), invoice: (p) => p.invoice_number, bank: (p) => (p.bank_last4 ? 1 : 0), status: (p) => p.status } });
   const [sel, setSel] = useState<number[]>([]);
   const [run, setRun] = useState(false);

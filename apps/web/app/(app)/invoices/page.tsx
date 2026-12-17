@@ -15,6 +15,7 @@ export default function InvoicesPage() {
   const router = useRouter();
   const { data, error, reload } = useApi<any[]>('/invoices');
   const t = useTable(data, { text: (i) => [i.number, i.client, ...(i.contractors ?? []), i.status, i.po_number, i.irn, i.einv_status],
+    persist: 'invoices', filters: { number: { get: (i) => i.number, kind: 'text' }, contractor: (i) => i.contractors ?? [], einv: (i) => i.einv_status ?? 'not registered' },
     sorts: { number: (i) => i.seq ?? i.number, client: (i) => i.client, contractor: (i) => (i.contractors ?? [])[0] ?? '', period: (i) => i.period_start, issued: (i) => i.issue_date, due: (i) => i.due_date, subtotal: (i) => Number(i.subtotal),
       gst: (i) => Number(i.cgst) + Number(i.sgst) + Number(i.igst), total: (i) => Number(i.total), outstanding: (i) => Number(i.outstanding), status: (i) => i.status, einv: (i) => i.einv_status ?? '' } });
   const ageing = useApi('/reports/ageing');

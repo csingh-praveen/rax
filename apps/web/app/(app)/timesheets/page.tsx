@@ -41,6 +41,7 @@ function TimesheetsList() {
   const [status, setStatus] = useState(init.status);
   const { data, error, reload } = useApi<any[]>(`/timesheets?period=${period}${status ? `&status=${status}` : ''}`, [period, status]);
   const tbl = useTable(data, { text: (x) => [x.full_name, x.role_title, x.client, x.status, x.approved_by], initialQ: init.q, initial: init.sort,
+    persist: 'timesheets', filters: { invoiced: { get: (x) => (x.invoice_id ? 'invoiced' : 'not invoiced'), kind: 'list' } },
     sorts: { name: (x) => x.full_name, client: (x) => x.client, qty: (x) => Number(x.rate_unit === 'hour' ? x.hours : x.days_worked), status: (x) => x.status, invoiced: (x) => (x.invoice_id ? 1 : 0) } });
   // keep month, status, search and sort in the address (and this tab) so Back, the breadcrumb or the sidebar return to the same list
   const nav = useNav();

@@ -11,6 +11,7 @@ export default function ClientsPage() {
   const [open, setOpen] = useState(false);
   useOpenFromUrl('new', () => setOpen(true));
   const t = useTable(data, { text: (c) => [c.name, c.code, c.legal_name, c.gstin, c.stage, c.account_manager, c.billing_city],
+    persist: 'clients',
     sorts: { name: (c) => c.name, stage: (c) => c.stage, gstin: (c) => c.gstin, am: (c) => c.account_manager, reqs: (c) => Number(c.open_requirements), contractors: (c) => Number(c.active_contractors), outstanding: (c) => Number(c.outstanding) } });
   return (
     <Page title="Clients & contracts" subtitle="Accounts, SPOCs, MSAs and rate cards" actions={<Button kind="primary" onClick={() => setOpen(true)}>New client</Button>}>

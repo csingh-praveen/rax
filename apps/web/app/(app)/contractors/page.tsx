@@ -17,7 +17,8 @@ function Contractors() {
   useEffect(() => { const t = setTimeout(() => setQ(text.trim()), 300); return () => clearTimeout(t); }, [text]);
   const qs = [status && `status=${status}`, q && `q=${encodeURIComponent(q)}`].filter(Boolean).join('&');
   const { data, error, reload } = useApi<any[]>(`/placements${qs ? `?${qs}` : ''}`, [status, q]);
-  const t = useTable(data, { text: () => [], sorts: { name: (p) => p.full_name, client: (p) => p.client, start: (p) => p.start_date, end: (p) => p.end_date,
+  const t = useTable(data, { text: () => [], persist: 'contractors', filters: { onboarding: { get: (p) => Object.values(p.onboarding ?? {}).filter(Boolean).length, kind: 'list', label: (v) => `${v} of 6 done` } },
+    sorts: { name: (p) => p.full_name, client: (p) => p.client, start: (p) => p.start_date, end: (p) => p.end_date,
     bill: (p) => (p.rate_unit === 'hour' ? Number(p.bill_rate) * 168 : Number(p.bill_rate)), pay: (p) => (p.rate_unit === 'hour' ? Number(p.pay_rate) * 168 : Number(p.pay_rate)),
     margin: (p) => Number(p.margin_pct), approver: (p) => p.approver, onboarding: (p) => Object.values(p.onboarding ?? {}).filter(Boolean).length, status: (p) => p.status } });
   const [newFor, setNewFor] = useState<string | null>(null);

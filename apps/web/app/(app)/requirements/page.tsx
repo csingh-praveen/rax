@@ -11,6 +11,7 @@ function Requirements() {
   const [status, setStatus] = useState('');
   const { data, error, reload } = useApi<any[]>(`/requirements${status ? `?status=${status}` : ''}`, [status]);
   const t = useTable(data, { text: (r) => [r.title, r.client, r.spoc, r.must_skills, r.nice_skills, r.work_mode, r.status, r.priority, (r.locations ?? []).map((l: any) => l.city)],
+    persist: 'requirements', filters: { priority: (r) => r.priority, exp: { get: (r) => r.exp_min, kind: 'range' } },
     sorts: { title: (r) => r.title, client: (r) => r.client, exp: (r) => r.exp_min, mode: (r) => r.work_mode, bill: (r) => (r.rate_unit === 'hour' ? Number(r.bill_rate) * 168 : Number(r.bill_rate)), pipeline: (r) => Number(r.pipeline), priority: (r) => ({ urgent: 0, high: 1, medium: 2, low: 3 } as any)[r.priority] ?? 9, status: (r) => r.status, opened: (r) => r.created_at } });
   const [open, setOpen] = useState(false);
   useEffect(() => { if (sp.get('new')) setOpen(true); }, [sp]);

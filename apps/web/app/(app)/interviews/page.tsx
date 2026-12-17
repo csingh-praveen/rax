@@ -10,6 +10,7 @@ export default function InterviewsPage() {
   const { data, error, reload } = useApi<any[]>('/interviews');
   const a = useAction();
   const t = useTable(data, { text: (i) => [i.full_name, i.phone, i.title, i.client, i.panel, i.round, i.mode, i.status, i.outcome],
+    persist: 'interviews',
     sorts: { when: (i) => i.start_at, name: (i) => i.full_name, client: (i) => i.client, status: (i) => i.status }, initial: ['when', 'asc'] });
   const groups = new Map<string, any[]>();
   for (const i of t.rows) groups.set(dayKey(i.start_at), [...(groups.get(dayKey(i.start_at)) ?? []), i]);
