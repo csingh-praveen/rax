@@ -1,3 +1,4 @@
+import offerRoutes from './routes/offers.js';
 import kycRoutes from './routes/kyc.js';
 import Fastify from 'fastify';
 import cors from '@fastify/cors';
@@ -42,5 +43,6 @@ export async function buildApp() {
   await app.register(profileEditRoutes);
   await app.register(timesheetFormRoutes);
   await app.register(kycRoutes);
+  await app.register(offerRoutes);
   return app;
 }

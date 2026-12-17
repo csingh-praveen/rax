@@ -1,11 +1,12 @@
 'use client';
 import { use, useEffect, useState } from 'react';
 import Link from 'next/link';
-import { api } from '@/lib/api';
+import { getUser, api } from '@/lib/api';
 import { Alert, Badge, Button, Card, Loading, Page, Tabs, inr, rate, years, useAction, useApi } from '@/lib/ui';
 import { useRouter } from 'next/navigation';
 import { RequirementForm } from '@/components/RequirementForm';
 import { SubmissionModal, STAGES } from '@/components/SubmissionModal';
+import { OfferLetterModal, OfferDownloads } from '@/components/OfferLetterModal';
 import { ExportResumes } from '@/components/ExportResumes';
 import { SearchStrings } from '@/components/SearchStrings';
 import { SearchPanel, criteriaFromRequirement } from '@/components/SearchPanel';
@@ -25,6 +26,8 @@ export default function RequirementDetail({ params }: { params: Promise<{ id: st
   const [subId, setSubId] = useState<number | null>(null);
   const [exporting, setExporting] = useState(false);
   const [assign, setAssign] = useState<number[] | null>(null);
+  const [offerFor, setOfferFor] = useState<number[] | null>(null);
+  const canOffer = ['admin', 'recruiter', 'account_manager', 'hr_ops'].includes(getUser()?.role ?? '');
   const [pq, setPq] = useState('');
   const router = useRouter();
   const act = useAction();
@@ -37,6 +40,7 @@ export default function RequirementDetail({ params }: { params: Promise<{ id: st
   const pwords = pq.toLowerCase().split(/\s+/).filter(Boolean);
   const pmatch = (s: any) => !pwords.length || pwords.every((w) => [s.full_name, s.headline, s.current_org, s.city, s.email, s.phone, s.stage].join(' ').toLowerCase().includes(w));
   const waiting = data.pipeline.filter((s: any) => ['selected', 'offered'].includes(s.stage) && !s.placement_id);
+  const toOffer = data.pipeline.filter((s: any) => s.stage === 'selected' && !(s.offer && ['issued', 'accepted'].includes(s.offer.status)));
   // on hold / delete: only while nobody is placed, no contract is attached and it is not filled
   const locked = r.status === 'filled' ? 'it is filled' : r.contract_id ? 'a contract is assigned to it' : data.pipeline.some((s: any) => s.placement_id) ? 'a contractor is placed on it' : null;
   const hold = (on: boolean) => act.run(async () => { await api(`/requirements/${id}/hold`, { body: { on } }); reload(); });
@@ -46,7 +50,7 @@ export default function RequirementDetail({ params }: { params: Promise<{ id: st
   };
   return (
     <Page title={r.title} subtitle={<><Link href={`/clients/${r.client_id}`}>{r.client}</Link> · SPOC {r.spoc ?? '—'} · {r.positions} position(s) · {rate(r.bill_rate, r.rate_unit)}{timing && <> · 🕒 {timing}</>}</>}
-      actions={<><Badge>{r.priority}</Badge><Badge>{r.status}</Badge>{waiting.length > 0 && <Button kind="primary" onClick={() => setAssign([])} title="Put the candidates the client selected on a contract">Assign {waiting.length} selected to contract</Button>}<Button onClick={() => setExporting(true)}>Export resumes (Word)</Button><Button onClick={() => setUpload(true)}>Upload resumes</Button><Button onClick={() => setEdit(true)}>Edit</Button>
+      actions={<><Badge>{r.priority}</Badge><Badge>{r.status}</Badge>{canOffer && toOffer.length > 0 && <Button kind="primary" onClick={() => setOfferFor(toOffer.map((s: any) => s.id))} title="Offer letters for the candidates at Selected">Issue offer letter{toOffer.length > 1 ? `s (${toOffer.length})` : ''}</Button>}{waiting.length > 0 && <Button kind={toOffer.length && canOffer ? undefined : 'primary'} onClick={() => setAssign([])} title="Put the candidates the client selected on a contract">Assign {waiting.length} selected to contract</Button>}<Button onClick={() => setExporting(true)}>Export resumes (Word)</Button><Button onClick={() => setUpload(true)}>Upload resumes</Button><Button onClick={() => setEdit(true)}>Edit</Button>
         {r.status === 'on_hold' ? <Button onClick={() => hold(false)} busy={act.busy}>Resume</Button> : <Button onClick={() => hold(true)} disabled={!!locked} title={locked ? `Cannot be put on hold: ${locked}` : 'Pause the search; resume any time'}>Put on hold</Button>}
         <Button kind="danger" onClick={remove} disabled={!!locked} title={locked ? `Cannot be deleted: ${locked}` : 'Delete this requirement'}>Delete</Button></>}>
       <Alert>{act.error}</Alert>
@@ -60,6 +64,7 @@ export default function RequirementDetail({ params }: { params: Promise<{ id: st
             return (
               <div key={stage} className="lane" onDragOver={(e) => e.preventDefault()} onDrop={(e) => { const s = data.pipeline.find((x: any) => x.id === Number(e.dataTransfer.getData('id'))); if (s && s.stage !== stage) move(s, stage); }}>
                 <div className="lane-head"><span>{stage.replace('_', ' ')}</span><span>{items.length}</span></div>
+                {stage === 'selected' && canOffer && toOffer.length > 0 && <button className="lane-action" onClick={() => setOfferFor(toOffer.map((s: any) => s.id))}>Offer letters →</button>}
                 {stage === 'selected' && waiting.length > 0 && <button className="lane-action" onClick={() => setAssign([])}>Assign to contract →</button>}
                 {items.map((s: any) => (
                   <div key={s.id} className="kcard" draggable onDragStart={(e) => e.dataTransfer.setData('id', String(s.id))} onClick={() => setSubId(s.id)}>
@@ -70,6 +75,8 @@ export default function RequirementDetail({ params }: { params: Promise<{ id: st
                     {s.offered_pay && <div className="small">Offer {inr(s.offered_pay)}/{s.pay_unit === 'hour' ? 'hr' : 'mo'} · <b style={{ color: s.margin_pct < 15 ? 'var(--bad)' : 'var(--good)' }}>{s.margin_pct}%</b></div>}
                     {s.interviews?.length > 0 && <div className="small"><Badge tone="violet">{s.interviews.length} interview(s)</Badge></div>}
                     {s.contract_name && <div className="small"><Badge tone="green">{`on ${s.contract_name}`}</Badge></div>}
+                    {s.offer && <div className="small offer-line" onClick={(e) => e.stopPropagation()}><span className="mono" title={`Offer letter ${s.offer.status}`}>{s.offer.ref_no.split('/').slice(-2).join('/')}</span> <Badge tone={s.offer.status === 'accepted' ? 'green' : s.offer.status === 'issued' ? 'blue' : 'gray'}>{s.offer.status}</Badge>{canOffer && <OfferDownloads id={s.offer.id} />}</div>}
+                    {canOffer && s.stage === 'selected' && !(s.offer && ['issued', 'accepted'].includes(s.offer.status)) && <button className="link small" onClick={(e) => { e.stopPropagation(); setOfferFor([s.id]); }}>Issue offer letter</button>}
                   </div>
                 ))}
               </div>
@@ -99,6 +106,7 @@ export default function RequirementDetail({ params }: { params: Promise<{ id: st
       {edit && <RequirementForm initial={r} onClose={() => setEdit(false)} onSaved={() => { setEdit(false); reload(); }} />}
       {upload && <UploadResumes requirementId={r.id} onClose={() => { setUpload(false); reload(); }} onDone={reload} />}
       {exporting && <ExportResumes requirement={r} pipeline={data.pipeline} onClose={() => setExporting(false)} onDone={reload} />}
+      {offerFor && <OfferLetterModal submissionIds={offerFor} onClose={() => setOfferFor(null)} onDone={reload} />}
       {sub && <SubmissionModal sub={sub} requirement={r} onClose={() => setSubId(null)} onChanged={reload} onAssign={() => { setSubId(null); setAssign([sub.id]); }} />}
       {assign && <AssignToContract requirement={r} preselect={assign.length ? assign : undefined} onClose={() => setAssign(null)} onDone={() => { setAssign(null); reload(); }} />}
     </Page>

@@ -28,6 +28,7 @@ export const NAV: NavGroup[] = [
     { href: '/talent', label: 'Talent database', icon: 'users', keywords: 'contractor database candidates profiles' },
     { href: '/roles', label: 'Browse by role', icon: 'grid' },
     { href: '/interviews', label: 'Interviews', icon: 'calendar', keywords: 'schedule reminders' },
+    { href: '/offers', label: 'Offer letters', icon: 'doc', roles: ['admin', 'recruiter', 'account_manager', 'hr_ops'], keywords: 'offer letter selected candidates ref' },
   ] },
   { key: 'data', label: 'Talent data', collapsible: true, items: [
     { href: '/imports', label: 'Imports & review', icon: 'upload', keywords: 'resumes upload folder' },

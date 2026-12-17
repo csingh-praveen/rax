@@ -1201,3 +1201,89 @@ test('contractor KYC documents: upload, checks, encryption, onboarding ticks, PA
   // another person's document can't be reached through this person
   assert.equal((await call('GET', `/persons/${pid + 99999}/kyc/${a.json().id}/file`)).status, 404);
 });
+
+test('offer letters: defaults, preview without a number, OFFER/<code>/BLR/<FY>/<n> per client, Word + PDF, revise, bulk, status', async () => {
+  // a client with its own code and starting number
+  const cl = (await call('POST', '/clients', { name: 'Offerco', code: 'OFC', offer_start_seq: 41, state_code: '29' })).body;
+  assert.equal(cl.offer_start_seq, 41, JSON.stringify(cl));
+  const nocode = (await call('POST', '/clients', { name: 'No Code Ltd', state_code: '29' })).body;
+  assert.equal((await call('PATCH', `/clients/${cl.id}`, { offer_start_seq: 0 })).status, 400);
+  const req = (await call('POST', '/requirements', { client_id: cl.id, title: 'Senior DevOps Engineer', jd_text: 'DevOps: AWS, Kubernetes. 6-10 years.', bill_rate: 220000, rate_unit: 'month',
+    work_mode: 'hybrid', locations: [{ city: 'Bengaluru' }], start_date: '2027-01-04', duration_months: 9 })).body;
+  const mk = async (name: string, email: string, pay: number | null, r = req) => {
+    const p = (await call('POST', '/persons', { full_name: name, email })).body;
+    const s = (await call('POST', '/submissions', { requirement_id: r.id, person_id: p.id })).body;
+    await call('PATCH', `/submissions/${s.id}`, { stage: 'selected', ...(pay ? { offered_pay: pay, pay_unit: 'month' } : {}) });
+    return s;
+  };
+  const s1 = await mk('Kavya Menon', 'kavya.m@test.in', 165000);
+  const s2 = await mk('Rohan Das', 'rohan.d@test.in', 160000);
+  const s3 = await mk('Low Margin', 'low.m@test.in', 215000);
+
+  // defaults from the candidate, requirement and client; the number shown is only provisional
+  const d = (await call('GET', `/submissions/${s1.id}/offer-defaults`)).body;
+  assert.equal(d.fields.full_name, 'Kavya Menon'); assert.equal(d.fields.first_name, 'Kavya');
+  assert.equal(d.fields.designation, 'Senior DevOps Engineer'); assert.equal(d.fields.client_name, 'Offerco');
+  assert.equal(d.fields.work_location, 'Hybrid – Bengaluru'); assert.equal(d.fields.term_months, 9);
+  assert.equal(d.fields.joining_date, '2027-01-04'); assert.equal(d.fields.monthly_fee, 165000);
+  const fy = (await import('../src/lib/accounting.js')).financialYear(new Date()).slice(2);
+  assert.equal(d.next_ref, `OFFER/OFC/BLR/${fy}/41`);
+  const fields = { ...d.fields, salutation: 'Ms.' };
+
+  // checks
+  assert.match((await call('POST', '/offers', { submission_id: s1.id, fields: { ...fields, salutation: '' } })).body.error, /Mr\., Ms\./);
+  assert.match((await call('POST', '/offers', { submission_id: s1.id, fields: { ...fields, monthly_fee: 0 } })).body.error, /monthly consulting fee/);
+  // a preview takes no number
+  const pv = await app.inject({ method: 'POST', url: '/offers/preview', payload: { submission_id: s1.id, fields, format: 'docx' }, headers: H() });
+  assert.equal(pv.statusCode, 200); assert.match(String(pv.headers['content-type']), /wordprocessingml/);
+  const JSZip = (await import('jszip')).default;
+  const pvText = (await (await JSZip.loadAsync(pv.rawPayload)).file('word/document.xml')!.async('string'));
+  assert.match(pvText, new RegExp(`OFFER/OFC/BLR/${fy}/41 \\(draft\\)`));
+
+  // issue: number 41, candidate moves to Offered, letter fully filled in
+  const o1 = (await call('POST', '/offers', { submission_id: s1.id, fields })).body;
+  assert.equal(o1.ref_no, `OFFER/OFC/BLR/${fy}/41`, JSON.stringify(o1)); assert.deepEqual(o1.unknown_placeholders, []);
+  assert.equal((await db.q('SELECT stage FROM submissions WHERE id = $1', [s1.id]))[0].stage, 'offered');
+  const docx = await app.inject({ method: 'GET', url: `/offers/${o1.id}/docx`, headers: H() });
+  assert.equal(docx.statusCode, 200); assert.match(String(docx.headers['content-disposition']), /Offer Letter OFFER-OFC-BLR-.*-41 Kavya Menon\.docx/);
+  const z = await JSZip.loadAsync(docx.rawPayload);
+  const text = (await z.file('word/document.xml')!.async('string')).replace(/<[^>]+>/g, '');
+  for (const want of ['Ms. Kavya Menon', 'Dear Kavya,', 'Senior DevOps Engineer', 'Offerco (initial deployment)', 'Hybrid – Bengaluru', '9 months, extendable', '4 January 2027', 'INR 1,65,000 per month', 'one (1) month’s notice', `OFFER/OFC/BLR/${fy}/41`])
+    assert.ok(text.includes(want), want);
+  assert.equal(/\[[^\]]+\]/.test(text), false, 'no placeholders left');
+  assert.ok((await z.file('word/footer1.xml')!.async('string')).includes(`OFFER/OFC/BLR/${fy}/41`));
+  assert.match(await z.file('[Content_Types].xml')!.async('string'), /wordprocessingml\.document\.main/); // a document, not a template
+  const pdf = await app.inject({ method: 'GET', url: `/offers/${o1.id}/pdf`, headers: H() });
+  if (pdf.statusCode === 200) assert.equal(pdf.rawPayload.subarray(0, 5).toString(), '%PDF-'); else assert.equal(pdf.statusCode, 503); // LibreOffice may be missing
+
+  // one live offer per candidate; revise keeps the number
+  assert.match((await call('POST', '/offers', { submission_id: s1.id, fields })).body.error, /already has offer letter/);
+  const rv = (await call('PUT', `/offers/${o1.id}`, { fields: { ...fields, monthly_fee: 170000 } })).body;
+  assert.equal(rv.ref_no, o1.ref_no); assert.ok(rv.revised_at);
+  assert.equal(Number((await db.q('SELECT offered_pay FROM submissions WHERE id = $1', [s1.id]))[0].offered_pay), 170000);
+
+  // bulk: the next numbers follow; a margin below the minimum is refused for a recruiter, the rest go through
+  const d2 = (await call('GET', `/submissions/${s2.id}/offer-defaults`)).body;
+  const d3 = (await call('GET', `/submissions/${s3.id}/offer-defaults`)).body;
+  const bulk = (await call('POST', '/offers/bulk', { items: [{ submission_id: s2.id, fields: { ...d2.fields, salutation: 'Mr.' } }, { submission_id: s3.id, fields: { ...d3.fields, salutation: 'Mx.' } }] }, recruiterToken)).body;
+  assert.deepEqual(bulk.done.map((x: any) => x.ref_no), [`OFFER/OFC/BLR/${fy}/42`]);
+  assert.match(bulk.failed[0].error, /Margin .* below/);
+  assert.equal((await db.q('SELECT stage FROM submissions WHERE id = $1', [s3.id]))[0].stage, 'selected'); // nothing changed for the refused one
+
+  // status: declined drops the candidate; reissuing is possible after that
+  assert.equal((await call('POST', `/offers/${o1.id}/status`, { status: 'declined', note: 'Took another offer' })).body.status, 'declined');
+  assert.equal((await db.q('SELECT stage FROM submissions WHERE id = $1', [s1.id]))[0].stage, 'dropped');
+  assert.match((await call('PUT', `/offers/${o1.id}`, { fields })).body.error, /only an issued letter/);
+  const list = (await call('GET', `/offers?requirement_id=${req.id}`)).body;
+  assert.equal(list.length, 2); assert.equal(Number(list.find((x: any) => x.id === o1.id).monthly_fee), 170000);
+
+  // a client without a code can't number letters
+  const req2 = (await call('POST', '/requirements', { client_id: nocode.id, title: 'Analyst', jd_text: 'Analyst', bill_rate: 100000, rate_unit: 'month' })).body;
+  const s4 = await mk('No Code Person', 'nc.p@test.in', 70000, req2);
+  const d4 = (await call('GET', `/submissions/${s4.id}/offer-defaults`)).body;
+  assert.equal(d4.next_ref, null); assert.match(d4.warnings[0], /no client code/);
+  assert.match((await call('POST', '/offers', { submission_id: s4.id, fields: { ...d4.fields, salutation: 'Mr.', joining_date: '2027-02-01' } })).body.error, /no client code/);
+  assert.equal((await db.q('SELECT stage FROM submissions WHERE id = $1', [s4.id]))[0].stage, 'selected'); // put back
+  // finance can't issue
+  assert.equal((await call('GET', `/offers`, undefined, await (async () => (await call('POST', '/auth/login', { email: 'finance@rax.local', password: 'x' })).body.token ?? 'bad')())).status >= 400, true);
+});

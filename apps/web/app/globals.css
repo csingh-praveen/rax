@@ -640,3 +640,5 @@ th.filtered { color: var(--accent); }
 .filter-chip button:hover { color: var(--ink); background: rgba(0,0,0,.06); }
 .filter-range { display: grid; grid-template-columns: 1fr auto 1fr; gap: 6px; align-items: center; }
 .filter-range input { min-width: 0; }
+.offer-line { display: flex; align-items: center; gap: 4px; flex-wrap: wrap; margin-top: 2px; }
+.offer-card { border: 1px solid var(--line); border-radius: 10px; }

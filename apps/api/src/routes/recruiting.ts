@@ -53,6 +53,7 @@ export default async function recruitingRoutes(app: FastifyInstance) {
     const r = await one(`SELECT r.*, c.name AS client, ct.name AS spoc, ct.email AS spoc_email FROM requirements r JOIN clients c ON c.id = r.client_id LEFT JOIN contacts ct ON ct.id = r.contact_id WHERE r.id = $1`, [id]);
     if (!r) return reply.code(404).send({ error: 'Requirement not found' });
     const pipeline = await q(`SELECT s.*, p.full_name, p.headline, p.current_org, p.total_exp_months, p.city, p.work_mode, p.phone, p.email,
+      (SELECT json_build_object('id', o.id, 'ref_no', o.ref_no, 'status', o.status) FROM offer_letters o WHERE o.submission_id = s.id ORDER BY o.issued_at DESC LIMIT 1) AS offer,
         (SELECT json_agg(i ORDER BY i.start_at) FROM interviews i WHERE i.submission_id = s.id) AS interviews,
         (SELECT pl.id FROM placements pl WHERE pl.submission_id = s.id LIMIT 1) AS placement_id,
         (SELECT k.name FROM placements pl JOIN contracts k ON k.id = pl.contract_id WHERE pl.submission_id = s.id LIMIT 1) AS contract_name
@@ -582,7 +583,7 @@ export default async function recruitingRoutes(app: FastifyInstance) {
   app.patch('/interviews/:id', { preHandler: roles('recruiter', 'account_manager') }, async (req) => updateInterview(Number((req.params as any).id), req.body as any));
 }
 
-async function patchSubmission(id: number, b: any, user: { id: number; role: string }) {
+export async function patchSubmission(id: number, b: any, user: { id: number; role: string }) {
   const s = await one(`SELECT s.*, r.bill_rate AS requirement_bill_rate, r.rate_unit FROM submissions s JOIN requirements r ON r.id = s.requirement_id WHERE s.id = $1`, [id]);
   if (!s) return { error: 'Submission not found' };
   const settings = await getSettings();

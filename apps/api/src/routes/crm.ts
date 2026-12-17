@@ -11,7 +11,7 @@ import { marginPct } from './recruiting.js';
 import { q, one, insert, update, tx } from '../db/index.js';
 import { roles } from '../lib/auth.js';
 
-const CLIENT_FIELDS = ['code', 'invoice_start_seq', 'name', 'legal_name', 'gstin', 'pan', 'state_code', 'billing_address', 'payment_terms_days', 'currency', 'stage', 'account_manager_id', 'notes', 'invoice_template_id', 'invoice_grouping', 'gst_supply_type', 'billing_city', 'billing_pincode'];
+const CLIENT_FIELDS = ['code', 'invoice_start_seq', 'offer_start_seq', 'name', 'legal_name', 'gstin', 'pan', 'state_code', 'billing_address', 'payment_terms_days', 'currency', 'stage', 'account_manager_id', 'notes', 'invoice_template_id', 'invoice_grouping', 'gst_supply_type', 'billing_city', 'billing_pincode'];
 const CONTACT_FIELDS = ['client_id', 'name', 'email', 'phone', 'role'];
 const CONTRACT_FIELDS = ['client_id', 'name', 'billing_model', 'po_number', 'ot_multiplier', 'start_date', 'end_date', 'msa_expiry', 'payout_policy', 'paid_leave_per_month', 'leave_carry_forward', 'leave_carry_max'];
 const RATE_FIELDS = ['contract_id', 'role', 'exp_band', 'bill_rate', 'unit', 'effective_from'];
@@ -26,6 +26,7 @@ const withState = (b: any) => {
   if ('billing_city' in b) out.billing_city = String(b.billing_city ?? '').trim() || null;
   if ('gst_supply_type' in b && !b.gst_supply_type) out.gst_supply_type = 'B2B';
   if ('code' in b) out.code = b.code ? String(b.code).trim().toUpperCase() : null;
+  if ('offer_start_seq' in b) out.offer_start_seq = b.offer_start_seq === null || b.offer_start_seq === '' || b.offer_start_seq === undefined ? null : Number(b.offer_start_seq);
   if ('invoice_start_seq' in b) out.invoice_start_seq = b.invoice_start_seq === null || b.invoice_start_seq === '' || b.invoice_start_seq === undefined ? null : Number(b.invoice_start_seq);
   return out;
 };
@@ -81,12 +82,17 @@ export default async function crmRoutes(app: FastifyInstance) {
     const body = withState(pick(req.body, CLIENT_FIELDS));
     const bad = await clientCodeProblem(body); if (bad) return reply.code(400).send({ error: bad });
     if (body.invoice_start_seq) body.invoice_start_fy = financialYear(new Date());
+    if (body.offer_start_seq) body.offer_start_fy = financialYear(new Date());
     return insert('clients', body);
   });
   app.patch('/clients/:id', { preHandler: canEdit }, async (req, reply) => {
     const id = Number((req.params as any).id);
     const patch = withState(pick(req.body, CLIENT_FIELDS));
     const bad = await clientCodeProblem(patch, id); if (bad) return reply.code(400).send({ error: bad });
+    if (patch.offer_start_seq !== undefined) {
+      const cur = await one('SELECT offer_start_seq FROM clients WHERE id = $1', [id]);
+      if (Number(cur?.offer_start_seq ?? 0) !== Number(patch.offer_start_seq ?? 0)) patch.offer_start_fy = patch.offer_start_seq ? financialYear(new Date()) : null;
+    }
     if (patch.invoice_start_seq !== undefined) {
       const cur = await one('SELECT invoice_start_seq FROM clients WHERE id = $1', [id]);
       if (Number(cur?.invoice_start_seq ?? 0) !== Number(patch.invoice_start_seq ?? 0)) patch.invoice_start_fy = patch.invoice_start_seq ? financialYear(new Date()) : null;
@@ -278,5 +284,6 @@ async function clientCodeProblem(b: any, id?: number): Promise<string | null> {
     if (other) return `Client code ${b.code} is already used by ${other.name}`;
   }
   if (b.invoice_start_seq !== undefined && b.invoice_start_seq !== null && (!Number.isInteger(b.invoice_start_seq) || b.invoice_start_seq < 1)) return 'Invoice starting number must be a whole number, 1 or more';
+  if (b.offer_start_seq !== undefined && b.offer_start_seq !== null && (!Number.isInteger(b.offer_start_seq) || b.offer_start_seq < 1)) return 'Offer letter starting number must be a whole number, 1 or more';
   return null;
 }
