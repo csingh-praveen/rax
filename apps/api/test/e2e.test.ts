@@ -1287,3 +1287,64 @@ test('offer letters: defaults, preview without a number, OFFER/<code>/BLR/<FY>/<
   // finance can't issue
   assert.equal((await call('GET', `/offers`, undefined, await (async () => (await call('POST', '/auth/login', { email: 'finance@rax.local', password: 'x' })).body.token ?? 'bad')())).status >= 400, true);
 });
+
+test('interview outcome: record on done, move the candidate, correct the status (undo), reminders come back, history', async () => {
+  const p = (await call('POST', '/persons', { full_name: 'Outcome Person', email: 'outcome.p@test.in' })).body;
+  const s = (await call('POST', '/submissions', { requirement_id: ctx.req.id, person_id: p.id })).body;
+  await call('PATCH', `/submissions/${s.id}`, { stage: 'client_interview' });
+  const start = new Date(Date.now() + 3 * 86400e3);
+  const iv = (await call('POST', '/interviews', { submission_id: s.id, round: 'Final', start_at: start.toISOString(), duration_minutes: 30 })).body;
+  const stage = async () => (await db.q('SELECT stage FROM submissions WHERE id = $1', [s.id]))[0].stage;
+  const pendingJobs = async () => (await call('GET', '/jobs')).body.filter((j: any) => j.dedupe_key?.startsWith(`interview:${iv.id}:`) && j.status === 'pending').length;
+  assert.ok((await pendingJobs()) > 0);
+
+  // checks
+  assert.match((await call('POST', `/interviews/${iv.id}/result`, { status: 'done' })).body.error, /Unknown status/);
+  assert.match((await call('POST', `/interviews/${iv.id}/result`, { status: 'completed', outcome: 'great' })).body.error, /pass, fail or hold/);
+  assert.match((await call('POST', `/interviews/${iv.id}/result`, { status: 'completed', outcome: 'pass', rating: 9 })).body.error, /1 to 5/);
+
+  // done with a pass: candidate selected, reminders stop, who/when recorded
+  const r1 = (await call('POST', `/interviews/${iv.id}/result`, { status: 'completed', outcome: 'pass', rating: 4, feedback: 'Strong on Kubernetes', stage: 'selected' })).body;
+  assert.equal(r1.status, 'completed'); assert.equal(r1.outcome, 'pass'); assert.equal(r1.rating, 4); assert.ok(r1.outcome_by);
+  assert.equal(await stage(), 'selected'); assert.equal(r1.stage_before, 'client_interview');
+  assert.equal(await pendingJobs(), 0);
+  const listed = (await call('GET', '/interviews')).body.find((x: any) => x.id === iv.id);
+  assert.equal(listed.submission_stage, 'selected'); assert.ok(listed.outcome_by_name);
+
+  // corrected to a fail: candidate dropped, but "before" is still where they started
+  const r2 = (await call('POST', `/interviews/${iv.id}/result`, { status: 'completed', outcome: 'fail', rating: 2, feedback: 'Weak on design', stage: 'dropped' })).body;
+  assert.equal(await stage(), 'dropped'); assert.equal(r2.stage_before, 'client_interview');
+
+  // marked done by mistake: back to scheduled -> outcome cleared, candidate back where they were, reminders again
+  const r3 = (await call('POST', `/interviews/${iv.id}/result`, { status: 'scheduled' })).body;
+  assert.equal(r3.status, 'scheduled'); assert.equal(r3.outcome, null); assert.equal(r3.rating, null);
+  assert.equal(r3.feedback, 'Weak on design'); // notes are kept
+  assert.equal(await stage(), 'client_interview'); assert.match(r3.stage_note, /moved back to client_interview/);
+  assert.ok((await pendingJobs()) > 0);
+
+  // no-show, then corrected to done with "on hold" and the stage kept
+  await call('POST', `/interviews/${iv.id}/result`, { status: 'no_show' });
+  assert.equal(await pendingJobs(), 0);
+  const r4 = (await call('POST', `/interviews/${iv.id}/result`, { status: 'completed', outcome: 'hold', stage: 'keep' })).body;
+  assert.equal(r4.outcome, 'hold'); assert.equal(await stage(), 'client_interview'); assert.equal(r4.stage_set, null);
+
+  // a candidate moved on since isn't pulled back
+  await call('POST', `/interviews/${iv.id}/result`, { status: 'completed', outcome: 'pass', stage: 'selected' });
+  await db.q(`UPDATE submissions SET stage = 'shortlisted' WHERE id = $1`, [s.id]);
+  const r5 = (await call('POST', `/interviews/${iv.id}/result`, { status: 'cancelled' })).body;
+  assert.equal(await stage(), 'shortlisted'); assert.match(r5.stage_note, /changed since/);
+
+  // the old PATCH (pipeline pop-up) still works and is undoable
+  await db.q(`UPDATE submissions SET stage = 'client_interview' WHERE id = $1`, [s.id]);
+  await call('PATCH', `/interviews/${iv.id}`, { outcome: 'pass' });
+  assert.equal(await stage(), 'selected');
+  await call('POST', `/interviews/${iv.id}/result`, { status: 'confirmed' });
+  assert.equal(await stage(), 'client_interview');
+
+  // an offered candidate isn't moved by an interview result
+  await db.q(`UPDATE submissions SET stage = 'offered' WHERE id = $1`, [s.id]);
+  assert.match((await call('POST', `/interviews/${iv.id}/result`, { status: 'completed', outcome: 'fail', stage: 'dropped' })).body.error, /already offered/);
+
+  const h = (await call('GET', `/interviews/${iv.id}/history`)).body;
+  assert.ok(h.length >= 6); assert.ok(h.every((x: any) => x.user_name));
+});

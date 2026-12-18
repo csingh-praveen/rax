@@ -1,4 +1,5 @@
 'use client';
+import { InterviewOutcomeModal, InterviewStatusMenu, OutcomeBadges } from './InterviewOutcome';
 import { useState } from 'react';
 import Link from 'next/link';
 import { api, fileUrl } from '@/lib/api';
@@ -115,21 +116,23 @@ function InterviewTab({ sub, onChanged }: any) {
     await api('/interviews', { body: { submission_id: sub.id, round: f.v.round, start_at: new Date(f.v.start_at).toISOString(), duration_minutes: Number(f.v.duration_minutes), mode: f.v.mode, link: f.v.link, panel: f.v.panel, reminder_channels: channels } });
     onChanged();
   });
-  const patch = (id: number, body: any) => a.run(async () => { await api(`/interviews/${id}`, { method: 'PATCH', body }); onChanged(); });
+  const [outcomeFor, setOutcomeFor] = useState<any>(null);
   return (
     <div className="stack">
       <Alert>{a.error}</Alert>
       {(sub.interviews ?? []).map((i: any) => (
         <div key={i.id} className="card card-body">
-          <div className="spread"><b>{i.round} · {dateTime(i.start_at)}</b><Badge>{i.status}</Badge></div>
+          <div className="spread"><b>{i.round} · {dateTime(i.start_at)}</b><OutcomeBadges i={i} /></div>
           <div className="small muted">{i.mode} {i.link && <>· <a href={i.link} target="_blank" rel="noreferrer">{i.link}</a></>} {i.panel && `· Panel: ${i.panel}`}</div>
-          <div className="row" style={{ marginTop: 8 }}>
-            <select style={{ width: 150 }} defaultValue={i.outcome ?? ''} onChange={(e) => patch(i.id, { outcome: e.target.value || null, status: e.target.value ? 'completed' : i.status })}><option value="">Outcome…</option><option value="pass">Pass</option><option value="fail">Fail</option><option value="hold">Hold</option></select>
-            <input style={{ flex: 1 }} placeholder="Client feedback" defaultValue={i.feedback ?? ''} onBlur={(e) => e.target.value !== (i.feedback ?? '') && patch(i.id, { feedback: e.target.value })} />
-            <Button small kind="danger" onClick={() => patch(i.id, { status: 'cancelled' })}>Cancel</Button>
+          {i.feedback && <div className="small" style={{ marginTop: 6, whiteSpace: 'pre-wrap' }}>{i.feedback}</div>}
+          <div className="row" style={{ marginTop: 8, gap: 6 }}>
+            {['scheduled', 'confirmed', 'reschedule_requested'].includes(i.status) && <Button small kind="primary" onClick={() => setOutcomeFor(i)}>Done…</Button>}
+            {i.status === 'completed' && <Button small onClick={() => setOutcomeFor(i)}>{i.outcome ? 'Edit outcome' : 'Record outcome'}</Button>}
+            <InterviewStatusMenu i={{ ...i, full_name: sub.full_name, submission_stage: sub.stage }} onDone={() => setOutcomeFor(i)} onChanged={() => onChanged()} onError={(m) => a.run(async () => { throw new Error(m); })} />
           </div>
         </div>
       ))}
+      {outcomeFor && <InterviewOutcomeModal i={{ ...outcomeFor, full_name: sub.full_name, submission_stage: sub.stage }} onClose={() => setOutcomeFor(null)} onSaved={() => { setOutcomeFor(null); onChanged(); }} />}
       <h3>Schedule a client interview</h3>
       <div className="form three">
         <Field label="Round"><input value={f.v.round} onChange={f.set('round')} /></Field>

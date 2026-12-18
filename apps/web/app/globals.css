@@ -642,3 +642,14 @@ th.filtered { color: var(--accent); }
 .filter-range input { min-width: 0; }
 .offer-line { display: flex; align-items: center; gap: 4px; flex-wrap: wrap; margin-top: 2px; }
 .offer-card { border: 1px solid var(--line); border-radius: 10px; }
+/* interview outcome */
+.seg { display: inline-flex; border: 1px solid var(--line); border-radius: 10px; overflow: hidden; flex-wrap: wrap; }
+.seg-btn { border: 0; background: none; padding: 8px 14px; cursor: pointer; font: inherit; color: var(--ink); }
+.seg-btn + .seg-btn { border-left: 1px solid var(--line); }
+.seg-btn.on { background: var(--accent); color: #fff; }
+.seg-btn.seg-pass.on { background: #16a34a; } .seg-btn.seg-fail.on { background: #dc2626; } .seg-btn.seg-hold.on { background: #d97706; }
+.star { border: 0; background: none; cursor: pointer; font-size: 24px; line-height: 1; padding: 0 2px; color: var(--line); }
+.star.on { color: #f59e0b; }
+.star:hover { transform: scale(1.12); }
+.clamp-2 { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.seg .seg-btn.on, .seg .seg-btn.on:hover { color: #fff; }

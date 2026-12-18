@@ -13,7 +13,7 @@ import { readFile, mimeFromName } from '../lib/storage.js';
 import { scoreMatch } from '../lib/match.js';
 import { canonicalSkill } from '../lib/skills.js';
 import { getSettings } from '../lib/settings.js';
-import { createInterview, updateInterview } from '../lib/interviews.js';
+import { createInterview, updateInterview, setInterviewResult, interviewHistory } from '../lib/interviews.js';
 import { encrypt, mask } from '../lib/crypto.js';
 
 const pick = (b: any, keys: string[]) => Object.fromEntries(keys.filter((k) => b[k] !== undefined).map((k) => [k, b[k] === '' ? null : b[k]]));
@@ -570,7 +570,8 @@ export default async function recruitingRoutes(app: FastifyInstance) {
   // ---------------- Interviews
   app.get('/interviews', async (req) => {
     const { from, to } = req.query as any;
-    return q(`SELECT i.*, p.full_name, p.phone, r.title, c.name AS client, s.requirement_id, s.person_id FROM interviews i
+    return q(`SELECT i.*, p.full_name, p.phone, r.title, c.name AS client, s.requirement_id, s.person_id, s.stage AS submission_stage, ou.name AS outcome_by_name FROM interviews i
+      LEFT JOIN users ou ON ou.id = i.outcome_by
       JOIN submissions s ON s.id = i.submission_id JOIN persons p ON p.id = s.person_id JOIN requirements r ON r.id = s.requirement_id JOIN clients c ON c.id = r.client_id
       WHERE i.start_at >= coalesce($1::timestamptz, now() - interval '30 days') AND i.start_at <= coalesce($2::timestamptz, now() + interval '60 days') ORDER BY i.start_at`, [from ?? null, to ?? null]);
   });
@@ -580,7 +581,14 @@ export default async function recruitingRoutes(app: FastifyInstance) {
     const end = b.end_at ? new Date(b.end_at) : new Date(start.getTime() + Number(b.duration_minutes ?? 60) * 60e3);
     return createInterview({ submission_id: b.submission_id, round: b.round ?? 'L1', panel: b.panel, start_at: start, end_at: end, timezone: b.timezone ?? 'Asia/Kolkata', mode: b.mode ?? 'video', link: b.link, location: b.location, reminder_channels: b.reminder_channels ?? ['whatsapp', 'sms', 'email'] });
   });
-  app.patch('/interviews/:id', { preHandler: roles('recruiter', 'account_manager') }, async (req) => updateInterview(Number((req.params as any).id), req.body as any));
+  app.patch('/interviews/:id', { preHandler: roles('recruiter', 'account_manager') }, async (req, reply) => {
+    try { return await updateInterview(Number((req.params as any).id), req.body as any, new Date(), req.user?.id); } catch (e: any) { return reply.code(400).send({ error: e.message }); }
+  });
+  /** Record the result of an interview or correct its status: { status, outcome, rating, feedback, stage } */
+  app.post('/interviews/:id/result', { preHandler: roles('recruiter', 'account_manager') }, async (req, reply) => {
+    try { return await setInterviewResult(Number((req.params as any).id), (req.body ?? {}) as any, req.user?.id); } catch (e: any) { return reply.code(400).send({ error: e.message }); }
+  });
+  app.get('/interviews/:id/history', async (req) => interviewHistory(Number((req.params as any).id)));
 }
 
 export async function patchSubmission(id: number, b: any, user: { id: number; role: string }) {
