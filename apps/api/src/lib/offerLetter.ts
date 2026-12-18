@@ -301,3 +301,9 @@ export async function listOffers(filter: { requirement_id?: number; client_id?: 
     FROM offer_letters o JOIN clients c ON c.id = o.client_id LEFT JOIN requirements r ON r.id = o.requirement_id LEFT JOIN users u ON u.id = o.issued_by
     ${where.length ? `WHERE ${where.join(' AND ')}` : ''} ORDER BY o.issued_at DESC`, params);
 }
+
+/** The next Ref. No. a client's offer letter would get (nothing is taken). */
+export async function peekOfferRef(client: { id: number; code?: string | null; offer_start_seq?: number | null; offer_start_fy?: string | null }) {
+  if (!client.code) return null;
+  return (await nextRef(plainQuery, { id: client.id, code: client.code, offer_start_seq: client.offer_start_seq, offer_start_fy: client.offer_start_fy }, financialYear(new Date()), false)).ref;
+}

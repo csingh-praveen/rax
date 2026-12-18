@@ -2,7 +2,7 @@
 import { use, useState } from 'react';
 import Link from 'next/link';
 import { api, fileUrl } from '@/lib/api';
-import { Alert, Badge, Button, Card, Empty, Field, Loading, Modal, Page, date, inr, rate, useAction, useApi, useForm } from '@/lib/ui';
+import { Alert, Badge, Button, Card, Empty, Field, Loading, Modal, Page, Stat, date, inr, rate, useAction, useApi, useForm } from '@/lib/ui';
 import { ClientForm } from '@/components/ClientForm';
 import { ContractForm } from '@/components/ContractForm';
 
@@ -14,9 +14,10 @@ export default function ClientDetail({ params }: { params: Promise<{ id: string 
   if (!data) return <Page title="Client"><Loading /></Page>;
   const c = data.client;
   return (
-    <Page title={c.name} subtitle={<>{c.code && <Badge tone="blue">{c.code}</Badge>} {c.legal_name ?? ''} {c.gstin && <span className="mono">· GSTIN {c.gstin}</span>} · {c.payment_terms_days}-day terms{c.code && <> · invoices numbered {c.code}/FY/number</>}</>}
+    <Page title={c.name} subtitle={<span className="row" style={{ gap: 6, display: 'inline-flex' }}>{c.code && <Badge tone="blue">{c.code}</Badge>}<Badge tone={c.stage === 'active' ? 'green' : c.stage === 'dormant' ? 'gray' : 'amber'}>{STAGE[c.stage] ?? c.stage}</Badge>{c.legal_name && c.legal_name !== c.name && <span className="muted">{c.legal_name}</span>}</span>}
       actions={<><Button onClick={() => setModal('edit')}>Edit</Button><Link className="btn primary" href={`/requirements?new=1&client=${c.id}`}>New requirement</Link></>}>
       {!c.code && <Alert tone="warn">No client code yet: invoices use the company number format from Settings. <a href="#" onClick={(e) => { e.preventDefault(); setModal('edit'); }}>Add a client code (2 or more letters) and starting number</a> to number them like {suggestCode(c.name)}/26-27/1.</Alert>}
+      <ClientDetails c={c} d={data.details} onEdit={() => setModal('edit')} />
       <div className="grid g2">
         <Card title="Contacts & SPOCs" actions={<Button small onClick={() => setModal('contact')}>Add contact</Button>} pad={false}>
           {data.contacts.length ? <table className="t"><tbody>{data.contacts.map((ct: any) => (
@@ -69,6 +70,55 @@ export default function ClientDetail({ params }: { params: Promise<{ id: string 
       {modal && typeof modal === 'object' && 'rate' in modal && <RateForm contractId={modal.rate} onClose={() => setModal(null)} onSaved={() => { setModal(null); reload(); }} />}
     </Page>
   );
+}
+
+const STAGE: Record<string, string> = { lead: 'Lead', qualified: 'Qualified', msa_signed: 'MSA signed', active: 'Active', dormant: 'Dormant' };
+const SUPPLY: Record<string, string> = { B2B: 'Registered business in India (B2B)', SEZWP: 'SEZ unit, with IGST', SEZWOP: 'SEZ unit, without IGST (LUT)', EXPWP: 'Export, with IGST', EXPWOP: 'Export, without IGST (LUT)', DEXP: 'Deemed export' };
+const GROUPING: Record<string, string> = { per_contractor: 'One invoice per contractor', per_po: 'One invoice per PO, all contractors' };
+
+/** Everything recorded about the client, readable without opening Edit; anything missing links to Edit. */
+function ClientDetails({ c, d, onEdit }: { c: any; d: any; onEdit: () => void }) {
+  const missing = (what: string) => <a href="#" className="small" onClick={(e) => { e.preventDefault(); onEdit(); }}>Add {what}</a>;
+  const s = d?.stats ?? {};
+  return <>
+    <div className="grid g4" style={{ marginBottom: 16 }}>
+      <Stat label="Open requirements" value={s.open_requirements ?? 0} href={`/requirements?client=${c.id}`} />
+      <Stat label="Contractors" value={s.active_contractors ?? 0} hint={s.upcoming_contractors ? `+${s.upcoming_contractors} starting soon` : 'active now'} href="/contractors" />
+      <Stat label={`Billed in FY ${d?.fy ?? ''}`} value={inr(s.billed_this_fy ?? 0)} hint={s.last_invoice ? `last: ${s.last_invoice.number}, ${date(s.last_invoice.date)}` : 'no invoices yet'} href="/invoices" />
+      <Stat label="Outstanding" value={inr(s.outstanding ?? 0)} tone={s.outstanding > 0 ? 'warn' : undefined} hint={`${c.payment_terms_days}-day payment terms`} href="/invoices" />
+    </div>
+    <Card title="Client details" actions={<Button small onClick={onEdit}>Edit details</Button>}>
+      <div className="details-cols">
+        <section><h4>Company</h4><dl className="kv">
+          <dt>Client name</dt><dd>{c.name}</dd>
+          <dt>Legal entity</dt><dd>{c.legal_name || missing('legal name')}</dd>
+          <dt>Client code</dt><dd>{c.code ? <span className="mono">{c.code}</span> : missing('a client code')}</dd>
+          <dt>Stage</dt><dd>{STAGE[c.stage] ?? c.stage}</dd>
+          <dt>Account manager</dt><dd>{d?.account_manager ? <>{d.account_manager.name}<div className="small muted">{d.account_manager.email}</div></> : missing('an account manager')}</dd>
+          {c.notes && <><dt>Notes</dt><dd style={{ whiteSpace: 'pre-wrap' }}>{c.notes}</dd></>}
+        </dl></section>
+        <section><h4>Tax &amp; billing address</h4><dl className="kv">
+          <dt>GSTIN</dt><dd>{c.gstin ? <span className="mono">{c.gstin}</span> : missing('the GSTIN')}</dd>
+          <dt>State</dt><dd>{d?.state ? <>{d.state} <span className="muted small">({String(c.state_code).padStart(2, '0')})</span></> : c.state_code ?? '—'}</dd>
+          <dt>PAN</dt><dd>{c.pan ? <span className="mono">{c.pan}</span> : missing('the PAN')}</dd>
+          <dt>GST supply type</dt><dd>{SUPPLY[c.gst_supply_type ?? 'B2B'] ?? c.gst_supply_type}</dd>
+          <dt>Billing address</dt><dd>{c.billing_address ? <span style={{ whiteSpace: 'pre-wrap' }}>{c.billing_address}</span> : missing('the billing address')}
+            {(c.billing_city || c.billing_pincode) && <div>{[c.billing_city, c.billing_pincode].filter(Boolean).join(' – ')}</div>}
+            {c.billing_address && (!c.billing_city || !c.billing_pincode) && <div>{missing(!c.billing_city ? 'the city' : 'the PIN code')} <span className="small muted">(needed for e-invoices)</span></div>}</dd>
+        </dl></section>
+        <section><h4>Invoicing &amp; numbering</h4><dl className="kv">
+          <dt>Payment terms</dt><dd>{c.payment_terms_days} days</dd>
+          <dt>Invoices</dt><dd>{GROUPING[c.invoice_grouping] ?? 'Company default (Settings)'}</dd>
+          <dt>Invoice template</dt><dd>{d?.invoice_template ? <>{d.invoice_template.name}{d.invoice_template.master && <span className="muted small"> (master)</span>}</> : 'Master template'}</dd>
+          <dt>Next invoice no.</dt><dd>{d?.next_invoice_number ? <span className="mono">{d.next_invoice_number}</span> : '—'}{c.invoice_start_seq ? <div className="small muted">starting number {c.invoice_start_seq} ({c.invoice_start_fy ? `FY ${c.invoice_start_fy}` : 'this FY'})</div> : null}</dd>
+          <dt>Next offer letter</dt><dd>{d?.next_offer_ref ? <span className="mono">{d.next_offer_ref}</span> : c.code ? '—' : missing('a client code')}{c.offer_start_seq ? <div className="small muted">starting number {c.offer_start_seq} ({c.offer_start_fy ? `FY ${c.offer_start_fy}` : 'this FY'})</div> : null}</dd>
+          <dt>Currency</dt><dd>{c.currency ?? 'INR'}</dd>
+          <dt>Client since</dt><dd>{date(c.created_at)}</dd>
+        </dl></section>
+      </div>
+    </Card>
+    <div style={{ height: 16 }} />
+  </>;
 }
 
 function ContactForm({ clientId, onClose, onSaved }: any) {

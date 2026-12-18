@@ -1,3 +1,6 @@
+import { nextInvoiceNumber } from '../lib/accounting.js';
+import { GST_STATES } from '../lib/invoiceData.js';
+import { peekOfferRef } from '../lib/offerLetter.js';
 import { irpConfigured, gstinDetails, IrpError as IrpApiError } from '../lib/irp.js';
 import { gstinProblem } from '../lib/einvoice.js';
 import { protectBeforeMasterUpdate } from '../lib/invoiceEdit.js';
@@ -43,6 +46,32 @@ async function selectedPool(clientId: number, requirementId?: number) {
     ORDER BY s.stage DESC, r.title, p.full_name`, requirementId ? [clientId, requirementId] : [clientId]);
 }
 
+/** What the client page shows besides the stored fields: names, numbering previews and a few totals. */
+async function clientDetails(c: any, requirements: any[], placements: any[], invoices: any[]) {
+  const plain = { query: async (t: string, p: any[]) => { const rows = await q(t, p); return { rows, rowCount: rows.length }; } };
+  const fy = financialYear(new Date());
+  const [am, tpl, inv, offer] = await Promise.all([
+    c.account_manager_id ? one('SELECT name, email FROM users WHERE id = $1', [c.account_manager_id]) : null,
+    one(`SELECT name, is_master FROM invoice_templates WHERE id = coalesce($1, (SELECT id FROM invoice_templates WHERE is_master LIMIT 1))`, [c.invoice_template_id ?? null]),
+    nextInvoiceNumber(plain, await getSettings(), fy, c).catch(() => null),
+    peekOfferRef(c).catch(() => null),
+  ]);
+  const thisFy = invoices.filter((i) => i.fy === fy && i.status !== 'cancelled' && i.status !== 'draft');
+  return {
+    account_manager: am, invoice_template: tpl ? { name: tpl.name, master: !c.invoice_template_id } : null,
+    state: c.state_code ? GST_STATES[String(c.state_code).padStart(2, '0')] ?? null : null,
+    next_invoice_number: inv?.number ?? null, next_offer_ref: offer, fy,
+    stats: {
+      open_requirements: requirements.filter((r) => ['open', 'on_hold'].includes(r.status)).length,
+      active_contractors: placements.filter((p) => p.status === 'active').length,
+      upcoming_contractors: placements.filter((p) => p.status === 'upcoming').length,
+      billed_this_fy: thisFy.reduce((t, i) => t + Number(i.total ?? 0), 0),
+      outstanding: invoices.filter((i) => !['draft', 'cancelled', 'paid'].includes(i.status)).reduce((t, i) => t + Math.max(0, Number(i.total ?? 0) - Number(i.amount_received ?? 0) - Number(i.tds_received ?? 0)), 0),
+      last_invoice: invoices.find((i) => i.status !== 'draft') ? { number: invoices.find((i) => i.status !== 'draft').number, date: invoices.find((i) => i.status !== 'draft').issue_date } : null,
+    },
+  };
+}
+
 export default async function crmRoutes(app: FastifyInstance) {
   app.get('/clients', async () => q(`SELECT c.*, u.name AS account_manager,
       (SELECT count(*) FROM requirements r WHERE r.client_id = c.id AND r.status NOT IN ('filled','cancelled')) AS open_requirements,
@@ -66,7 +95,7 @@ export default async function crmRoutes(app: FastifyInstance) {
       q('SELECT * FROM invoices WHERE client_id = $1 ORDER BY issue_date DESC', [id]),
       selectedPool(id),
     ]);
-    return { client, contacts, contracts, requirements, placements, invoices, selected };
+    return { client, contacts, contracts, requirements, placements, invoices, selected, details: await clientDetails(client, requirements, placements, invoices) };
   });
 
   /** Name, address, state and status of a GSTIN from the GST system (needs the e-invoice API connection). */
