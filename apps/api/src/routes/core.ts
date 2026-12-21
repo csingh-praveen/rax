@@ -7,9 +7,10 @@ import { integrationStatus } from '../config.js';
 import { irpConfigured } from '../lib/irp.js';
 import { TEMPLATES } from '../lib/messaging.js';
 import { runDueJobs, runDailyIfDue } from '../lib/jobs.js';
+import { officeStatus } from '../lib/office.js';
 
 export default async function coreRoutes(app: FastifyInstance) {
-  app.get('/health', async () => ({ ok: true }));
+  app.get('/health', async () => ({ ok: true, pdf: officeStatus() }));
 
   app.post('/auth/login', async (req, reply) => {
     const { email, password } = req.body as any;

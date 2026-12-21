@@ -220,7 +220,6 @@ export default async function deliveryRoutes(app: FastifyInstance) {
   });
   app.get('/invoices/:id/pdf', { preHandler: fin }, async (req, reply) => {
     const x = await renderInvoicePdf(Number((req.params as any).id));
-    if (!x) return reply.code(501).send({ error: 'PDF export needs LibreOffice on the server. Download the Excel file instead.' });
     return reply.header('content-type', 'application/pdf').header('content-disposition', disposition(x.filename).replace(/^attachment/, 'inline')).send(x.buf);
   });
 

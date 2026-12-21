@@ -1254,7 +1254,7 @@ test('offer letters: defaults, preview without a number, OFFER/<code>/BLR/<FY>/<
   assert.ok((await z.file('word/footer1.xml')!.async('string')).includes(`OFFER/OFC/BLR/${fy}/41`));
   assert.match(await z.file('[Content_Types].xml')!.async('string'), /wordprocessingml\.document\.main/); // a document, not a template
   const pdf = await app.inject({ method: 'GET', url: `/offers/${o1.id}/pdf`, headers: H() });
-  if (pdf.statusCode === 200) assert.equal(pdf.rawPayload.subarray(0, 5).toString(), '%PDF-'); else assert.equal(pdf.statusCode, 503); // LibreOffice may be missing
+  if (pdf.statusCode === 200) assert.equal(pdf.rawPayload.subarray(0, 5).toString(), '%PDF-'); else assert.equal(pdf.statusCode, 501); // LibreOffice may be missing
 
   // one live offer per candidate; revise keeps the number
   assert.match((await call('POST', '/offers', { submission_id: s1.id, fields })).body.error, /already has offer letter/);

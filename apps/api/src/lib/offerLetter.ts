@@ -5,17 +5,14 @@
  * and only taken when a letter is issued (previews don't use numbers up).
  */
 import fs from 'node:fs/promises';
-import os from 'node:os';
 import path from 'node:path';
-import { execFile } from 'node:child_process';
-import { promisify } from 'node:util';
 import { fileURLToPath } from 'node:url';
 import JSZip from 'jszip';
+import { officeConvert } from './office.js';
 import { q, one, tx } from '../db/index.js';
 import { financialYear } from './accounting.js';
 import { saveFile, encryptStoredFile, readFile } from './storage.js';
 
-const run = promisify(execFile);
 const TEMPLATE = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../templates/offer-letter-consulting.dotx');
 
 export interface OfferFields {
@@ -127,16 +124,7 @@ export async function buildOfferDocx(f: OfferFields, ref: string) {
 }
 
 export async function docxToPdf(docx: Buffer) {
-  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'rax-offer-'));
-  try {
-    const src = path.join(dir, 'offer.docx');
-    await fs.writeFile(src, docx);
-    await run('soffice', ['--headless', '--norestore', `-env:UserInstallation=file://${dir}/profile`, '--convert-to', 'pdf:writer_pdf_Export', '--outdir', dir, src], { timeout: 90_000 });
-    return await fs.readFile(path.join(dir, 'offer.pdf'));
-  } catch (e: any) {
-    if (e.code === 'ENOENT') throw new Error('PDF needs LibreOffice, which is not installed here. Download the Word file instead.');
-    throw e;
-  } finally { await fs.rm(dir, { recursive: true, force: true }); }
+  return officeConvert(docx, 'offer.docx', 'pdf:writer_pdf_Export', 'pdf', 'writer');
 }
 
 // ---------------------------------------------------------------- data

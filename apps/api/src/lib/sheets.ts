@@ -7,6 +7,7 @@ import { execFile } from 'node:child_process';
 import { mkdtemp, readFile, writeFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { sofficePath } from './office.js';
 
 export type Cell = string | number | null;
 export interface Sheet { name: string; rows: Cell[][] }
@@ -69,7 +70,7 @@ export async function convertToXlsx(buf: Buffer, ext: string): Promise<Buffer> {
   try {
     const src = join(dir, `in.${ext}`);
     await writeFile(src, buf);
-    await new Promise<void>((res, rej) => execFile('soffice', ['--headless', '--convert-to', 'xlsx', '--outdir', dir, src], { timeout: 90_000 }, (e) => (e ? rej(new Error('This spreadsheet could not be opened (LibreOffice is needed for .xls files)')) : res())));
+    await new Promise<void>((res, rej) => execFile(sofficePath() ?? 'soffice', ['--headless', '--convert-to', 'xlsx', '--outdir', dir, src], { timeout: 90_000 }, (e) => (e ? rej(new Error('This spreadsheet could not be opened (LibreOffice is needed for .xls files)')) : res())));
     return await readFile(join(dir, 'in.xlsx'));
   } finally { await rm(dir, { recursive: true, force: true }); }
 }

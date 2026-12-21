@@ -1,18 +1,15 @@
 /** Invoices as Excel (and PDF) from the master template or a client's own template. */
 import fs from 'node:fs/promises';
-import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { execFile } from 'node:child_process';
-import { promisify } from 'node:util';
 import { q, one, insert } from '../db/index.js';
 import { getSettings } from './settings.js';
 import { saveFile, readFile } from './storage.js';
 import { qrPng } from './einvoice.js';
+import { officeConvert } from './office.js';
 import { fillTemplate, sanitizeTemplate, listPlaceholders, inrInWords, type Value } from './xlsxTemplate.js';
 import { loadInvoiceState, dmy, lineTexts, type InvoiceState } from './invoiceData.js';
 
-const run = promisify(execFile);
 export const BUILTIN_TEMPLATE = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../templates/invoice-master.xlsx');
 
 export { GST_STATES, addressLines } from './invoiceData.js';
@@ -110,19 +107,10 @@ export async function renderInvoiceXlsx(id: number) {
  *  which smudges the dense e-invoice QR code past what a scanner can read. */
 const PDF_FILTER = 'pdf:calc_pdf_Export:' + JSON.stringify({ ReduceImageResolution: { type: 'boolean', value: 'false' }, UseLosslessCompression: { type: 'boolean', value: 'true' } });
 
-/** PDF through LibreOffice (installed in the API image). Null when it is not available. */
+/** PDF through LibreOffice Calc (installed in the API image). Throws an OfficeError with a clear message when it isn't available. */
 export async function renderInvoicePdf(id: number) {
   const x = await renderInvoiceXlsx(id);
-  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'rax-inv-'));
-  try {
-    const src = path.join(dir, 'invoice.xlsx');
-    await fs.writeFile(src, x.buf);
-    await run('soffice', ['--headless', '--norestore', `-env:UserInstallation=file://${dir}/profile`, '--convert-to', PDF_FILTER, '--outdir', dir, src], { timeout: 90_000 });
-    return { buf: await fs.readFile(path.join(dir, 'invoice.pdf')), filename: x.filename.replace(/\.xlsx$/, '.pdf') };
-  } catch (e: any) {
-    if (e.code === 'ENOENT') return null;
-    throw e;
-  } finally { await fs.rm(dir, { recursive: true, force: true }); }
+  return { buf: await officeConvert(x.buf, 'invoice.xlsx', PDF_FILTER, 'pdf', 'calc'), filename: x.filename.replace(/\.xlsx$/, '.pdf') };
 }
 
 // ---------------------------------------------------------------- template library
