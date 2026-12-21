@@ -26,14 +26,15 @@ export default function OffersPage() {
       {!data ? <Loading /> : !data.length ? <Card><Empty>No offer letters yet. Open a requirement, move candidates to <b>Selected</b>, then choose <b>Issue offer letter</b>.</Empty></Card> : <>
         <QuickSearch t={t} placeholder="Search Ref. No., candidate, client, designation…" />
         <Card pad={false}><div className="table-wrap"><table className="t">
-          <thead><tr><t.Th k="ref">Ref. No.</t.Th><t.Th k="name">Candidate</t.Th><t.Th k="client">Client</t.Th><t.Th k="designation">Role</t.Th><t.Th k="joining">Joining</t.Th><t.Th k="fee" className="n">Fee / month</t.Th><t.Th k="issued">Issued</t.Th><t.Th k="status">Status</t.Th><th></th></tr></thead>
+          <thead><tr><t.Th k="ref">Ref. No.</t.Th><t.Th k="name">Candidate</t.Th><t.Th k="client">Client</t.Th><t.Th k="designation">Role</t.Th><t.Th k="joining">Joining · term</t.Th><t.Th k="fee" className="n">Fee / month</t.Th><t.Th k="issued">Issued</t.Th><t.Th k="status">Status</t.Th><th></th></tr></thead>
           <tbody>{t.rows.map((o) => (
             <tr key={o.id}>
               <td className="mono nowrap" style={{ fontSize: 12 }}>{o.ref_no}</td>
               <td><Link href={`/talent/${o.person_id}`}>{o.full_name}</Link></td>
               <td>{o.client}</td>
               <td>{o.requirement_id ? <Link href={`/requirements/${o.requirement_id}`}>{o.designation}</Link> : o.designation}</td>
-              <td className="small nowrap">{d(o.joining_date)}{o.joining_type !== 'actual' && <div className="muted">tentative</div>}</td>
+              <td className="small nowrap">{d(o.joining_date)}{o.joining_type !== 'actual' && !o.renewal && <span className="muted"> tentative</span>}
+                {o.term_start && o.term_end && <div className="muted" title="The term this letter covers">{o.renewal ? 'Renewal ' : 'Term '}{d(o.term_start)} – {d(o.term_end)}</div>}</td>
               <td className="n nowrap">{inr(o.monthly_fee)}</td>
               <td className="small nowrap">{d(o.issued_at)}<div className="muted">{o.issued_by_name ?? ''}{o.revised_at ? ' · revised' : ''}</div></td>
               <td><Badge tone={TONE[o.status] as any}>{o.status}</Badge>{o.status_note && <div className="small muted" style={{ maxWidth: 180 }}>{o.status_note}</div>}</td>

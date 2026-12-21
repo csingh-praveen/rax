@@ -29,6 +29,9 @@ export interface OfferFields {
   term_months: number;
   joining_date: string;      // YYYY-MM-DD
   joining_type?: 'tentative' | 'actual'; // the letter says "Tentative Joining Date" or "Joining Date" (old letters: tentative)
+  term_start?: string;       // YYYY-MM-DD: the term this letter covers. A first letter's term starts on the joining date;
+  term_end?: string;         //   a renewal's carries on from the previous letter. The joining date never changes.
+  renewal?: boolean;         // a renewal letter: worded as a renewal, joining date is the original one
   monthly_fee: number;       // INR per month, all-inclusive
   notice: string;            // "one (1) month’s"
 }
@@ -41,6 +44,37 @@ export const inr = (n: number) => new Intl.NumberFormat('en-IN', { maximumFracti
 const esc = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 const unesc = (s: string) => s.replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&apos;/g, "'").replace(/&amp;/g, '&');
 const fyShort = (fy: string) => fy.slice(2); // 2026-27 -> 26-27
+const isoDay = (d: any) => (d ? (d instanceof Date ? d.toISOString() : String(d)).slice(0, 10) : null);
+/** Last day of a term of `months` starting on `start`: 1 Mar 2027 + 12 months -> 29 Feb 2028. */
+export function termEnd(start: string, months: number) {
+  const d = new Date(start + 'T00:00:00Z');
+  const day = d.getUTCDate();
+  const t = new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth() + months, 1));
+  t.setUTCDate(Math.min(day, new Date(Date.UTC(t.getUTCFullYear(), t.getUTCMonth() + 1, 0)).getUTCDate()));
+  t.setUTCDate(t.getUTCDate() - 1);
+  return t.toISOString().slice(0, 10);
+}
+const dayAfter = (iso: string) => new Date(Date.parse(iso + 'T00:00:00Z') + 864e5).toISOString().slice(0, 10);
+
+/** Wording that changes with the letter: a confirmed joining date, and a renewal instead of a first offer. */
+function rewrites(f: OfferFields): [RegExp, string][] {
+  const out: [RegExp, string][] = [];
+  if (f.joining_type === 'actual' || f.renewal) out.push([/^(\s*)Tentative\s+(J)oining Date/i, '$1$2oining Date']);
+  // the Engagement Details row ("[12] months, extendable …") also gives the term's dates once they are firm
+  if (f.term_start && f.term_end && (f.joining_type === 'actual' || f.renewal))
+    out.push([/^(\s*)months, extendable/, `$1months (${longDate(f.term_start)} to ${longDate(f.term_end)}), extendable`]);
+  if (f.renewal) out.push(
+    [/Offer of Consulting Engagement/, 'Renewal of Consulting Engagement'],
+    [/Thank you for your interest in working with/, 'Thank you for your continued association with'],
+    [/We are pleased to offer you the position of /, 'We are pleased to renew your engagement as '],
+    [/^(\s*)Initial Term(\s*)$/, '$1Renewed Term$2'],
+    [/for an initial term of/, 'for a renewed term of'],
+    [/acceptance of the offer\./, 'acceptance of the renewal.'],
+    [/^(\s*)Acceptance of Offer(\s*)$/, '$1Acceptance of Renewal$2'],
+    [/terms of this offer letter/, 'terms of this letter'],
+  );
+  return out;
+}
 
 /** Value for a [placeholder]; `para` is the paragraph's text, to tell the letter date from the joining date. */
 function valueFor(token: string, para: string, f: OfferFields, ref: string): string | undefined {
@@ -64,6 +98,13 @@ function valueFor(token: string, para: string, f: OfferFields, ref: string): str
 
 /** Fill one XML part. Returns the new XML and any placeholders that were not recognised. */
 function fillPart(xml: string, f: OfferFields, ref: string, unknown: Set<string>) {
+  const rw = rewrites(f);
+  if (rw.length) xml = xml.replace(/(<w:t\b[^>]*>)([^<]*)<\/w:t>/g, (w, open: string, t: string) => {
+    const v = rw.reduce((acc, [re, to]) => acc.replace(re, to), unesc(t));
+    if (v === unesc(t)) return w;
+    const o = /xml:space=/.test(open) ? open : open.replace('<w:t', '<w:t xml:space="preserve"');
+    return `${o}${esc(v)}</w:t>`;
+  });
   return xml.replace(/<w:p\b[^>]*>[\s\S]*?<\/w:p>/g, (p) => {
     const nodes: { start: number; end: number; text: string; open: string }[] = [];
     let full = '';
@@ -71,17 +112,6 @@ function fillPart(xml: string, f: OfferFields, ref: string, unknown: Set<string>
       const text = unesc(m[2]);
       nodes.push({ start: full.length, end: full.length + text.length, text, open: m[1] });
       full += text;
-    }
-    // the joining date's label follows the choice: "Tentative Joining Date" or, once confirmed, "Joining Date"
-    if (f.joining_type === 'actual' && /^\s*tentative\s+joining\s+date\s*:?\s*$/i.test(full)) {
-      let done = false;
-      return p.replace(/(<w:t\b[^>]*>)([^<]*)<\/w:t>/g, (w, open: string, t: string) => {
-        if (done || !/tentative\s*/i.test(t)) return w;
-        done = true;
-        const v = t.replace(/tentative\s*/i, '');
-        const o = /xml:space=/.test(open) ? open : open.replace('<w:t', '<w:t xml:space="preserve"');
-        return `${o}${v.charAt(0).toUpperCase()}${v.slice(1)}</w:t>`;
-      });
     }
     if (!full.includes('[')) return p;
     const matches = [...full.matchAll(/\[([^\[\]]+)\]/g)];
@@ -175,8 +205,9 @@ async function sourceContext(src: OfferSource): Promise<any> {
 
 /** Offer letters already issued to this person for this candidacy or assignment. */
 async function existingOffers(s: any) {
-  return q(`SELECT id, ref_no, status, issued_at FROM offer_letters
-    WHERE ($1::int IS NOT NULL AND submission_id = $1) OR ($2::int IS NOT NULL AND placement_id = $2) ORDER BY issued_at DESC`, [s.submission_id ?? null, s.placement_id ?? null]);
+  return q(`SELECT id, ref_no, status, issued_at, to_char(term_start, 'YYYY-MM-DD') AS term_start, to_char(term_end, 'YYYY-MM-DD') AS term_end,
+      renewal_of, (fields->>'renewal')::boolean AS renewal, fields->>'term_months' AS term_months FROM offer_letters
+    WHERE ($1::int IS NOT NULL AND submission_id = $1) OR ($2::int IS NOT NULL AND placement_id = $2) ORDER BY term_start DESC NULLS LAST, issued_at DESC`, [s.submission_id ?? null, s.placement_id ?? null]);
 }
 
 function workLocation(mode: string, locations: any[]) {
@@ -218,10 +249,25 @@ export async function offerDefaults(source: number | OfferSource) {
   if (!s.client_code) warnings.push(`${s.client_name} has no client code yet: add one (Clients → Edit) so the letter can be numbered.`);
   if (s.pay && s.pay_unit === 'hour') warnings.push(`The ${s.kind === 'placement' ? 'pay rate' : 'offered pay'} is ₹${inr(s.pay)}/hour; the monthly fee is filled in as 168 hours. Check it.`);
   if (!fee) warnings.push(`No ${s.kind === 'placement' ? 'pay rate' : 'offered pay'} is recorded: enter the monthly fee.`);
+  if (fields.joining_date) { fields.term_start = fields.joining_date; fields.term_end = termEnd(fields.joining_date, s.term); }
+  // a renewal carries on from the latest letter still in force; the joining date stays the original one
+  const existing = await existingOffers(s);
+  const last = existing.find((o: any) => ['issued', 'accepted'].includes(o.status));
+  let renewal: Partial<OfferFields> & { renewal_of?: number; previous?: any } | null = null;
+  if (last) {
+    const prev = (await one('SELECT fields FROM offer_letters WHERE id = $1', [last.id]))!.fields as OfferFields;
+    const start = last.term_end ? dayAfter(last.term_end) : today();
+    renewal = { ...fields, ...pick(prev, ['salutation', 'address', 'first_name', 'reporting_to', 'notice']),
+      joining_date: s.kind === 'placement' && s.joining ? s.joining : prev.joining_date, joining_type: 'actual', renewal: true,
+      term_start: start, term_months: 12, term_end: termEnd(start, 12), renewal_of: last.id,
+      previous: { id: last.id, ref_no: last.ref_no, term_start: last.term_start, term_end: last.term_end } };
+    if (s.contract_end && renewal.term_end! > isoDay(s.contract_end)!) warnings.push(`The client contract ends on ${longDate(isoDay(s.contract_end)!)}, before this renewal would (${longDate(renewal.term_end!)}). That's fine if you expect the contract to be extended.`);
+  }
   const fy = financialYear(new Date());
   const next = s.client_code ? (await nextRef(plainQuery, { id: s.client_id, code: s.client_code, offer_start_seq: s.offer_start_seq, offer_start_fy: s.offer_start_fy }, fy, false)).ref : null;
-  return { fields, warnings, next_ref: next, existing: await existingOffers(s), stage: s.stage, kind: s.kind, pay_rate: s.kind === 'placement' ? fee : null, options: { salutations: SALUTATIONS, notice: NOTICE_OPTIONS } };
+  return { fields, renewal, warnings, next_ref: next, existing, stage: s.stage, kind: s.kind, pay_rate: s.kind === 'placement' ? fee : null, options: { salutations: SALUTATIONS, notice: NOTICE_OPTIONS } };
 }
+const pick = (o: any, keys: string[]) => Object.fromEntries(keys.filter((k) => o?.[k] != null && o[k] !== '').map((k) => [k, o[k]]));
 /** Same shape as a pg client, for reading the next number without taking it. */
 const plainQuery = { query: async (t: string, p: any[]) => { const rows = await q(t, p); return { rows, rowCount: rows.length }; } };
 
@@ -244,6 +290,14 @@ export function cleanFields(b: any): OfferFields {
   if (!Number.isInteger(f.term_months) || f.term_months < 1 || f.term_months > 60) throw new Error('The initial term is a whole number of months (1–60)');
   if (!Number.isFinite(f.monthly_fee) || f.monthly_fee <= 0) throw new Error('Enter the monthly consulting fee');
   f.monthly_fee = Math.round(f.monthly_fee * 100) / 100;
+  // the term: a first letter's starts on the joining date; a renewal's is given (the day after the previous term)
+  f.renewal = b.renewal === true || b.renewal === 'true';
+  if (f.renewal) f.joining_type = 'actual';
+  f.term_start = f.renewal ? date(b.term_start, 'date the renewed term starts') : f.joining_date;
+  const end = str(b.term_end, 10);
+  f.term_end = /^\d{4}-\d{2}-\d{2}$/.test(end) && !isNaN(Date.parse(end)) ? end : termEnd(f.term_start, f.term_months);
+  if (f.term_end <= f.term_start) throw new Error('The term has to end after it starts');
+  if (f.renewal && f.term_start < f.joining_date) throw new Error('A renewed term can’t start before the joining date');
   return f;
 }
 
@@ -272,19 +326,30 @@ export async function issueOffer(source: number | OfferSource, b: any, userId?: 
   const s = await sourceContext(srcOf(source));
   if (!s) throw new Error(srcOf(source).placement_id ? 'Contractor not found' : 'Candidate not found on this requirement');
   if (!s.client_code) throw new Error(`${s.client_name} has no client code yet. Add one (Clients → Edit) so the letter can be numbered.`);
-  const live = (await existingOffers(s)).find((o: any) => ['issued', 'accepted'].includes(o.status));
-  if (live) throw new Error(`${f.full_name} already has offer letter ${live.ref_no}. Revise that one, or withdraw it first.`);
+  const existing = await existingOffers(s);
+  const clash = overlapping(existing, f);
+  if (clash) throw new Error(clash.term_end
+    ? `${f.full_name} already has ${clash.ref_no} for ${longDate(clash.term_start)} to ${longDate(clash.term_end)}. Renew from ${longDate(dayAfter(clash.term_end))}, or revise or withdraw that letter.`
+    : `${f.full_name} already has offer letter ${clash.ref_no}. Revise that one, or withdraw it first.`);
+  // a renewal follows the latest letter in force that ended before it starts
+  const renewalOf = f.renewal ? existing.find((o: any) => ['issued', 'accepted'].includes(o.status) && o.term_end && o.term_end < f.term_start!)?.id ?? null : null;
   const fy = financialYear(new Date(f.letter_date + 'T00:00:00Z'));
   const { row, buf, unknown } = await tx(async (c) => {
     const { ref, seq } = await nextRef(c, { id: s.client_id, code: s.client_code, offer_start_seq: s.offer_start_seq, offer_start_fy: s.offer_start_fy }, fy);
     const doc = await buildOfferDocx(f, ref);
-    const row = (await c.query(`INSERT INTO offer_letters (submission_id, placement_id, requirement_id, person_id, client_id, ref_no, fy, seq, fields, issued_by)
-      VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10) RETURNING *`, [s.submission_id ?? null, s.placement_id ?? null, s.requirement_id ?? null, s.person_id, s.client_id, ref, fy, seq, JSON.stringify(f), userId ?? null])).rows[0];
+    const row = (await c.query(`INSERT INTO offer_letters (submission_id, placement_id, requirement_id, person_id, client_id, ref_no, fy, seq, fields, issued_by, term_start, term_end, renewal_of)
+      VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13) RETURNING *`, [s.submission_id ?? null, s.placement_id ?? null, s.requirement_id ?? null, s.person_id, s.client_id, ref, fy, seq, JSON.stringify(f), userId ?? null, f.term_start, f.term_end, renewalOf])).rows[0];
     return { row, ...doc };
   });
   await storeDocx(row.id, row.ref_no, buf);
   const pay = s.kind === 'placement' && s.pay ? (s.pay_unit === 'hour' ? Math.round(s.pay * 168) : s.pay) : null;
   return { ...row, unknown_placeholders: unknown, note: pay && pay !== f.monthly_fee ? `The letter says ₹${inr(f.monthly_fee)}/month but ${f.full_name}'s pay rate on the contract is ₹${inr(pay)}/month. Update the pay rate on the contract if the letter is right.` : undefined };
+}
+
+/** A letter in force (issued or accepted) whose term overlaps the new one; letters without dates count as overlapping. */
+function overlapping(existing: any[], f: OfferFields, exceptId?: number) {
+  return existing.find((o: any) => o.id !== exceptId && ['issued', 'accepted'].includes(o.status)
+    && (!o.term_start || !o.term_end || !(o.term_end < f.term_start! || o.term_start > f.term_end!)));
 }
 
 /** Change an issued letter: same Ref. No., new document. */
@@ -293,8 +358,10 @@ export async function reviseOffer(id: number, b: any, userId?: number) {
   if (!o) throw new Error('Offer letter not found');
   if (o.status !== 'issued') throw new Error(`This offer letter is ${o.status}; only an issued letter can be revised`);
   const f = cleanFields(b);
+  const clash = overlapping(await existingOffers(o), f, id);
+  if (clash) throw new Error(`These dates overlap ${clash.ref_no}${clash.term_end ? ` (${longDate(clash.term_start)} to ${longDate(clash.term_end)})` : ''}.`);
   const doc = await buildOfferDocx(f, o.ref_no);
-  await q('UPDATE offer_letters SET fields = $2, revised_at = now() WHERE id = $1', [id, JSON.stringify(f)]);
+  await q('UPDATE offer_letters SET fields = $2, revised_at = now(), term_start = $3, term_end = $4 WHERE id = $1', [id, JSON.stringify(f), f.term_start, f.term_end]);
   await storeDocx(id, o.ref_no, doc.buf);
   if (o.submission_id) await q(`UPDATE submissions SET offered_pay = $2, pay_unit = 'month' WHERE id = $1 AND stage IN ('selected', 'offered')`, [o.submission_id, f.monthly_fee]);
   return { ...(await one('SELECT * FROM offer_letters WHERE id = $1', [id])), unknown_placeholders: doc.unknown, revised_by: userId };
@@ -324,10 +391,30 @@ export async function listOffers(filter: { requirement_id?: number; client_id?: 
   for (const [k, v] of Object.entries(filter)) if (v) { params.push(v); where.push(`o.${k} = $${params.length}`); }
   return q(`SELECT o.id, o.ref_no, o.status, o.issued_at, o.revised_at, o.status_at, o.status_note, o.submission_id, o.placement_id, o.requirement_id, o.person_id, o.client_id,
       o.fields->>'full_name' AS full_name, o.fields->>'designation' AS designation, o.fields->>'joining_date' AS joining_date, coalesce(o.fields->>'joining_type', 'tentative') AS joining_type,
-      (o.fields->>'monthly_fee')::numeric AS monthly_fee, c.name AS client, r.title AS requirement, u.name AS issued_by_name, k.name AS contract_name
+      (o.fields->>'monthly_fee')::numeric AS monthly_fee, to_char(o.term_start, 'YYYY-MM-DD') AS term_start, to_char(o.term_end, 'YYYY-MM-DD') AS term_end,
+      o.renewal_of, coalesce((o.fields->>'renewal')::boolean, false) AS renewal, c.name AS client, r.title AS requirement, u.name AS issued_by_name, k.name AS contract_name
     FROM offer_letters o JOIN clients c ON c.id = o.client_id LEFT JOIN requirements r ON r.id = o.requirement_id LEFT JOIN users u ON u.id = o.issued_by
       LEFT JOIN placements opl ON opl.id = o.placement_id LEFT JOIN contracts k ON k.id = opl.contract_id
     ${where.length ? `WHERE ${where.join(' AND ')}` : ''} ORDER BY o.issued_at DESC`, params);
+}
+
+/**
+ * Contractors whose engagement term (their latest letter in force) ends within `days`, or ended in the last week
+ * with no renewal yet: with their joining date, the letter's term and the client contract's end.
+ */
+export async function termsEndingSoon(days = 30) {
+  return q(`SELECT o.id, o.ref_no, o.status, o.person_id, o.placement_id, o.submission_id, o.client_id, o.fields->>'full_name' AS full_name,
+      o.fields->>'designation' AS designation, c.name AS client,
+      to_char(coalesce(pl.start_date, (o.fields->>'joining_date')::date), 'YYYY-MM-DD') AS joining_date,
+      to_char(o.term_start, 'YYYY-MM-DD') AS term_start, to_char(o.term_end, 'YYYY-MM-DD') AS term_end, (o.term_end - CURRENT_DATE) AS days_left,
+      k.id AS contract_id, k.name AS contract_name, to_char(k.end_date, 'YYYY-MM-DD') AS contract_end, pl.status AS placement_status
+    FROM offer_letters o JOIN clients c ON c.id = o.client_id
+      LEFT JOIN placements pl ON pl.id = o.placement_id LEFT JOIN contracts k ON k.id = pl.contract_id
+    WHERE o.status IN ('issued', 'accepted') AND o.term_end BETWEEN CURRENT_DATE - 7 AND CURRENT_DATE + $1::int
+      AND coalesce(pl.status, 'active') <> 'ended'
+      AND NOT EXISTS (SELECT 1 FROM offer_letters n WHERE n.id <> o.id AND n.status IN ('issued', 'accepted') AND n.person_id = o.person_id
+        AND n.client_id = o.client_id AND n.term_start > o.term_start)
+    ORDER BY o.term_end`, [days]);
 }
 
 /** The next Ref. No. a client's offer letter would get (nothing is taken). */

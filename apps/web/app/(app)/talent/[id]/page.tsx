@@ -91,7 +91,7 @@ function BankForm({ personId, onClose }: { personId: number; onClose: () => void
 
 /** The contracts this person works (or worked) on, with their rate changes and offer letters, current ones first. */
 function ContractsAndOffers({ placements, offers, name, onChanged }: { placements: any[]; offers: any[] | null; name: string; onChanged: () => void }) {
-  const [offerFor, setOfferFor] = useState<number | null>(null);
+  const [offerFor, setOfferFor] = useState<{ pid: number; renew?: boolean } | null>(null);
   const canOffer = ['admin', 'recruiter', 'account_manager', 'hr_ops'].includes(getUser()?.role ?? '');
   const offersFor = (pl: any) => (offers ?? []).filter((o) => o.placement_id === pl.id || (pl.submission_id && o.submission_id === pl.submission_id));
   const linked = new Set(placements.flatMap((pl) => offersFor(pl).map((o: any) => o.id)));
@@ -107,16 +107,21 @@ function ContractsAndOffers({ placements, offers, name, onChanged }: { placement
         <div className="spread" style={{ alignItems: 'flex-start', gap: 8 }}>
           <div><b>{pl.role_title}</b> <span className="muted">at</span> <Link href={`/clients/${pl.client_id}`}>{pl.client}</Link>
             <div className="small muted">{pl.contract_name ? <>Contract <b>{pl.contract_name}</b>{pl.po_number ? ` · PO ${pl.po_number}` : ''} · </> : 'No contract yet · '}
-              {date(pl.start_date)} – {pl.end_date ? date(pl.end_date) : pl.contract_end ? `${date(pl.contract_end)} (contract end)` : 'open-ended'}{pl.client_employee_ref ? ` · Emp ID ${pl.client_employee_ref}` : ''}</div></div>
+              Joined <b>{date(pl.start_date)}</b> · at the client until {pl.end_date ? date(pl.end_date) : pl.contract_end ? `${date(pl.contract_end)} (contract end)` : 'open-ended'}{pl.client_employee_ref ? ` · Emp ID ${pl.client_employee_ref}` : ''}</div></div>
           <Badge tone={pl.status === 'active' ? 'green' : pl.status === 'upcoming' ? 'blue' : 'gray'}>{pl.status}</Badge>
         </div>
         <div className="small" style={{ marginTop: 6 }}>Bill <b>{money(pl.bill_rate, pl.rate_unit)}</b> · Pay <b>{money(pl.pay_rate, pl.rate_unit)}</b>
           {Number(pl.bill_rate) > 0 && <span className="muted"> · margin {Math.round(((pl.bill_rate - pl.pay_rate) / pl.bill_rate) * 1000) / 10}%</span>}</div>
         {pl.rate_changes?.length > 0 && <div className="small muted" style={{ marginTop: 2 }}>{pl.rate_changes.map((c: any) => `From ${new Date(c.effective_from).toLocaleDateString('en-GB', { month: 'short', year: 'numeric' })}: bill ${money(c.old_bill_rate, c.rate_unit)} → ${money(c.new_bill_rate, c.rate_unit)}, pay ${money(c.old_pay_rate, c.rate_unit)} → ${money(c.new_pay_rate, c.rate_unit)}`).join(' · ')}</div>}
-        {offers && <div className="row small" style={{ gap: 6, marginTop: 6, flexWrap: 'wrap' }}>
-          {os.length ? os.map((o: any) => <span key={o.id} className="row" style={{ gap: 4 }}><span className="muted">Offer letter</span> <span className="mono">{o.ref_no}</span> <Badge tone={tone(o.status) as any}>{o.status}</Badge> <span className="muted">{date(o.issued_at)}</span> <OfferDownloads id={o.id} /></span>)
+        {offers && <div className="small" style={{ marginTop: 6 }}>
+          {os.length ? os.map((o: any) => <div key={o.id} className="row" style={{ gap: 6, flexWrap: 'wrap' }}>
+              <span className="muted" style={{ minWidth: 92 }}>{o.renewal ? 'Renewal letter' : 'Offer letter'}</span> <span className="mono">{o.ref_no}</span> <Badge tone={tone(o.status) as any}>{o.status}</Badge>
+              {o.term_start && o.term_end ? <span>term <b>{date(o.term_start)} – {date(o.term_end)}</b></span> : <span className="muted">issued {date(o.issued_at)}</span>}
+              <OfferDownloads id={o.id} /></div>)
             : <span className="muted">No offer letter</span>}
-          {canOffer && !live && <Button small kind="ghost" onClick={() => setOfferFor(pl.id)}>Issue offer letter</Button>}
+          {canOffer && pl.status !== 'ended' && <div style={{ marginTop: 4 }}>{live
+            ? <Button small kind="ghost" onClick={() => setOfferFor({ pid: pl.id, renew: true })}>Renew engagement</Button>
+            : <Button small kind="ghost" onClick={() => setOfferFor({ pid: pl.id })}>Issue offer letter</Button>}</div>}
         </div>}
       </div>);
   };
@@ -131,6 +136,6 @@ function ContractsAndOffers({ placements, offers, name, onChanged }: { placement
             <div className="small muted">{o.designation} · {o.client}{o.requirement_id ? <> · <Link href={`/requirements/${o.requirement_id}`}>requirement</Link></> : ''} · issued {date(o.issued_at)}</div></div><OfferDownloads id={o.id} /></div>)}</div></>}
       </div>}
     </Card>
-    {offerFor && <OfferLetterModal placementIds={[offerFor]} onClose={() => setOfferFor(null)} onDone={onChanged} />}
+    {offerFor && <OfferLetterModal placementIds={[offerFor.pid]} renew={offerFor.renew} onClose={() => setOfferFor(null)} onDone={onChanged} />}
   </>;
 }

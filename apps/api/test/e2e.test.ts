@@ -1264,7 +1264,7 @@ test('offer letters: defaults, preview without a number, OFFER/<code>/BLR/<FY>/<
   if (pdf.statusCode === 200) assert.equal(pdf.rawPayload.subarray(0, 5).toString(), '%PDF-'); else assert.equal(pdf.statusCode, 501); // LibreOffice may be missing
 
   // one live offer per candidate; revise keeps the number
-  assert.match((await call('POST', '/offers', { submission_id: s1.id, fields })).body.error, /already has offer letter/);
+  assert.match((await call('POST', '/offers', { submission_id: s1.id, fields })).body.error, /already has OFFER\/OFC.* for 4 January 2027 to 3 October 2027/);
   const rv = (await call('PUT', `/offers/${o1.id}`, { fields: { ...fields, monthly_fee: 170000 } })).body;
   assert.equal(rv.ref_no, o1.ref_no); assert.ok(rv.revised_at);
   assert.equal(Number((await db.q('SELECT offered_pay FROM submissions WHERE id = $1', [s1.id]))[0].offered_pay), 170000);
@@ -1407,7 +1407,8 @@ test('contracts: edit rate cards and contractor rates from a month (earlier mont
   const o = (await call('POST', '/offers', { placement_id: plId, fields: { ...d.fields, salutation: 'Mr.', monthly_fee: 160000 } })).body;
   assert.equal(o.ref_no, `OFFER/RTC/BLR/${fy}/7`, JSON.stringify(o)); assert.equal(o.placement_id, plId);
   assert.match(o.note, /pay rate on the contract is ₹1,65,000/);
-  assert.match((await call('POST', '/offers', { placement_id: plId, fields: { ...d.fields, salutation: 'Mr.' } })).body.error, /already has offer letter/);
+  assert.equal(d.fields.term_start, '2027-03-01'); assert.equal(d.fields.term_end, '2027-12-31');
+  assert.match((await call('POST', '/offers', { placement_id: plId, fields: { ...d.fields, salutation: 'Mr.' } })).body.error, /already has OFFER\/RTC.* for 1 March 2027 to 31 December 2027\. Renew from 1 January 2028/);
   assert.equal((await call('GET', `/placements/${plId}/offer-defaults`)).body.existing[0].ref_no, o.ref_no);
   // bulk by contractor
   const bulk = (await call('POST', '/offers/bulk', { items: [{ placement_id: plId, fields: { ...d.fields, salutation: 'Mr.' } }] })).body;
@@ -1420,4 +1421,38 @@ test('contracts: edit rate cards and contractor rates from a month (earlier mont
   assert.equal(prof.placements[0].contract_name, 'Rateco SOW'); assert.equal(prof.placements[0].po_number, 'PO-R1');
   assert.equal(Number(prof.placements[0].rate_changes[0].old_bill_rate), 200000);
   assert.equal(prof.offers[0].ref_no, o.ref_no); assert.equal(prof.offers[0].contract_name, 'Rateco SOW');
+  assert.equal(prof.offers[0].term_start, '2027-03-01'); assert.equal(prof.offers[0].term_end, '2027-12-31');
+
+  // renewal: the joining date stays; the new term carries on the day after the last one ends
+  const d2 = (await call('GET', `/placements/${plId}/offer-defaults`)).body;
+  const rn = d2.renewal;
+  assert.equal(rn.renewal, true); assert.equal(rn.renewal_of, o.id); assert.equal(rn.joining_date, '2027-03-01'); assert.equal(rn.salutation, 'Mr.');
+  assert.equal(rn.term_start, '2028-01-01'); assert.equal(rn.term_months, 12); assert.equal(rn.term_end, '2028-12-31');
+  assert.ok(d2.warnings.some((w: string) => /client contract ends on/.test(w)), JSON.stringify(d2.warnings));
+  const JSZip = (await import('jszip')).default;
+  const plain = (x: string) => x.replace(/<[^>]+>/g, '');
+  const pv = await app.inject({ method: 'POST', url: '/offers/preview', payload: { placement_id: plId, fields: rn, format: 'docx' }, headers: H() });
+  const txt = plain(await (await JSZip.loadAsync(pv.rawPayload)).file('word/document.xml')!.async('string'));
+  for (const re of [/Renewal of Consulting Engagement/, /Renewed Term/, /12 months \(1 January 2028 to 31 December 2028\)/, /renewed term of 12 months/, /Joining Date1 March 2027/, /continued association/])
+    assert.match(txt, re);
+  assert.doesNotMatch(txt, /Tentative|Initial Term|position of/);
+  // the first letter (actual joining date) gives its dates too
+  const pv1 = await app.inject({ method: 'GET', url: `/offers/${o.id}/docx`, headers: H() });
+  assert.match(plain(await (await JSZip.loadAsync(pv1.rawPayload)).file('word/document.xml')!.async('string')), /10 months \(1 March 2027 to 31 December 2027\), extendable/);
+  assert.match((await call('POST', '/offers', { placement_id: plId, fields: { ...rn, term_start: '2027-11-01' } })).body.error, /already has .*Renew from 1 January 2028/);
+  const r = (await call('POST', '/offers', { placement_id: plId, fields: rn })).body;
+  assert.equal(r.ref_no, `OFFER/RTC/BLR/${fy}/8`, JSON.stringify(r)); assert.equal(r.renewal_of, o.id);
+  assert.equal(String(r.term_start).slice(0, 10) <= '2028-01-01', true);
+  const d3 = (await call('GET', `/placements/${plId}/offer-defaults`)).body;
+  assert.equal(d3.renewal.term_start, '2029-01-01'); assert.equal(d3.renewal.renewal_of, r.id); // the next renewal follows the latest
+
+  // dashboard: a term and a client contract ending within a month
+  await db.q(`UPDATE offer_letters SET term_end = CURRENT_DATE + 10 WHERE id = $1`, [r.id]);
+  await db.q(`UPDATE contracts SET end_date = CURRENT_DATE + 20 WHERE id = $1`, [k.id]);
+  const dash = (await call('GET', '/dashboard')).body;
+  const te = dash.terms_ending.filter((t: any) => t.person_id === person.id);
+  assert.equal(te.length, 1); assert.equal(te[0].id, r.id); assert.equal(te[0].joining_date, '2027-03-01'); assert.equal(te[0].term_start, '2028-01-01'); assert.equal(Number(te[0].days_left), 10);
+  const ce = dash.contracts_ending.find((x: any) => x.id === k.id);
+  assert.ok(ce, JSON.stringify(dash.contracts_ending)); assert.equal(Number(ce.days_left), 20);
+  assert.equal(ce.contractors[0].joining_date, '2027-03-01'); assert.ok(ce.contractors[0].term_end);
 });

@@ -8,6 +8,7 @@ import { irpConfigured } from '../lib/irp.js';
 import { TEMPLATES } from '../lib/messaging.js';
 import { runDueJobs, runDailyIfDue } from '../lib/jobs.js';
 import { officeStatus } from '../lib/office.js';
+import { termsEndingSoon } from '../lib/offerLetter.js';
 
 export default async function coreRoutes(app: FastifyInstance) {
   app.get('/health', async () => ({ ok: true, pdf: officeStatus() }));
@@ -103,7 +104,21 @@ export default async function coreRoutes(app: FastifyInstance) {
     const upcoming = await q(`SELECT i.id, i.start_at, i.round, i.status, p.full_name, p.id AS person_id, r.title, c.name AS client FROM interviews i
       JOIN submissions s ON s.id = i.submission_id JOIN persons p ON p.id = s.person_id JOIN requirements r ON r.id = s.requirement_id
       JOIN clients c ON c.id = r.client_id WHERE i.start_at >= now() - interval '2 hours' AND i.status NOT IN ('cancelled','completed') ORDER BY i.start_at LIMIT 8`);
-    return { counts, margins, funnel, upcoming };
+    // what ends within a month: contractors' engagement terms (their offer letters) and client contracts
+    const terms_ending = await termsEndingSoon(30);
+    const contracts_ending = await q(`SELECT k.id, k.name, k.client_id, c.name AS client, to_char(k.start_date, 'YYYY-MM-DD') AS start_date,
+        to_char(k.end_date, 'YYYY-MM-DD') AS end_date, (k.end_date - CURRENT_DATE) AS days_left, k.po_number,
+        (SELECT coalesce(json_agg(json_build_object('placement_id', pl.id, 'person_id', pl.person_id, 'name', p.full_name,
+            'joining_date', to_char(pl.start_date, 'YYYY-MM-DD'), 'end_date', to_char(pl.end_date, 'YYYY-MM-DD'),
+            'term_end', (SELECT to_char(max(o.term_end), 'YYYY-MM-DD') FROM offer_letters o WHERE o.status IN ('issued', 'accepted')
+              AND (o.placement_id = pl.id OR (o.person_id = pl.person_id AND o.client_id = pl.client_id))))
+          ORDER BY p.full_name), '[]')
+          FROM placements pl JOIN persons p ON p.id = pl.person_id WHERE pl.contract_id = k.id AND pl.status <> 'ended') AS contractors
+      FROM contracts k JOIN clients c ON c.id = k.client_id
+      WHERE k.end_date BETWEEN CURRENT_DATE AND CURRENT_DATE + 30
+        AND EXISTS (SELECT 1 FROM placements pl WHERE pl.contract_id = k.id AND pl.status <> 'ended')
+      ORDER BY k.end_date`);
+    return { counts, margins, funnel, upcoming, terms_ending, contracts_ending };
   });
 
   app.get('/messages', async (req) => {

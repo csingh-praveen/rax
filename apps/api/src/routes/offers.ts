@@ -55,6 +55,7 @@ export default async function offerRoutes(app: FastifyInstance) {
     }
     try {
       const f = cleanFields(b.fields ?? {});
+      if (f.renewal) return await issueOffer(await renewalSource(sid), f, req.user?.id); // already working: no pipeline move
       const prev = await one('SELECT stage, offered_pay, pay_unit FROM submissions WHERE id = $1', [sid]);
       const err = await markOffered(sid, f.monthly_fee, req.user);
       if (err) return reply.code(400).send({ error: err });
@@ -77,6 +78,7 @@ export default async function offerRoutes(app: FastifyInstance) {
       }
       try {
         const f = cleanFields(it.fields ?? {});
+        if (f.renewal) { done.push(await issueOffer(await renewalSource(sid), f, req.user?.id)); continue; }
         const prev = await one('SELECT stage, offered_pay, pay_unit FROM submissions WHERE id = $1', [sid]);
         const err = await markOffered(sid, f.monthly_fee, req.user);
         if (err) { failed.push({ submission_id: sid, name, error: err }); continue; }
@@ -114,4 +116,10 @@ export default async function offerRoutes(app: FastifyInstance) {
       return f ? send(reply, f, !(req.query as any).download) : reply.code(404).send({ error: 'Not found' });
     } catch (e: any) { return reply.code(503).send({ error: e.message }); }
   });
+}
+
+/** A renewal belongs to the contractor's assignment when the candidate has one. */
+async function renewalSource(sid: number) {
+  const pl = await one('SELECT id FROM placements WHERE submission_id = $1 ORDER BY start_date DESC LIMIT 1', [sid]);
+  return pl ? { placement_id: Number(pl.id) } : { submission_id: sid };
 }
