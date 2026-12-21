@@ -2,6 +2,7 @@
 import { use, useState } from 'react';
 import Link from 'next/link';
 import { KycDocuments } from '@/components/KycDocuments';
+import { OfferLetterModal, OfferDownloads } from '@/components/OfferLetterModal';
 import { useRouter } from 'next/navigation';
 import { api, fileUrl, getUser, downloadUrl, originalResume } from '@/lib/api';
 import { Alert, Badge, Button, Card, Empty, Field, Loading, Modal, Page, Tabs, date, dateTime, rate, useAction, useApi, useForm } from '@/lib/ui';
@@ -65,8 +66,7 @@ export default function PersonDetail({ params }: { params: Promise<{ id: string 
         <div className="grid g2">
           <Card title="Submissions" pad={false}>{data.submissions.length ? <table className="t"><tbody>{data.submissions.map((s: any) => (
             <tr key={s.id}><td><Link href={`/requirements/${s.requirement_id}`}>{s.title}</Link><div className="small muted">{s.client}</div></td><td><span className={`score ${s.match_score >= 75 ? 'hi' : 'mid'}`}>{s.match_score}</span></td><td><Badge>{s.stage}</Badge></td></tr>))}</tbody></table> : <Empty>Not submitted anywhere</Empty>}</Card>
-          <Card title="Assignments" pad={false}>{data.placements.length ? <table className="t"><tbody>{data.placements.map((pl: any) => (
-            <tr key={pl.id}><td>{pl.role_title}<div className="small muted">{pl.client} · {date(pl.start_date)} – {date(pl.end_date)}</div></td><td className="n small">bill {rate(pl.bill_rate, pl.rate_unit)}<br />pay {rate(pl.pay_rate, pl.rate_unit)}</td><td><Badge>{pl.status}</Badge></td></tr>))}</tbody></table> : <Empty>No assignments</Empty>}</Card>
+          <ContractsAndOffers placements={data.placements} offers={data.offers} name={p.full_name} onChanged={reload} />
         </div>
       )}
       {tab === 'kyc' && <Card title={<span>ID, address &amp; education documents <span className="small muted" style={{ fontWeight: 400 }}>Aadhaar, PAN, passport, address proof, degree and experience certificates</span></span>}><KycDocuments personId={Number(id)} name={p.full_name} /></Card>}
@@ -87,4 +87,50 @@ function BankForm({ personId, onClose }: { personId: number; onClose: () => void
     <Field label="Account number"><input value={f.v.account_number} onChange={f.set('account_number')} /></Field>
     <Field label="IFSC"><input value={f.v.ifsc} onChange={f.set('ifsc')} /></Field>
   </div><div className="modal-foot"><Button onClick={onClose}>Cancel</Button><Button kind="primary" busy={a.busy} onClick={() => a.run(async () => { const r = await api(`/persons/${personId}/bank`, { method: 'PUT', body: f.v }); if (!r.ok) throw new Error(r.error); onClose(); })}>Save</Button></div></Modal>;
+}
+
+/** The contracts this person works (or worked) on, with their rate changes and offer letters, current ones first. */
+function ContractsAndOffers({ placements, offers, name, onChanged }: { placements: any[]; offers: any[] | null; name: string; onChanged: () => void }) {
+  const [offerFor, setOfferFor] = useState<number | null>(null);
+  const canOffer = ['admin', 'recruiter', 'account_manager', 'hr_ops'].includes(getUser()?.role ?? '');
+  const offersFor = (pl: any) => (offers ?? []).filter((o) => o.placement_id === pl.id || (pl.submission_id && o.submission_id === pl.submission_id));
+  const linked = new Set(placements.flatMap((pl) => offersFor(pl).map((o: any) => o.id)));
+  const loose = (offers ?? []).filter((o) => !linked.has(o.id));
+  const current = placements.filter((pl) => pl.status !== 'ended'), past = placements.filter((pl) => pl.status === 'ended');
+  const money = (n: any, u: string) => `₹${new Intl.NumberFormat('en-IN').format(Number(n))}/${u === 'hour' ? 'hr' : 'mo'}`;
+  const tone = (st: string) => (st === 'accepted' ? 'green' : st === 'issued' ? 'blue' : 'gray');
+  const block = (pl: any) => {
+    const os = offersFor(pl);
+    const live = os.find((o: any) => ['issued', 'accepted'].includes(o.status));
+    return (
+      <div key={pl.id} className="kyc-item">
+        <div className="spread" style={{ alignItems: 'flex-start', gap: 8 }}>
+          <div><b>{pl.role_title}</b> <span className="muted">at</span> <Link href={`/clients/${pl.client_id}`}>{pl.client}</Link>
+            <div className="small muted">{pl.contract_name ? <>Contract <b>{pl.contract_name}</b>{pl.po_number ? ` · PO ${pl.po_number}` : ''} · </> : 'No contract yet · '}
+              {date(pl.start_date)} – {pl.end_date ? date(pl.end_date) : pl.contract_end ? `${date(pl.contract_end)} (contract end)` : 'open-ended'}{pl.client_employee_ref ? ` · Emp ID ${pl.client_employee_ref}` : ''}</div></div>
+          <Badge tone={pl.status === 'active' ? 'green' : pl.status === 'upcoming' ? 'blue' : 'gray'}>{pl.status}</Badge>
+        </div>
+        <div className="small" style={{ marginTop: 6 }}>Bill <b>{money(pl.bill_rate, pl.rate_unit)}</b> · Pay <b>{money(pl.pay_rate, pl.rate_unit)}</b>
+          {Number(pl.bill_rate) > 0 && <span className="muted"> · margin {Math.round(((pl.bill_rate - pl.pay_rate) / pl.bill_rate) * 1000) / 10}%</span>}</div>
+        {pl.rate_changes?.length > 0 && <div className="small muted" style={{ marginTop: 2 }}>{pl.rate_changes.map((c: any) => `From ${new Date(c.effective_from).toLocaleDateString('en-GB', { month: 'short', year: 'numeric' })}: bill ${money(c.old_bill_rate, c.rate_unit)} → ${money(c.new_bill_rate, c.rate_unit)}, pay ${money(c.old_pay_rate, c.rate_unit)} → ${money(c.new_pay_rate, c.rate_unit)}`).join(' · ')}</div>}
+        {offers && <div className="row small" style={{ gap: 6, marginTop: 6, flexWrap: 'wrap' }}>
+          {os.length ? os.map((o: any) => <span key={o.id} className="row" style={{ gap: 4 }}><span className="muted">Offer letter</span> <span className="mono">{o.ref_no}</span> <Badge tone={tone(o.status) as any}>{o.status}</Badge> <span className="muted">{date(o.issued_at)}</span> <OfferDownloads id={o.id} /></span>)
+            : <span className="muted">No offer letter</span>}
+          {canOffer && !live && <Button small kind="ghost" onClick={() => setOfferFor(pl.id)}>Issue offer letter</Button>}
+        </div>}
+      </div>);
+  };
+  return <>
+    <Card title="Contracts & offer letters" pad={false}>
+      {!placements.length && !loose.length ? <Empty>Not on any contract yet</Empty> : <div className="stack" style={{ gap: 0 }}>
+        {current.length > 0 && <div className="kyc-list" style={{ border: 0, borderRadius: 0 }}>{current.map(block)}</div>}
+        {past.length > 0 && <><div className="small muted" style={{ padding: '10px 12px 4px', textTransform: 'uppercase', letterSpacing: '.06em' }}>Past contracts</div>
+          <div className="kyc-list" style={{ border: 0, borderRadius: 0 }}>{past.map(block)}</div></>}
+        {loose.length > 0 && <><div className="small muted" style={{ padding: '10px 12px 4px', textTransform: 'uppercase', letterSpacing: '.06em' }}>Other offer letters</div>
+          <div className="kyc-list" style={{ border: 0, borderRadius: 0 }}>{loose.map((o: any) => <div key={o.id} className="kyc-item spread"><div><span className="mono small">{o.ref_no}</span> <Badge tone={tone(o.status) as any}>{o.status}</Badge>
+            <div className="small muted">{o.designation} · {o.client}{o.requirement_id ? <> · <Link href={`/requirements/${o.requirement_id}`}>requirement</Link></> : ''} · issued {date(o.issued_at)}</div></div><OfferDownloads id={o.id} /></div>)}</div></>}
+      </div>}
+    </Card>
+    {offerFor && <OfferLetterModal placementIds={[offerFor]} onClose={() => setOfferFor(null)} onDone={onChanged} />}
+  </>;
 }

@@ -44,10 +44,10 @@ function OfferForm({ v, set }: { v: any; set: (patch: any) => void }) {
   );
 }
 
-type Item = { sid: number; name: string; fields: any; warnings: string[]; next_ref: string | null; existing: any[]; open: boolean };
+type Item = { sid?: number; pid?: number; name: string; fields: any; warnings: string[]; next_ref: string | null; existing: any[]; open: boolean };
 
-/** `submissionIds` to issue new letters; `offerId` to revise one. */
-export function OfferLetterModal({ submissionIds, offerId, onClose, onDone }: { submissionIds?: number[]; offerId?: number; onClose: () => void; onDone?: () => void }) {
+/** `submissionIds` (pipeline candidates) or `placementIds` (contractors on a contract) to issue new letters; `offerId` to revise one. */
+export function OfferLetterModal({ submissionIds, placementIds, offerId, onClose, onDone }: { submissionIds?: number[]; placementIds?: number[]; offerId?: number; onClose: () => void; onDone?: () => void }) {
   const [items, setItems] = useState<Item[] | null>(null);
   const [revise, setRevise] = useState<any>(null);
   const [result, setResult] = useState<{ done: any[]; failed: any[] } | null>(null);
@@ -57,34 +57,40 @@ export function OfferLetterModal({ submissionIds, offerId, onClose, onDone }: { 
   useEffect(() => {
     load.run(async () => {
       if (offerId) { const o = await api(`/offers/${offerId}`); setRevise(o); setItems([{ sid: o.submission_id, name: o.fields.full_name, fields: o.fields, warnings: [], next_ref: o.ref_no, existing: [], open: true }]); return; }
-      const ds = await Promise.all((submissionIds ?? []).map(async (sid) => ({ sid, d: await api(`/submissions/${sid}/offer-defaults`) })));
-      setItems(ds.map(({ sid, d }) => ({ sid, name: d.fields.full_name, fields: d.fields, warnings: d.warnings, next_ref: d.next_ref, existing: d.existing.filter((x: any) => ['issued', 'accepted'].includes(x.status)), open: (submissionIds ?? []).length === 1 })));
+      const ds = await Promise.all([
+        ...(submissionIds ?? []).map(async (sid) => ({ sid, d: await api(`/submissions/${sid}/offer-defaults`) })),
+        ...(placementIds ?? []).map(async (pid) => ({ pid, d: await api(`/placements/${pid}/offer-defaults`) })),
+      ]);
+      setItems(ds.map(({ sid, pid, d }: any) => ({ sid, pid, name: d.fields.full_name, fields: d.fields, warnings: d.warnings, next_ref: d.next_ref, existing: d.existing.filter((x: any) => ['issued', 'accepted'].includes(x.status)), open: ds.length === 1 })));
     });
   }, []); // eslint-disable-line
 
   const setItem = (i: number, patch: Partial<Item>) => setItems((cur) => cur!.map((x, k) => (k === i ? { ...x, ...patch } : x)));
   const setField = (i: number, patch: any) => setItems((cur) => cur!.map((x, k) => (k === i ? { ...x, fields: { ...x.fields, ...patch } } : x)));
   const ready = (items ?? []).filter((x) => !x.existing.length);
-  const many = (submissionIds ?? []).length > 1;
-  const preview = (it: Item, format: 'pdf' | 'docx') => a.run(() => getFile('/offers/preview', { body: { submission_id: it.sid, fields: it.fields, format }, save: format === 'docx' }));
+  const count = (submissionIds ?? []).length + (placementIds ?? []).length;
+  const many = count > 1;
+  const src = (it: Item) => (it.pid ? { placement_id: it.pid } : { submission_id: it.sid });
+  const preview = (it: Item, format: 'pdf' | 'docx') => a.run(() => getFile('/offers/preview', { body: { ...src(it), fields: it.fields, format }, save: format === 'docx' }));
 
   const issue = () => a.run(async () => {
     if (revise) { const r = await api(`/offers/${revise.id}`, { method: 'PUT', body: { fields: items![0].fields } }); setResult({ done: [r], failed: [] }); onDone?.(); return; }
     const missing = ready.filter((x) => !x.fields.salutation);
     if (missing.length) throw new Error(`Choose Mr./Ms. for ${missing.map((x) => x.name).join(', ')}`);
-    const r = ready.length === 1 ? { done: [await api('/offers', { body: { submission_id: ready[0].sid, fields: ready[0].fields } })], failed: [] }
-      : await api('/offers/bulk', { body: { items: ready.map((x) => ({ submission_id: x.sid, fields: x.fields })) } });
+    const r = ready.length === 1 ? { done: [await api('/offers', { body: { ...src(ready[0]), fields: ready[0].fields } })], failed: [] }
+      : await api('/offers/bulk', { body: { items: ready.map((x) => ({ ...src(x), fields: x.fields })) } });
     setResult(r); onDone?.();
   });
 
-  const title = revise ? `Revise offer letter ${revise.ref_no}` : many ? `Offer letters for ${submissionIds!.length} selected candidates` : 'Offer letter';
+  const title = revise ? `Revise offer letter ${revise.ref_no}` : many ? `Offer letters for ${count} ${placementIds?.length ? 'contractors' : 'selected candidates'}` : 'Offer letter';
   if (result) return (
     <Modal title={revise ? 'Offer letter revised' : 'Offer letters issued'} onClose={onClose} wide>
       {result.done.length > 0 && <div className="kyc-list">{result.done.map((o: any) => (
         <div key={o.id} className="kyc-item spread"><div><b>{o.fields?.full_name ?? ''}</b> <span className="mono small">{o.ref_no}</span>
-          {o.unknown_placeholders?.length > 0 && <div className="small" style={{ color: 'var(--warn)' }}>Not filled in: {o.unknown_placeholders.join(', ')}</div>}</div><OfferDownloads id={o.id} /></div>))}</div>}
-      {result.failed.length > 0 && <Alert tone="warn"><b>Not issued:</b><ul style={{ margin: '4px 0 0', paddingLeft: 18 }}>{result.failed.map((f: any) => <li key={f.submission_id} className="small">{f.name}: {f.error}</li>)}</ul></Alert>}
-      {!revise && result.done.length > 0 && <p className="small muted">The candidates are now at <b>Offered</b>. Mark letters accepted or declined from <b>Offer letters</b>.</p>}
+          {o.unknown_placeholders?.length > 0 && <div className="small" style={{ color: 'var(--warn)' }}>Not filled in: {o.unknown_placeholders.join(', ')}</div>}
+          {o.note && <div className="small" style={{ color: 'var(--warn)' }}>{o.note}</div>}</div><OfferDownloads id={o.id} /></div>))}</div>}
+      {result.failed.length > 0 && <Alert tone="warn"><b>Not issued:</b><ul style={{ margin: '4px 0 0', paddingLeft: 18 }}>{result.failed.map((f: any) => <li key={f.submission_id ?? `p${f.placement_id}`} className="small">{f.name}: {f.error}</li>)}</ul></Alert>}
+      {!revise && result.done.length > 0 && !placementIds?.length && <p className="small muted">The candidates are now at <b>Offered</b>. Mark letters accepted or declined from <b>Offer letters</b>.</p>}
       <div className="modal-foot"><Button kind="primary" onClick={onClose}>Done</Button></div>
     </Modal>);
 
@@ -93,7 +99,7 @@ export function OfferLetterModal({ submissionIds, offerId, onClose, onDone }: { 
       <Alert>{load.error}</Alert><Alert>{a.error}</Alert>
       {!items ? <p className="small muted">Preparing…</p> : <div className="stack" style={{ gap: 10 }}>
         {items.map((it, i) => (
-          <div key={it.sid} className={many ? 'kyc-item offer-card' : ''}>
+          <div key={it.sid ?? `p${it.pid}`} className={many ? 'kyc-item offer-card' : ''}>
             {many && <div className="spread" style={{ gap: 8, alignItems: 'flex-start' }}>
               <div><b>{it.name}</b> <span className="small muted">{it.fields.designation} · joins {longDate(it.fields.joining_date)} · ₹{inr(it.fields.monthly_fee)}/mo</span>
                 {it.existing.length > 0 && <div className="small"><Badge tone="amber">{`Already has ${it.existing[0].ref_no}`}</Badge> <span className="muted">not issued again</span></div>}</div>

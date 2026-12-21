@@ -1,5 +1,6 @@
 'use client';
 import { KycDocuments } from './KycDocuments';
+import { OfferLetterModal, OfferDownloads } from './OfferLetterModal';
 import { useEffect, useRef, useState } from 'react';
 import Link from 'next/link';
 import { api } from '@/lib/api';
@@ -73,6 +74,14 @@ export function ContractForm({ clientId, clientName, contract, defaults, placeme
   const f = useForm<any>({ name: '', billing_model: 'monthly', po_number: '', ot_multiplier: '1.5', start_date: '', end_date: '', msa_expiry: '', payout_policy: 'fixed_date', paid_leave_per_month: '', leave_carry_forward: true, leave_carry_max: '', ...(contract ?? defaults ?? {}) });
   const [edits, setEdits] = useState<Record<number, any>>({});
   const setEdit = (id: number, patch: any) => setEdits((e) => ({ ...e, [id]: { ...(e[id] ?? {}), ...patch } }));
+  const num = (v: any) => (v === '' || v == null ? '' : String(Number(v)));
+  const thisMonth = () => new Date().toISOString().slice(0, 7);
+  /** The earliest sensible month for new rates: not before today, the start, or the last change on record. */
+  const defaultFrom = (p: any) => [thisMonth(), p.start_date ? String(p.start_date).slice(0, 7) : '', p.last_rate_change ?? ''].sort().pop()!;
+  const ratesChanged = (p: any) => { const e = edits[p.id] ?? {}; return ['bill_rate', 'pay_rate', 'rate_unit'].some((k) => k in e && String(Number(e[k])) !== String(Number(p[k]))); };
+  const canOffer = ['admin', 'recruiter', 'account_manager', 'hr_ops'].includes(getUser()?.role ?? '');
+  const [offerFor, setOfferFor] = useState<number[] | null>(null);
+  const [after, setAfter] = useState<{ res: any; ids: number[]; notes: string[] } | null>(null);
   const a = useAction();
   const approverDefault = String(contacts.find((c) => c.role === 'approver')?.id ?? '');
   const [rows, setRows] = useState<Row[]>(() => selected.filter((x) => preselect.includes(x.submission_id)).map((x, i) => rowFromPool(x, 1000 + i, f.v.start_date ?? '', approverDefault)));
@@ -95,8 +104,17 @@ export function ContractForm({ clientId, clientName, contract, defaults, placeme
     const body = { ...f.v, ot_multiplier: Number(f.v.ot_multiplier), client_id: clientId, rate_cards: undefined, id: undefined, created_at: undefined, extensions: undefined, documents: undefined, sort_order: undefined,
       paid_leave_per_month: num(f.v.paid_leave_per_month), leave_carry_max: num(f.v.leave_carry_max), leave_carry_forward: f.v.leave_carry_forward !== false && f.v.leave_carry_forward !== 'false',
       contractors: { add: rows.map(({ key, person, requirement, margin_approved, ...r }) => ({ ...r, person_id: person.id, bill_rate: Number(r.bill_rate), pay_rate: Number(r.pay_rate) })), link, unlink,
-        update: Object.entries(edits).map(([id, e]) => ({ id: Number(id), ...e })) } };
-    onSaved(contract ? await api(`/contracts/${contract.id}`, { method: 'PATCH', body }) : await api('/contracts', { body }));
+        update: Object.entries(edits).map(([id, e]) => {
+          const pl = placements.find((x: any) => x.id === Number(id));
+          const out: any = { id: Number(id), ...e };
+          for (const k of ['bill_rate', 'pay_rate']) if (k in out) out[k] = Number(out[k]);
+          if (pl && ratesChanged(pl)) out.rates_from = out.rates_from ?? defaultFrom(pl); else { delete out.rates_from; for (const k of ['bill_rate', 'pay_rate', 'rate_unit']) delete out[k]; }
+          return out;
+        }) } };
+    const res = contract ? await api(`/contracts/${contract.id}`, { method: 'PATCH', body }) : await api('/contracts', { body });
+    const ids: number[] = res?.contractors?.added_ids ?? [];
+    const notes: string[] = res?.rate_notes ?? [];
+    if ((ids.length && canOffer) || notes.length) setAfter({ res, ids: canOffer ? ids : [], notes }); else onSaved(res);
   });
   const count = onThis.length - unlink.length + link.length + rows.length;
   return (
@@ -135,6 +153,17 @@ export function ContractForm({ clientId, clientName, contract, defaults, placeme
               <Field label="Client's employee ID"><input value={v('client_employee_ref')} onChange={(ev) => setEdit(p.id, { client_employee_ref: ev.target.value })} placeholder="if the client gave one" /></Field>
               <Field label="Accumulated paid leave" hint="Balance brought in from before RAX"><input type="number" min={0} step="0.5" value={v('leave_opening_balance')} onChange={(ev) => setEdit(p.id, { leave_opening_balance: ev.target.value })} placeholder="e.g. 4" /></Field>
               <Field label="…available from month"><input type="month" value={v('leave_opening_month')} onChange={(ev) => setEdit(p.id, { leave_opening_month: ev.target.value })} /></Field>
+              <Field label="Role"><input value={v('role_title')} onChange={(ev) => setEdit(p.id, { role_title: ev.target.value })} /></Field>
+              <Field label={`Bill rate (₹/${v('rate_unit') === 'hour' ? 'hour' : 'month'})`}><input type="number" min={0} value={num(v('bill_rate'))} onChange={(ev) => setEdit(p.id, { bill_rate: ev.target.value })} /></Field>
+              <Field label={`Pay rate (₹/${v('rate_unit') === 'hour' ? 'hour' : 'month'})`} hint={(() => { const m = Number(v('bill_rate')) > 0 ? Math.round(((Number(v('bill_rate')) - Number(v('pay_rate'))) / Number(v('bill_rate'))) * 1000) / 10 : null; return m === null ? undefined : `Margin ${m}%`; })()}><input type="number" min={0} value={num(v('pay_rate'))} onChange={(ev) => setEdit(p.id, { pay_rate: ev.target.value })} /></Field>
+              <Field label="Ends on" hint="Empty: runs with the contract"><input type="date" value={v('end_date') ? String(v('end_date')).slice(0, 10) : ''} onChange={(ev) => setEdit(p.id, { end_date: ev.target.value })} /></Field>
+              {ratesChanged(p) && <Field label="New rates apply from" span={2} hint="Months before keep the old rates; invoices already issued never change">
+                <input type="month" min={p.last_rate_change ?? undefined} value={e.rates_from ?? defaultFrom(p)} onChange={(ev) => setEdit(p.id, { rates_from: ev.target.value })} /></Field>}
+            </div>}
+            {!off && <div className="row small" style={{ gap: 8, marginTop: 6 }}>
+              {p.offer ? <><span className="muted">Offer letter</span> <span className="mono">{p.offer.ref_no}</span> <Badge tone={p.offer.status === 'accepted' ? 'green' : p.offer.status === 'issued' ? 'blue' : 'gray'}>{p.offer.status}</Badge> <OfferDownloads id={p.offer.id} /></> : <span className="muted">No offer letter yet</span>}
+              {canOffer && (!p.offer || ['declined', 'withdrawn'].includes(p.offer.status)) && <Button small kind="ghost" onClick={() => setOfferFor([p.id])}>Issue offer letter</Button>}
+              {p.rate_changes > 0 && <span className="muted">· {p.rate_changes} rate change{p.rate_changes > 1 ? 's' : ''} on record</span>}
             </div>}
           </div>;
         })}
@@ -185,6 +214,13 @@ export function ContractForm({ clientId, clientName, contract, defaults, placeme
         <p className="small muted" style={{ marginTop: 0 }}>Documents are saved to {kycFor.name}'s profile as soon as they are uploaded, and stay with them on later contracts.</p>
         <KycDocuments personId={kycFor.id} name={kycFor.name} compact />
         <div className="modal-foot"><Button kind="primary" onClick={() => setKycFor(null)}>Done</Button></div></Modal>}
+      {offerFor && <OfferLetterModal placementIds={offerFor} onClose={() => { setOfferFor(null); if (after) onSaved(after.res); }} onDone={() => { /* refreshed when the contract closes */ }} />}
+      {after && !offerFor && <Modal title="Contract saved" onClose={() => onSaved(after.res)}>
+        {after.notes.map((n) => <Alert key={n} tone="warn">{n}</Alert>)}
+        {after.ids.length > 0 && <p>{after.ids.length === 1 ? 'One contractor was' : `${after.ids.length} contractors were`} added to this contract. Issue {after.ids.length === 1 ? 'their offer letter' : 'their offer letters'} now?</p>}
+        <div className="modal-foot"><Button onClick={() => onSaved(after.res)}>{after.ids.length ? 'Not now' : 'Done'}</Button>
+          {after.ids.length > 0 && <Button kind="primary" onClick={() => setOfferFor(after.ids)}>Issue offer letter{after.ids.length > 1 ? 's' : ''}</Button>}</div>
+      </Modal>}
     </Modal>
   );
 }

@@ -1,3 +1,4 @@
+import { listOffers } from '../lib/offerLetter.js';
 import { protectBeforeMasterUpdate } from '../lib/invoiceEdit.js';
 import type { FastifyInstance } from 'fastify';
 import { q, one, insert, update } from '../db/index.js';
@@ -195,7 +196,10 @@ export default async function recruitingRoutes(app: FastifyInstance) {
       q('SELECT * FROM employment_entries WHERE person_id = $1 ORDER BY start_date DESC NULLS LAST', [id]),
       q('SELECT id, filename, mime, doc_class, class_confidence, sensitive, source, source_path, status, error, created_at, (storage_path IS NOT NULL) AS has_file FROM documents WHERE person_id = $1 ORDER BY id DESC', [id]),
       q('SELECT s.*, r.title, c.name AS client FROM submissions s JOIN requirements r ON r.id = s.requirement_id JOIN clients c ON c.id = r.client_id WHERE s.person_id = $1 ORDER BY s.id DESC', [id]),
-      q('SELECT pl.*, c.name AS client FROM placements pl JOIN clients c ON c.id = pl.client_id WHERE pl.person_id = $1 ORDER BY pl.start_date DESC', [id]),
+      q(`SELECT pl.*, c.name AS client, c.code AS client_code, k.name AS contract_name, k.po_number, k.start_date AS contract_start, k.end_date AS contract_end, k.billing_model,
+          coalesce((SELECT json_agg(json_build_object('effective_from', rc.effective_from, 'old_bill_rate', rc.old_bill_rate, 'old_pay_rate', rc.old_pay_rate, 'new_bill_rate', rc.new_bill_rate,
+            'new_pay_rate', rc.new_pay_rate, 'rate_unit', rc.new_rate_unit, 'changed_at', rc.changed_at) ORDER BY rc.effective_from DESC) FROM placement_rate_changes rc WHERE rc.placement_id = pl.id), '[]') AS rate_changes
+        FROM placements pl JOIN clients c ON c.id = pl.client_id LEFT JOIN contracts k ON k.id = pl.contract_id WHERE pl.person_id = $1 ORDER BY pl.start_date DESC`, [id]),
       q('SELECT id, requirement_id, template, changes, created_at, approved_at FROM resume_versions WHERE person_id = $1 ORDER BY id DESC', [id]),
       one('SELECT account_name, account_last4, ifsc, bank_name FROM contractor_bank_accounts WHERE person_id = $1', [id]),
     ]);
@@ -205,6 +209,8 @@ export default async function recruitingRoutes(app: FastifyInstance) {
       skills, employment, submissions, placements, resumes,
       documents: documents.filter((d) => !d.sensitive || canSeeFinance),
       bank: canSeeFinance && bank ? { ...bank, account: `••••${bank.account_last4}` } : null,
+      // offer letters, for the roles that issue or pay them
+      offers: ['admin', 'recruiter', 'account_manager', 'hr_ops', 'finance'].includes(req.user!.role) ? await listOffers({ person_id: id }) : null,
     };
   });
 

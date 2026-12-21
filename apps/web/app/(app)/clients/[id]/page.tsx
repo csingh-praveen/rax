@@ -1,15 +1,21 @@
 'use client';
 import { use, useState } from 'react';
 import Link from 'next/link';
-import { api, fileUrl } from '@/lib/api';
+import { api, fileUrl, getUser } from '@/lib/api';
 import { Alert, Badge, Button, Card, Empty, Field, Loading, Modal, Page, Stat, date, inr, rate, useAction, useApi, useForm } from '@/lib/ui';
 import { ClientForm } from '@/components/ClientForm';
 import { ContractForm } from '@/components/ContractForm';
+import { OfferLetterModal } from '@/components/OfferLetterModal';
 
 export default function ClientDetail({ params }: { params: Promise<{ id: string }> }) {
   const { id } = use(params);
   const { data, error, reload } = useApi(`/clients/${id}`);
-  const [modal, setModal] = useState<null | 'edit' | 'contact' | 'contract' | 'order' | { extend: any } | { docs: any } | { rate: number } | { contract: any }>(null);
+  const [modal, setModal] = useState<null | 'edit' | 'contact' | 'contract' | 'order' | { extend: any } | { docs: any } | { rate: number } | { rateEdit: any } | { contract: any }>(null);
+  const [offerFor, setOfferFor] = useState<number[] | null>(null);
+  const a = useAction();
+  const role = getUser()?.role ?? '';
+  const canRates = ['admin', 'account_manager', 'finance'].includes(role);
+  const canOffer = ['admin', 'recruiter', 'account_manager', 'hr_ops'].includes(role);
   if (error) return <Page title="Client"><Alert>{error}</Alert></Page>;
   if (!data) return <Page title="Client"><Loading /></Page>;
   const c = data.client;
@@ -17,6 +23,7 @@ export default function ClientDetail({ params }: { params: Promise<{ id: string 
     <Page title={c.name} subtitle={<span className="row" style={{ gap: 6, display: 'inline-flex' }}>{c.code && <Badge tone="blue">{c.code}</Badge>}<Badge tone={c.stage === 'active' ? 'green' : c.stage === 'dormant' ? 'gray' : 'amber'}>{STAGE[c.stage] ?? c.stage}</Badge>{c.legal_name && c.legal_name !== c.name && <span className="muted">{c.legal_name}</span>}</span>}
       actions={<><Button onClick={() => setModal('edit')}>Edit</Button><Link className="btn primary" href={`/requirements?new=1&client=${c.id}`}>New requirement</Link></>}>
       {!c.code && <Alert tone="warn">No client code yet: invoices use the company number format from Settings. <a href="#" onClick={(e) => { e.preventDefault(); setModal('edit'); }}>Add a client code (2 or more letters) and starting number</a> to number them like {suggestCode(c.name)}/26-27/1.</Alert>}
+      <Alert>{a.error}</Alert>
       <ClientDetails c={c} d={data.details} onEdit={() => setModal('edit')} />
       <div className="grid g2">
         <Card title="Contacts & SPOCs" actions={<Button small onClick={() => setModal('contact')}>Add contact</Button>} pad={false}>
@@ -37,11 +44,15 @@ export default function ClientDetail({ params }: { params: Promise<{ id: string 
               </div>
               {ct.extensions.length > 0 && <div className="small muted">Extended {ct.extensions.map((e: any) => `${date(e.previous_end)} → ${date(e.new_end)}${e.po_number ? ` (PO ${e.po_number})` : ''}`).join('; ')}</div>}
               <table className="t" style={{ marginTop: 6 }}><tbody>{ct.rate_cards.map((r: any) => (
-                <tr key={r.id}><td>{r.role}</td><td className="small muted">{r.exp_band}</td><td className="n">{rate(r.bill_rate, r.unit)}</td></tr>
+                <tr key={r.id}><td>{r.role}</td><td className="small muted">{r.exp_band}</td><td className="n">{rate(r.bill_rate, r.unit)}</td>
+                  {canRates && <td className="n nowrap" style={{ width: 1 }}><button className="link small" onClick={() => setModal({ rateEdit: r })}>Edit</button>{' · '}
+                    <button className="link small" style={{ color: 'var(--bad)' }} onClick={() => { if (confirm(`Delete the rate card line "${r.role}"? Contractors' own rates don't change.`)) a.run(async () => { await api(`/rate-cards/${r.id}`, { method: 'DELETE' }); reload(); }); }}>Delete</button></td>}</tr>
               ))}</tbody></table>
               {(() => { const people = data.placements.filter((p: any) => p.contract_id === ct.id);
                 return <div className="small" style={{ marginTop: 6 }}><span className="muted">Contractors: </span>{people.length
-                  ? people.map((p: any, i: number) => <span key={p.id}>{i > 0 && ', '}<Link href={`/talent/${p.person_id}`}>{p.full_name}</Link>{p.status !== 'active' && <span className="muted"> ({p.status})</span>}</span>)
+                  ? people.map((p: any, i: number) => <span key={p.id}>{i > 0 && ', '}<Link href={`/talent/${p.person_id}`}>{p.full_name}</Link>{p.status !== 'active' && <span className="muted"> ({p.status})</span>}
+                      {p.offer && !['declined', 'withdrawn'].includes(p.offer.status) ? <span className="muted" title={`Offer letter ${p.offer.ref_no} (${p.offer.status})`}> · offer {p.offer.ref_no.split('/').pop()}</span>
+                        : canOffer ? <> · <button className="link small" onClick={() => setOfferFor([p.id])}>offer letter</button></> : null}</span>)
                   : <span className="muted">none yet</span>} · <a href="#" onClick={(e) => { e.preventDefault(); setModal({ contract: ct }); }}>add or change</a></div>; })()}
               <Button small kind="ghost" onClick={() => setModal({ rate: ct.id })}>+ Rate card line</Button>
             </div>
@@ -68,6 +79,8 @@ export default function ClientDetail({ params }: { params: Promise<{ id: string 
       {modal === 'contract' && <ContractForm clientId={c.id} clientName={c.name} placements={data.placements} contacts={data.contacts} selected={data.selected} onClose={() => setModal(null)} onSaved={() => { setModal(null); reload(); }} />}
       {modal && typeof modal === 'object' && 'contract' in modal && <ContractForm clientId={c.id} clientName={c.name} contract={modal.contract} placements={data.placements} contacts={data.contacts} selected={data.selected} onClose={() => setModal(null)} onSaved={() => { setModal(null); reload(); }} />}
       {modal && typeof modal === 'object' && 'rate' in modal && <RateForm contractId={modal.rate} onClose={() => setModal(null)} onSaved={() => { setModal(null); reload(); }} />}
+      {modal && typeof modal === 'object' && 'rateEdit' in modal && <RateForm line={modal.rateEdit} onClose={() => setModal(null)} onSaved={() => { setModal(null); reload(); }} />}
+      {offerFor && <OfferLetterModal placementIds={offerFor} onClose={() => setOfferFor(null)} onDone={reload} />}
     </Page>
   );
 }
@@ -132,14 +145,16 @@ function ContactForm({ clientId, onClose, onSaved }: any) {
 }
 
 
-function RateForm({ contractId, onClose, onSaved }: any) {
-  const f = useForm({ role: '', exp_band: '', bill_rate: '', unit: 'month' }); const a = useAction();
-  return <Modal title="Rate card line" onClose={onClose}><Alert>{a.error}</Alert><div className="form">
+function RateForm({ contractId, line, onClose, onSaved }: any) {
+  const f = useForm(line ? { role: line.role, exp_band: line.exp_band ?? '', bill_rate: String(Number(line.bill_rate)), unit: line.unit ?? 'month' } : { role: '', exp_band: '', bill_rate: '', unit: 'month' }); const a = useAction();
+  return <Modal title={line ? 'Edit rate card line' : 'Rate card line'} onClose={onClose}><Alert>{a.error}</Alert><div className="form">
     <Field label="Role"><input value={f.v.role} onChange={f.set('role')} /></Field>
     <Field label="Experience band"><input value={f.v.exp_band} onChange={f.set('exp_band')} placeholder="7-12 yrs" /></Field>
     <Field label="Bill rate (₹)"><input type="number" value={f.v.bill_rate} onChange={f.set('bill_rate')} /></Field>
     <Field label="Unit"><select value={f.v.unit} onChange={f.set('unit')}><option value="month">per month</option><option value="hour">per hour</option></select></Field>
-  </div><div className="modal-foot"><Button onClick={onClose}>Cancel</Button><Button kind="primary" busy={a.busy} disabled={!f.v.role || !f.v.bill_rate} onClick={() => a.run(async () => onSaved(await api('/rate-cards', { body: { ...f.v, contract_id: contractId, bill_rate: Number(f.v.bill_rate) } })))}>Save</Button></div></Modal>;
+  </div><div className="modal-foot"><Button onClick={onClose}>Cancel</Button><Button kind="primary" busy={a.busy} disabled={!f.v.role || !f.v.bill_rate} onClick={() => a.run(async () => onSaved(line ? await api(`/rate-cards/${line.id}`, { method: 'PATCH', body: { ...f.v, bill_rate: Number(f.v.bill_rate) } })
+      : await api('/rate-cards', { body: { ...f.v, contract_id: contractId, bill_rate: Number(f.v.bill_rate) } })))}>Save</Button></div>
+    {line && <p className="small muted" style={{ margin: '0 0 4px' }}>The rate card is the client's price list. Changing it doesn't change the rates of contractors already on the contract; edit those on the contract.</p>}</Modal>;
 }
 
 const suggestCode = (name: string) => (name.replace(/[^a-z ]/gi, '').split(/\s+/).filter(Boolean).map((w) => w[0]).join('') + name.replace(/[^a-z]/gi, '')).slice(0, 3).toUpperCase() || 'ABC';

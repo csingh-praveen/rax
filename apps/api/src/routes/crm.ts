@@ -46,6 +46,28 @@ async function selectedPool(clientId: number, requirementId?: number) {
     ORDER BY s.stage DESC, r.title, p.full_name`, requirementId ? [clientId, requirementId] : [clientId]);
 }
 
+/**
+ * Change a contractor's rates from a month onwards; the old rates stay in force for earlier months.
+ * Returns a note when draft invoices or payouts already made for those months need re-running.
+ */
+async function applyRateChange(placementId: number, e: any, userId?: number): Promise<string | null> {
+  if (e.bill_rate === undefined && e.pay_rate === undefined && e.rate_unit === undefined) return null;
+  const pl = await one('SELECT pl.*, p.full_name FROM placements pl JOIN persons p ON p.id = pl.person_id WHERE pl.id = $1', [placementId]);
+  if (!pl) return null;
+  const bill = Number(e.bill_rate ?? pl.bill_rate), pay = Number(e.pay_rate ?? pl.pay_rate), unit = String(e.rate_unit ?? pl.rate_unit);
+  if (bill === Number(pl.bill_rate) && pay === Number(pl.pay_rate) && unit === pl.rate_unit) return null;
+  const from = `${String(e.rates_from ?? new Date().toISOString().slice(0, 7)).slice(0, 7)}-01`;
+  const same = await one('SELECT id FROM placement_rate_changes WHERE placement_id = $1 AND effective_from = $2', [placementId, from]);
+  if (same) await q('UPDATE placement_rate_changes SET new_bill_rate = $2, new_pay_rate = $3, new_rate_unit = $4, changed_by = $5, changed_at = now() WHERE id = $1', [same.id, bill, pay, unit, userId ?? null]);
+  else await q(`INSERT INTO placement_rate_changes (placement_id, effective_from, old_bill_rate, old_pay_rate, old_rate_unit, new_bill_rate, new_pay_rate, new_rate_unit, note, changed_by)
+    VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)`, [placementId, from, pl.bill_rate, pl.pay_rate, pl.rate_unit, bill, pay, unit, e.rate_note ?? null, userId ?? null]);
+  await q('UPDATE placements SET bill_rate = $2, pay_rate = $3, rate_unit = $4 WHERE id = $1', [placementId, bill, pay, unit]);
+  const drafts: any = await one(`SELECT count(DISTINCT ts.invoice_id) FILTER (WHERE i.status = 'draft') AS inv, count(DISTINCT ts.payout_id) FILTER (WHERE po.status IN ('on_hold', 'pending', 'approved')) AS pay
+    FROM timesheets ts LEFT JOIN invoices i ON i.id = ts.invoice_id LEFT JOIN payouts po ON po.id = ts.payout_id WHERE ts.placement_id = $1 AND ts.period_start >= $2`, [placementId, from]);
+  const parts = [Number(drafts?.inv) && `${drafts.inv} draft invoice${Number(drafts.inv) > 1 ? 's' : ''}`, Number(drafts?.pay) && `${drafts.pay} pending payout${Number(drafts.pay) > 1 ? 's' : ''}`].filter(Boolean);
+  return parts.length ? `${pl.full_name}: new rates apply from ${from.slice(0, 7)}. ${parts.join(' and ')} for those months still use the old rates: delete and run them again.` : null;
+}
+
 /** What the client page shows besides the stored fields: names, numbering previews and a few totals. */
 async function clientDetails(c: any, requirements: any[], placements: any[], invoices: any[]) {
   const plain = { query: async (t: string, p: any[]) => { const rows = await q(t, p); return { rows, rowCount: rows.length }; } };
@@ -91,7 +113,12 @@ export default async function crmRoutes(app: FastifyInstance) {
           coalesce((SELECT json_agg(json_build_object('id', d.id, 'kind', d.kind, 'title', d.title, 'filename', d.filename, 'size_bytes', d.size_bytes, 'valid_from', d.valid_from, 'valid_to', d.valid_to, 'extension_id', d.extension_id, 'created_at', d.created_at) ORDER BY d.created_at DESC) FROM contract_documents d WHERE d.contract_id = ct.id), '[]') AS documents
         FROM contracts ct WHERE client_id = $1 ORDER BY ct.sort_order NULLS LAST, ct.id`, [id]),
       q('SELECT * FROM requirements WHERE client_id = $1 ORDER BY id DESC', [id]),
-      q('SELECT pl.*, p.full_name, k.name AS contract_name FROM placements pl JOIN persons p ON p.id = pl.person_id LEFT JOIN contracts k ON k.id = pl.contract_id WHERE pl.client_id = $1 ORDER BY pl.start_date DESC', [id]),
+      q(`SELECT pl.*, p.full_name, k.name AS contract_name,
+          (SELECT json_build_object('id', o.id, 'ref_no', o.ref_no, 'status', o.status) FROM offer_letters o
+            WHERE o.placement_id = pl.id OR (pl.submission_id IS NOT NULL AND o.submission_id = pl.submission_id) ORDER BY o.issued_at DESC LIMIT 1) AS offer,
+          (SELECT count(*)::int FROM placement_rate_changes rc WHERE rc.placement_id = pl.id) AS rate_changes,
+          (SELECT to_char(max(rc.effective_from), 'YYYY-MM') FROM placement_rate_changes rc WHERE rc.placement_id = pl.id) AS last_rate_change
+        FROM placements pl JOIN persons p ON p.id = pl.person_id LEFT JOIN contracts k ON k.id = pl.contract_id WHERE pl.client_id = $1 ORDER BY pl.start_date DESC`, [id]),
       q('SELECT * FROM invoices WHERE client_id = $1 ORDER BY issue_date DESC', [id]),
       selectedPool(id),
     ]);
@@ -170,6 +197,11 @@ export default async function crmRoutes(app: FastifyInstance) {
     for (const e of edits) {
       if (e.start_date !== undefined && !/^\d{4}-\d{2}-\d{2}$/.test(String(e.start_date))) return reply.code(400).send({ error: 'Date of joining must be a date' });
       if (e.leave_opening_balance != null && e.leave_opening_balance !== '' && (!Number.isFinite(Number(e.leave_opening_balance)) || Number(e.leave_opening_balance) < 0)) return reply.code(400).send({ error: 'Accumulated paid leave must be 0 or more days' });
+      for (const k of ['bill_rate', 'pay_rate']) if (e[k] !== undefined && !(Number(e[k]) > 0)) return reply.code(400).send({ error: `${k === 'bill_rate' ? 'Bill' : 'Pay'} rate must be more than 0` });
+      if (e.rate_unit !== undefined && !['month', 'hour'].includes(e.rate_unit)) return reply.code(400).send({ error: 'Rate unit is month or hour' });
+      if (e.end_date !== undefined && e.end_date !== null && e.end_date !== '' && !/^\d{4}-\d{2}-\d{2}$/.test(String(e.end_date))) return reply.code(400).send({ error: 'End date must be a date' });
+      if (e.role_title !== undefined && !String(e.role_title).trim()) return reply.code(400).send({ error: 'Role can’t be empty' });
+      if (e.rates_from !== undefined && e.rates_from !== null && !/^\d{4}-\d{2}$/.test(String(e.rates_from))) return reply.code(400).send({ error: 'Choose the month the new rates apply from' });
     }
     const ops = b.contractors ?? {};
     const add: any[] = Array.isArray(ops.add) ? ops.add : [], link: number[] = (ops.link ?? []).map(Number), unlink: number[] = (ops.unlink ?? []).map(Number);
@@ -197,6 +229,19 @@ export default async function crmRoutes(app: FastifyInstance) {
         const m = marginPct(Number(a.bill_rate), unitOf, Number(a.pay_rate), unitOf);
         if (m !== null && m < settings.min_margin_pct && !a.margin_approved && !canApprove) throw new Error(`${person.full_name}: margin ${m}% is below the ${settings.min_margin_pct}% minimum. An account manager has to approve it (or assign them).`);
       }
+      // rate changes for contractors already on the contract: same margin rule as adding them
+      for (const e of edits) {
+        if (e.bill_rate === undefined && e.pay_rate === undefined && e.rate_unit === undefined) continue;
+        const pl = await one('SELECT pl.*, p.full_name FROM placements pl JOIN persons p ON p.id = pl.person_id WHERE pl.id = $1', [Number(e.id)]);
+        if (!pl || pl.client_id !== clientId) continue;
+        const bill = Number(e.bill_rate ?? pl.bill_rate), pay = Number(e.pay_rate ?? pl.pay_rate), unit = e.rate_unit ?? pl.rate_unit;
+        if (bill === Number(pl.bill_rate) && pay === Number(pl.pay_rate) && unit === pl.rate_unit) continue;
+        const m = marginPct(bill, unit, pay, unit);
+        if (m !== null && m < settings.min_margin_pct && !canApprove) throw new Error(`${pl.full_name}: margin ${m}% is below the ${settings.min_margin_pct}% minimum. An account manager has to approve this rate change.`);
+        const from = String(e.rates_from ?? new Date().toISOString().slice(0, 7));
+        const last = await one('SELECT max(effective_from) AS d FROM placement_rate_changes WHERE placement_id = $1', [pl.id]);
+        if (last?.d && `${from}-01` < new Date(last.d).toISOString().slice(0, 10)) throw new Error(`${pl.full_name}: a rate change from ${new Date(last.d).toISOString().slice(0, 7)} is already recorded; the new one must start in that month or later`);
+      }
       for (const pid of [...link, ...unlink]) {
         const pl = await one('SELECT pl.client_id, p.full_name FROM placements pl JOIN persons p ON p.id = pl.person_id WHERE pl.id = $1', [pid]);
         if (!pl) throw new Error('One of the assignments no longer exists: reload the page');
@@ -205,6 +250,7 @@ export default async function crmRoutes(app: FastifyInstance) {
     } catch (e: any) { return reply.code(400).send({ error: e.message }); }
     if (id) delete (fields as any).client_id; // a contract stays with its client
     const contract = (id ? (Object.keys(fields).length ? await update('contracts', id, fields) : current) : await insert('contracts', { ...fields, client_id: clientId, sort_order: Number((await one('SELECT coalesce(max(sort_order), 0) + 1 AS n FROM contracts WHERE client_id = $1', [clientId]))!.n) }))!;
+    const rateNotes: string[] = [];
     for (const e of edits) {
       const pl = await one('SELECT id, client_id FROM placements WHERE id = $1', [Number(e.id)]);
       if (!pl || pl.client_id !== clientId) continue;
@@ -213,6 +259,10 @@ export default async function crmRoutes(app: FastifyInstance) {
       if (e.client_employee_ref !== undefined) patch.client_employee_ref = String(e.client_employee_ref ?? '').trim().slice(0, 60) || null;
       if (e.leave_opening_balance !== undefined) patch.leave_opening_balance = e.leave_opening_balance === '' || e.leave_opening_balance == null ? null : Number(e.leave_opening_balance);
       if (e.leave_opening_month !== undefined) patch.leave_opening_month = e.leave_opening_month ? `${String(e.leave_opening_month).slice(0, 7)}-01` : null;
+      if (e.role_title !== undefined) patch.role_title = String(e.role_title).trim().slice(0, 200);
+      if (e.end_date !== undefined) patch.end_date = e.end_date || null;
+      const note = await applyRateChange(pl.id, e, req.user?.id);
+      if (note) rateNotes.push(note);
       if (Object.keys(patch).length) { await protectBeforeMasterUpdate('placement', pl.id, patch); await update('placements', pl.id, patch); }
     }
     for (const pid of unlink) await q('UPDATE placements SET contract_id = NULL WHERE id = $1 AND contract_id = $2', [pid, contract.id]);
@@ -235,7 +285,7 @@ export default async function crmRoutes(app: FastifyInstance) {
     for (const pid of refresh) await refreshLaterMonths(pid, '0000-00');
     const reqIds = [...new Set(created.map((p: any) => p.requirement_id).filter(Boolean))];
     if (reqIds.length) await q('UPDATE requirements SET contract_id = $1 WHERE id = ANY($2) AND contract_id IS NULL', [contract.id, reqIds]);
-    return { ...contract, contractors: { added: created.length, linked: link.length, unlinked: unlink.length, updated: edits.length } };
+    return { ...contract, contractors: { added: created.length, linked: link.length, unlinked: unlink.length, updated: edits.length, added_ids: created.map((p: any) => p.id) }, rate_notes: rateNotes };
   };
   app.post('/contracts', { preHandler: roles('account_manager', 'finance', 'hr_ops') }, async (req, reply) => saveContract(req, reply));
 
@@ -302,6 +352,12 @@ export default async function crmRoutes(app: FastifyInstance) {
   app.patch('/contracts/:id', { preHandler: roles('account_manager', 'finance', 'hr_ops') }, async (req, reply) => saveContract(req, reply, Number((req.params as any).id)));
 
   app.post('/rate-cards', { preHandler: roles('account_manager', 'finance') }, async (req) => insert('rate_cards', pick(req.body, RATE_FIELDS)));
+  app.patch('/rate-cards/:id', { preHandler: roles('account_manager', 'finance') }, async (req, reply) => {
+    const b = pick(req.body, RATE_FIELDS.filter((k: string) => k !== 'contract_id'));
+    if (b.bill_rate !== undefined && !(Number(b.bill_rate) > 0)) return reply.code(400).send({ error: 'Bill rate must be more than 0' });
+    if (b.role !== undefined && !String(b.role).trim()) return reply.code(400).send({ error: 'Role can’t be empty' });
+    return (await update('rate_cards', Number((req.params as any).id), b)) ?? reply.code(404).send({ error: 'Not found' });
+  });
   app.delete('/rate-cards/:id', { preHandler: roles('account_manager', 'finance') }, async (req) => { await q('DELETE FROM rate_cards WHERE id = $1', [Number((req.params as any).id)]); return { ok: true }; });
 }
 

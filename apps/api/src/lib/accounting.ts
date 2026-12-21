@@ -74,10 +74,17 @@ async function nextCompanyNumber(c: any, s: any, fy: string) {
   }
 }
 
+/**
+ * A contractor's rate for a timesheet month: the rate in force then. A rate change applies from its month onwards,
+ * so for an earlier month the old value of the first later change is the one that was in force.
+ */
+export const rateAt = (col: 'bill_rate' | 'pay_rate' | 'rate_unit') =>
+  `coalesce((SELECT rc.old_${col} FROM placement_rate_changes rc WHERE rc.placement_id = pl.id AND rc.effective_from > ts.period_start ORDER BY rc.effective_from LIMIT 1), pl.${col})`;
+
 /** Draft invoices for every approved, un-invoiced timesheet in the period: one per contractor (default) or per client + PO. */
 export async function runInvoices(periodStart: string, periodEnd: string, clientId?: number, issueDate = new Date(), opts: { dryRun?: boolean } = {}) {
   const s = await getSettings();
-  const rows = await q(`SELECT ts.*, pl.client_id, pl.rate_unit, pl.bill_rate, pl.role_title, p.full_name, coalesce(ct.po_number, '') AS po,
+  const rows = await q(`SELECT ts.*, pl.client_id, ${rateAt('rate_unit')} AS rate_unit, ${rateAt('bill_rate')} AS bill_rate, pl.role_title, p.full_name, coalesce(ct.po_number, '') AS po,
       coalesce(ct.ot_multiplier, 1.5) AS ot_multiplier, c.state_code, c.gstin, c.payment_terms_days, c.invoice_grouping, c.gst_supply_type,
       c.code AS client_code, c.invoice_start_seq, c.invoice_start_fy, c.name AS client_name, ct.name AS contract_name
     FROM timesheets ts JOIN placements pl ON pl.id = ts.placement_id JOIN persons p ON p.id = pl.person_id
@@ -151,7 +158,7 @@ export async function recordPayment(invoiceId: number, amount: number, tdsAmount
 
 /** Contractor payouts for approved timesheets at the pay rate, TDS deducted. */
 export async function runPayouts(periodStart: string, periodEnd: string) {
-  const rows = await q(`SELECT ts.*, pl.person_id, pl.rate_unit, pl.pay_rate, pl.role_title, pl.payout_policy, pl.tds_pct, p.full_name,
+  const rows = await q(`SELECT ts.*, pl.person_id, ${rateAt('rate_unit')} AS rate_unit, ${rateAt('pay_rate')} AS pay_rate, pl.role_title, pl.payout_policy, pl.tds_pct, p.full_name,
       coalesce(ct.ot_multiplier, 1.5) AS ot_multiplier, inv.status AS invoice_status
     FROM timesheets ts JOIN placements pl ON pl.id = ts.placement_id JOIN persons p ON p.id = pl.person_id
     LEFT JOIN contracts ct ON ct.id = pl.contract_id LEFT JOIN invoices inv ON inv.id = ts.invoice_id

@@ -140,13 +140,43 @@ export async function docxToPdf(docx: Buffer) {
 }
 
 // ---------------------------------------------------------------- data
-async function submissionContext(submissionId: number) {
-  return one(`SELECT s.id, s.stage, s.offered_pay, s.pay_unit, s.available_from, s.requirement_id, s.person_id,
-      p.full_name, p.city AS person_city,
-      r.title, r.work_mode, r.locations, r.start_date, r.duration_months, r.rate_unit, r.client_id,
-      c.name AS client_name, c.code AS client_code, c.offer_start_seq, c.offer_start_fy
+/** Who the letter is for: a candidate on a requirement's pipeline, or a contractor already on a contract. */
+export type OfferSource = { submission_id?: number; placement_id?: number };
+const srcOf = (x: number | OfferSource): OfferSource => (typeof x === 'number' ? { submission_id: x } : x);
+
+/** Everything the letter is filled from, the same shape for both kinds of source. */
+async function sourceContext(src: OfferSource): Promise<any> {
+  if (src.placement_id) {
+    const r = await one(`SELECT pl.id AS placement_id, pl.submission_id, pl.person_id, pl.requirement_id, pl.client_id, pl.role_title AS title,
+        pl.start_date, pl.end_date, pl.pay_rate, pl.rate_unit, k.end_date AS contract_end, k.name AS contract_name,
+        p.full_name, rq.work_mode, rq.locations, rq.duration_months,
+        c.name AS client_name, c.code AS client_code, c.offer_start_seq, c.offer_start_fy, c.billing_city
+      FROM placements pl JOIN persons p ON p.id = pl.person_id JOIN clients c ON c.id = pl.client_id
+      LEFT JOIN contracts k ON k.id = pl.contract_id LEFT JOIN requirements rq ON rq.id = pl.requirement_id WHERE pl.id = $1`, [src.placement_id]);
+    if (!r) return null;
+    const iso = (d: any) => (d ? new Date(d).toISOString().slice(0, 10) : null);
+    const start = iso(r.start_date), end = iso(r.end_date) ?? iso(r.contract_end);
+    const months = start && end ? Math.max(1, Math.round((Date.parse(end) - Date.parse(start)) / (30.44 * 864e5))) : null;
+    return { ...r, kind: 'placement' as const, stage: null, joining: start, term: months ?? (Number(r.duration_months) || 12),
+      pay: r.pay_rate != null ? Number(r.pay_rate) : null, pay_unit: r.rate_unit,
+      location: r.work_mode ? workLocation(r.work_mode, r.locations) : r.billing_city ? `Onsite – ${r.billing_city}` : 'As agreed with the client' };
+  }
+  const r = await one(`SELECT s.id AS submission_id, s.stage, s.offered_pay, s.pay_unit, s.available_from, s.requirement_id, s.person_id,
+      p.full_name, r.title, r.work_mode, r.locations, r.start_date, r.duration_months, r.rate_unit, r.client_id,
+      c.name AS client_name, c.code AS client_code, c.offer_start_seq, c.offer_start_fy,
+      (SELECT id FROM placements WHERE submission_id = s.id LIMIT 1) AS placement_id
     FROM submissions s JOIN persons p ON p.id = s.person_id JOIN requirements r ON r.id = s.requirement_id JOIN clients c ON c.id = r.client_id
-    WHERE s.id = $1`, [submissionId]);
+    WHERE s.id = $1`, [src.submission_id]);
+  if (!r) return null;
+  const joining = [r.available_from, r.start_date].filter(Boolean).map((d: any) => new Date(d).toISOString().slice(0, 10)).sort().pop() ?? null;
+  return { ...r, kind: 'submission' as const, joining, term: Number(r.duration_months) || 12, pay: r.offered_pay != null ? Number(r.offered_pay) : null,
+    pay_unit: r.pay_unit ?? r.rate_unit, location: workLocation(r.work_mode, r.locations) };
+}
+
+/** Offer letters already issued to this person for this candidacy or assignment. */
+async function existingOffers(s: any) {
+  return q(`SELECT id, ref_no, status, issued_at FROM offer_letters
+    WHERE ($1::int IS NOT NULL AND submission_id = $1) OR ($2::int IS NOT NULL AND placement_id = $2) ORDER BY issued_at DESC`, [s.submission_id ?? null, s.placement_id ?? null]);
 }
 
 function workLocation(mode: string, locations: any[]) {
@@ -173,28 +203,24 @@ async function nextRef(c: any, client: { id: number; code: string; offer_start_s
 
 const today = () => new Date(Date.now() + 5.5 * 36e5).toISOString().slice(0, 10); // India date
 
-/** What the letter will say, from the candidate, requirement and client (all editable before issuing). */
-export async function offerDefaults(submissionId: number) {
-  const s = await submissionContext(submissionId);
-  if (!s) throw new Error('Candidate not found on this requirement');
+/** What the letter will say, from the candidate or contractor, requirement, contract and client (all editable before issuing). */
+export async function offerDefaults(source: number | OfferSource) {
+  const s = await sourceContext(srcOf(source));
+  if (!s) throw new Error(srcOf(source).placement_id ? 'Contractor not found' : 'Candidate not found on this requirement');
   const first = String(s.full_name).trim().split(/\s+/)[0] ?? '';
-  const fee = s.offered_pay && (s.pay_unit ?? s.rate_unit) === 'month' ? Number(s.offered_pay)
-    : s.offered_pay && (s.pay_unit ?? s.rate_unit) === 'hour' ? Math.round(Number(s.offered_pay) * 168) : null;
-  const joining = [s.available_from, s.start_date].filter(Boolean).map((d: any) => new Date(d).toISOString().slice(0, 10)).sort().pop() ?? null;
+  const fee = s.pay && s.pay_unit === 'month' ? s.pay : s.pay && s.pay_unit === 'hour' ? Math.round(s.pay * 168) : null;
   const fields: Partial<OfferFields> = {
     salutation: '', full_name: s.full_name, first_name: first, address: '', letter_date: today(), place: 'Bengaluru',
-    designation: s.title, client_name: s.client_name, work_location: workLocation(s.work_mode, s.locations),
-    reporting_to: 'Client-appointed Project Manager', term_months: Number(s.duration_months) || 12,
-    joining_date: joining ?? '', monthly_fee: fee ?? undefined, notice: 'one (1) month’s',
+    designation: s.title, client_name: s.client_name, work_location: s.location,
+    reporting_to: 'Client-appointed Project Manager', term_months: s.term, joining_date: s.joining ?? '', monthly_fee: fee ?? undefined, notice: 'one (1) month’s',
   };
   const warnings: string[] = [];
   if (!s.client_code) warnings.push(`${s.client_name} has no client code yet: add one (Clients → Edit) so the letter can be numbered.`);
-  if (s.offered_pay && (s.pay_unit ?? s.rate_unit) === 'hour') warnings.push(`The offered pay is ₹${inr(Number(s.offered_pay))}/hour; the monthly fee is filled in as 168 hours. Check it.`);
-  if (!fee) warnings.push('No offered pay is recorded for this candidate: enter the monthly fee.');
+  if (s.pay && s.pay_unit === 'hour') warnings.push(`The ${s.kind === 'placement' ? 'pay rate' : 'offered pay'} is ₹${inr(s.pay)}/hour; the monthly fee is filled in as 168 hours. Check it.`);
+  if (!fee) warnings.push(`No ${s.kind === 'placement' ? 'pay rate' : 'offered pay'} is recorded: enter the monthly fee.`);
   const fy = financialYear(new Date());
   const next = s.client_code ? (await nextRef(plainQuery, { id: s.client_id, code: s.client_code, offer_start_seq: s.offer_start_seq, offer_start_fy: s.offer_start_fy }, fy, false)).ref : null;
-  const existing = await q(`SELECT id, ref_no, status, issued_at FROM offer_letters WHERE submission_id = $1 ORDER BY issued_at DESC`, [submissionId]);
-  return { fields, warnings, next_ref: next, existing, stage: s.stage, options: { salutations: SALUTATIONS, notice: NOTICE_OPTIONS } };
+  return { fields, warnings, next_ref: next, existing: await existingOffers(s), stage: s.stage, kind: s.kind, pay_rate: s.kind === 'placement' ? fee : null, options: { salutations: SALUTATIONS, notice: NOTICE_OPTIONS } };
 }
 /** Same shape as a pg client, for reading the next number without taking it. */
 const plainQuery = { query: async (t: string, p: any[]) => { const rows = await q(t, p); return { rows, rowCount: rows.length }; } };
@@ -222,9 +248,9 @@ export function cleanFields(b: any): OfferFields {
 }
 
 /** A preview with a provisional Ref. No. (no number is taken). */
-export async function previewOffer(submissionId: number, b: any) {
+export async function previewOffer(source: number | OfferSource, b: any) {
   const f = cleanFields(b);
-  const d = await offerDefaults(submissionId);
+  const d = await offerDefaults(source);
   const ref = d.next_ref ? `${d.next_ref} (draft)` : 'OFFER/—/BLR/—/— (draft)';
   return buildOfferDocx(f, ref);
 }
@@ -238,26 +264,27 @@ async function storeDocx(id: number, ref: string, buf: Buffer) {
 }
 
 /**
- * Issue an offer letter: moves the candidate to Offered (through the usual margin check, done by the caller),
- * takes the next Ref. No. for the client, and keeps the .docx as issued.
+ * Issue an offer letter: takes the next Ref. No. for the client and keeps the .docx as issued.
+ * (For a pipeline candidate the caller first moves them to Offered, through the usual margin check.)
  */
-export async function issueOffer(submissionId: number, b: any, userId?: number) {
+export async function issueOffer(source: number | OfferSource, b: any, userId?: number) {
   const f = cleanFields(b);
-  const s = await submissionContext(submissionId);
-  if (!s) throw new Error('Candidate not found on this requirement');
+  const s = await sourceContext(srcOf(source));
+  if (!s) throw new Error(srcOf(source).placement_id ? 'Contractor not found' : 'Candidate not found on this requirement');
   if (!s.client_code) throw new Error(`${s.client_name} has no client code yet. Add one (Clients → Edit) so the letter can be numbered.`);
-  const live = await one(`SELECT ref_no FROM offer_letters WHERE submission_id = $1 AND status IN ('issued', 'accepted')`, [submissionId]);
+  const live = (await existingOffers(s)).find((o: any) => ['issued', 'accepted'].includes(o.status));
   if (live) throw new Error(`${f.full_name} already has offer letter ${live.ref_no}. Revise that one, or withdraw it first.`);
   const fy = financialYear(new Date(f.letter_date + 'T00:00:00Z'));
   const { row, buf, unknown } = await tx(async (c) => {
     const { ref, seq } = await nextRef(c, { id: s.client_id, code: s.client_code, offer_start_seq: s.offer_start_seq, offer_start_fy: s.offer_start_fy }, fy);
     const doc = await buildOfferDocx(f, ref);
-    const row = (await c.query(`INSERT INTO offer_letters (submission_id, requirement_id, person_id, client_id, ref_no, fy, seq, fields, issued_by)
-      VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) RETURNING *`, [submissionId, s.requirement_id, s.person_id, s.client_id, ref, fy, seq, JSON.stringify(f), userId ?? null])).rows[0];
+    const row = (await c.query(`INSERT INTO offer_letters (submission_id, placement_id, requirement_id, person_id, client_id, ref_no, fy, seq, fields, issued_by)
+      VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10) RETURNING *`, [s.submission_id ?? null, s.placement_id ?? null, s.requirement_id ?? null, s.person_id, s.client_id, ref, fy, seq, JSON.stringify(f), userId ?? null])).rows[0];
     return { row, ...doc };
   });
   await storeDocx(row.id, row.ref_no, buf);
-  return { ...row, unknown_placeholders: unknown };
+  const pay = s.kind === 'placement' && s.pay ? (s.pay_unit === 'hour' ? Math.round(s.pay * 168) : s.pay) : null;
+  return { ...row, unknown_placeholders: unknown, note: pay && pay !== f.monthly_fee ? `The letter says ₹${inr(f.monthly_fee)}/month but ${f.full_name}'s pay rate on the contract is ₹${inr(pay)}/month. Update the pay rate on the contract if the letter is right.` : undefined };
 }
 
 /** Change an issued letter: same Ref. No., new document. */
@@ -269,7 +296,7 @@ export async function reviseOffer(id: number, b: any, userId?: number) {
   const doc = await buildOfferDocx(f, o.ref_no);
   await q('UPDATE offer_letters SET fields = $2, revised_at = now() WHERE id = $1', [id, JSON.stringify(f)]);
   await storeDocx(id, o.ref_no, doc.buf);
-  await q(`UPDATE submissions SET offered_pay = $2, pay_unit = 'month' WHERE id = $1`, [o.submission_id, f.monthly_fee]);
+  if (o.submission_id) await q(`UPDATE submissions SET offered_pay = $2, pay_unit = 'month' WHERE id = $1 AND stage IN ('selected', 'offered')`, [o.submission_id, f.monthly_fee]);
   return { ...(await one('SELECT * FROM offer_letters WHERE id = $1', [id])), unknown_placeholders: doc.unknown, revised_by: userId };
 }
 
@@ -292,13 +319,14 @@ export async function offerFile(id: number, format: 'docx' | 'pdf') {
   return { buf: await docxToPdf(docx), mime: 'application/pdf', filename: fileName(o.ref_no, o.name, 'pdf') };
 }
 
-export async function listOffers(filter: { requirement_id?: number; client_id?: number; person_id?: number } = {}) {
+export async function listOffers(filter: { requirement_id?: number; client_id?: number; person_id?: number; placement_id?: number } = {}) {
   const where: string[] = [], params: any[] = [];
   for (const [k, v] of Object.entries(filter)) if (v) { params.push(v); where.push(`o.${k} = $${params.length}`); }
-  return q(`SELECT o.id, o.ref_no, o.status, o.issued_at, o.revised_at, o.status_at, o.status_note, o.submission_id, o.requirement_id, o.person_id, o.client_id,
+  return q(`SELECT o.id, o.ref_no, o.status, o.issued_at, o.revised_at, o.status_at, o.status_note, o.submission_id, o.placement_id, o.requirement_id, o.person_id, o.client_id,
       o.fields->>'full_name' AS full_name, o.fields->>'designation' AS designation, o.fields->>'joining_date' AS joining_date,
-      (o.fields->>'monthly_fee')::numeric AS monthly_fee, c.name AS client, r.title AS requirement, u.name AS issued_by_name
+      (o.fields->>'monthly_fee')::numeric AS monthly_fee, c.name AS client, r.title AS requirement, u.name AS issued_by_name, k.name AS contract_name
     FROM offer_letters o JOIN clients c ON c.id = o.client_id LEFT JOIN requirements r ON r.id = o.requirement_id LEFT JOIN users u ON u.id = o.issued_by
+      LEFT JOIN placements opl ON opl.id = o.placement_id LEFT JOIN contracts k ON k.id = opl.contract_id
     ${where.length ? `WHERE ${where.join(' AND ')}` : ''} ORDER BY o.issued_at DESC`, params);
 }
 

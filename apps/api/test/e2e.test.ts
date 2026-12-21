@@ -1348,3 +1348,68 @@ test('interview outcome: record on done, move the candidate, correct the status 
   const h = (await call('GET', `/interviews/${iv.id}/history`)).body;
   assert.ok(h.length >= 6); assert.ok(h.every((x: any) => x.user_name));
 });
+
+test('contracts: edit rate cards and contractor rates from a month (earlier months keep the old rate); offer letters to contractors; profile shows contracts and offers', async () => {
+  const cl = (await call('POST', '/clients', { name: 'Rateco', code: 'RTC', offer_start_seq: 7, state_code: '29', gstin: '29AABCR1234A1Z1', billing_address: 'MG Road', billing_city: 'Bengaluru', billing_pincode: '560001' })).body;
+  const person = (await call('POST', '/persons', { full_name: 'Sanjay Kulkarni', email: 'sanjay.k@test.in' })).body;
+  const k = (await call('POST', '/contracts', { client_id: cl.id, name: 'Rateco SOW', billing_model: 'monthly', po_number: 'PO-R1', start_date: '2027-03-01', end_date: '2028-02-29',
+    contractors: { add: [{ person_id: person.id, role_title: 'Data Engineer', start_date: '2027-03-01', bill_rate: 200000, pay_rate: 150000, rate_unit: 'month' }] } })).body;
+  assert.equal(k.contractors.added, 1, JSON.stringify(k)); assert.equal(k.contractors.added_ids.length, 1);
+  const plId = k.contractors.added_ids[0];
+
+  // rate cards: edit and delete
+  const rc = (await call('POST', '/rate-cards', { contract_id: k.id, role: 'Data Engineer', exp_band: '5-8 yrs', bill_rate: 200000, unit: 'month' })).body;
+  assert.equal(Number((await call('PATCH', `/rate-cards/${rc.id}`, { bill_rate: 210000, exp_band: '6-9 yrs' })).body.bill_rate), 210000);
+  assert.equal((await call('PATCH', `/rate-cards/${rc.id}`, { bill_rate: 0 })).status, 400);
+  assert.equal((await call('DELETE', `/rate-cards/${rc.id}`)).body.ok, true);
+
+  // March and April approved
+  for (const m of ['2027-03', '2027-04']) {
+    const t = (await call('POST', '/timesheets/add', { placement_id: plId, period: m })).body;
+    await call('POST', `/timesheets/${t.id}/admin-approve`, { days_worked: t.billable_days, billable_days: t.billable_days });
+  }
+  // a recruiter-level margin below the minimum is refused; checks on the values
+  assert.match((await call('PATCH', `/contracts/${k.id}`, { contractors: { update: [{ id: plId, pay_rate: 0 }] } })).body.error, /Pay rate must be more than 0/);
+  assert.match((await call('PATCH', `/contracts/${k.id}`, { contractors: { update: [{ id: plId, bill_rate: 230000, rates_from: 'April' }] } })).body.error, /month the new rates apply/);
+  // new rates from April
+  const up = (await call('PATCH', `/contracts/${k.id}`, { contractors: { update: [{ id: plId, bill_rate: 230000, pay_rate: 165000, rates_from: '2027-04', role_title: 'Senior Data Engineer', end_date: '2027-12-31' }] } })).body;
+  assert.equal(up.contractors.updated, 1, JSON.stringify(up));
+  const pl = (await db.q('SELECT * FROM placements WHERE id = $1', [plId]))[0];
+  assert.equal(Number(pl.bill_rate), 230000); assert.equal(pl.role_title, 'Senior Data Engineer');
+  // invoices: March at the old rate, April at the new one
+  await call('POST', '/invoices/run', { period_start: '2027-03-01', period_end: '2027-04-30', client_id: cl.id });
+  const lines = await db.q(`SELECT ts.period_start, l.rate FROM invoice_lines l JOIN timesheets ts ON ts.id = l.timesheet_id WHERE ts.placement_id = $1 AND l.kind = 'base' ORDER BY ts.period_start`, [plId]);
+  assert.deepEqual(lines.map((l: any) => Number(l.rate)), [200000, 230000]);
+  // and payouts likewise
+  await call('POST', '/payouts/run', { period_start: '2027-03-01', period_end: '2027-04-30' });
+  const pays = await db.q(`SELECT ts.period_start, po.gross FROM payouts po JOIN timesheets ts ON ts.payout_id = po.id WHERE ts.placement_id = $1 ORDER BY ts.period_start`, [plId]);
+  assert.deepEqual(pays.map((p: any) => Number(p.gross)), [150000, 165000]);
+  // an earlier change after a later one is refused; a change for drafted months says to re-run them
+  assert.match((await call('PATCH', `/contracts/${k.id}`, { contractors: { update: [{ id: plId, bill_rate: 240000, rates_from: '2027-03' }] } })).body.error, /already recorded/);
+  const again = (await call('PATCH', `/contracts/${k.id}`, { contractors: { update: [{ id: plId, bill_rate: 235000, rates_from: '2027-04' }] } })).body;
+  assert.match(again.rate_notes[0], /draft invoice.*delete and run them again/);
+  assert.equal((await db.q('SELECT count(*)::int AS n FROM placement_rate_changes WHERE placement_id = $1', [plId]))[0].n, 1); // same month: updated, not doubled
+
+  // offer letter to the contractor, from the contract
+  const d = (await call('GET', `/placements/${plId}/offer-defaults`)).body;
+  assert.equal(d.kind, 'placement'); assert.equal(d.fields.designation, 'Senior Data Engineer'); assert.equal(d.fields.joining_date, '2027-03-01');
+  assert.equal(d.fields.monthly_fee, 165000); assert.equal(d.fields.term_months, 10); assert.equal(d.fields.work_location, 'Onsite – Bengaluru');
+  const fy = (await import('../src/lib/accounting.js')).financialYear(new Date()).slice(2);
+  assert.equal(d.next_ref, `OFFER/RTC/BLR/${fy}/7`);
+  const o = (await call('POST', '/offers', { placement_id: plId, fields: { ...d.fields, salutation: 'Mr.', monthly_fee: 160000 } })).body;
+  assert.equal(o.ref_no, `OFFER/RTC/BLR/${fy}/7`, JSON.stringify(o)); assert.equal(o.placement_id, plId);
+  assert.match(o.note, /pay rate on the contract is ₹1,65,000/);
+  assert.match((await call('POST', '/offers', { placement_id: plId, fields: { ...d.fields, salutation: 'Mr.' } })).body.error, /already has offer letter/);
+  assert.equal((await call('GET', `/placements/${plId}/offer-defaults`)).body.existing[0].ref_no, o.ref_no);
+  // bulk by contractor
+  const bulk = (await call('POST', '/offers/bulk', { items: [{ placement_id: plId, fields: { ...d.fields, salutation: 'Mr.' } }] })).body;
+  assert.match(bulk.failed[0].error, /already has/);
+
+  // client page: each contractor's offer; profile: contracts with rate history, and offer letters
+  const cd = (await call('GET', `/clients/${cl.id}`)).body;
+  assert.equal(cd.placements[0].offer.ref_no, o.ref_no); assert.equal(cd.placements[0].rate_changes, 1);
+  const prof = (await call('GET', `/persons/${person.id}`)).body;
+  assert.equal(prof.placements[0].contract_name, 'Rateco SOW'); assert.equal(prof.placements[0].po_number, 'PO-R1');
+  assert.equal(Number(prof.placements[0].rate_changes[0].old_bill_rate), 200000);
+  assert.equal(prof.offers[0].ref_no, o.ref_no); assert.equal(prof.offers[0].contract_name, 'Rateco SOW');
+});
