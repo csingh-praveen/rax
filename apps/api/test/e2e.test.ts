@@ -1239,6 +1239,13 @@ test('offer letters: defaults, preview without a number, OFFER/<code>/BLR/<FY>/<
   const JSZip = (await import('jszip')).default;
   const pvText = (await (await JSZip.loadAsync(pv.rawPayload)).file('word/document.xml')!.async('string'));
   assert.match(pvText, new RegExp(`OFFER/OFC/BLR/${fy}/41 \\(draft\\)`));
+  // joining date: tentative by default for a candidate; "actual" drops the word Tentative
+  assert.equal(d.fields.joining_type, 'tentative');
+  const plain = (x: string) => x.replace(/<[^>]+>/g, '');
+  assert.match(plain(pvText), /Tentative Joining Date/);
+  const pvA = await app.inject({ method: 'POST', url: '/offers/preview', payload: { submission_id: s1.id, fields: { ...fields, joining_type: 'actual' }, format: 'docx' }, headers: H() });
+  const aText = plain(await (await JSZip.loadAsync(pvA.rawPayload)).file('word/document.xml')!.async('string'));
+  assert.doesNotMatch(aText, /Tentative/); assert.match(aText, /Joining Date/); assert.match(aText, /4 January 2027/);
 
   // issue: number 41, candidate moves to Offered, letter fully filled in
   const o1 = (await call('POST', '/offers', { submission_id: s1.id, fields })).body;
@@ -1392,6 +1399,7 @@ test('contracts: edit rate cards and contractor rates from a month (earlier mont
 
   // offer letter to the contractor, from the contract
   const d = (await call('GET', `/placements/${plId}/offer-defaults`)).body;
+  assert.equal(d.fields.joining_type, 'actual'); // the contractor's joining date is on the contract
   assert.equal(d.kind, 'placement'); assert.equal(d.fields.designation, 'Senior Data Engineer'); assert.equal(d.fields.joining_date, '2027-03-01');
   assert.equal(d.fields.monthly_fee, 165000); assert.equal(d.fields.term_months, 10); assert.equal(d.fields.work_location, 'Onsite – Bengaluru');
   const fy = (await import('../src/lib/accounting.js')).financialYear(new Date()).slice(2);

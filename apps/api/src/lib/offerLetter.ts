@@ -28,6 +28,7 @@ export interface OfferFields {
   reporting_to: string;
   term_months: number;
   joining_date: string;      // YYYY-MM-DD
+  joining_type?: 'tentative' | 'actual'; // the letter says "Tentative Joining Date" or "Joining Date" (old letters: tentative)
   monthly_fee: number;       // INR per month, all-inclusive
   notice: string;            // "one (1) month’s"
 }
@@ -70,6 +71,17 @@ function fillPart(xml: string, f: OfferFields, ref: string, unknown: Set<string>
       const text = unesc(m[2]);
       nodes.push({ start: full.length, end: full.length + text.length, text, open: m[1] });
       full += text;
+    }
+    // the joining date's label follows the choice: "Tentative Joining Date" or, once confirmed, "Joining Date"
+    if (f.joining_type === 'actual' && /^\s*tentative\s+joining\s+date\s*:?\s*$/i.test(full)) {
+      let done = false;
+      return p.replace(/(<w:t\b[^>]*>)([^<]*)<\/w:t>/g, (w, open: string, t: string) => {
+        if (done || !/tentative\s*/i.test(t)) return w;
+        done = true;
+        const v = t.replace(/tentative\s*/i, '');
+        const o = /xml:space=/.test(open) ? open : open.replace('<w:t', '<w:t xml:space="preserve"');
+        return `${o}${v.charAt(0).toUpperCase()}${v.slice(1)}</w:t>`;
+      });
     }
     if (!full.includes('[')) return p;
     const matches = [...full.matchAll(/\[([^\[\]]+)\]/g)];
@@ -200,7 +212,7 @@ export async function offerDefaults(source: number | OfferSource) {
   const fields: Partial<OfferFields> = {
     salutation: '', full_name: s.full_name, first_name: first, address: '', letter_date: today(), place: 'Bengaluru',
     designation: s.title, client_name: s.client_name, work_location: s.location,
-    reporting_to: 'Client-appointed Project Manager', term_months: s.term, joining_date: s.joining ?? '', monthly_fee: fee ?? undefined, notice: 'one (1) month’s',
+    reporting_to: 'Client-appointed Project Manager', term_months: s.term, joining_date: s.joining ?? '', joining_type: s.kind === 'placement' && s.joining ? 'actual' : 'tentative', monthly_fee: fee ?? undefined, notice: 'one (1) month’s',
   };
   const warnings: string[] = [];
   if (!s.client_code) warnings.push(`${s.client_name} has no client code yet: add one (Clients → Edit) so the letter can be numbered.`);
@@ -221,7 +233,7 @@ export function cleanFields(b: any): OfferFields {
     salutation: str(b.salutation, 10), full_name: str(b.full_name), first_name: str(b.first_name, 60), address: String(b.address ?? '').trim().slice(0, 300),
     letter_date: date(b.letter_date, 'letter date'), place: str(b.place, 60) || 'Bengaluru', designation: str(b.designation),
     client_name: str(b.client_name), work_location: str(b.work_location), reporting_to: str(b.reporting_to) || 'Client-appointed Project Manager',
-    term_months: Number(b.term_months), joining_date: date(b.joining_date, 'joining date'), monthly_fee: Number(b.monthly_fee), notice: str(b.notice, 40) || 'one (1) month’s',
+    term_months: Number(b.term_months), joining_date: date(b.joining_date, 'joining date'), joining_type: b.joining_type === 'actual' ? 'actual' : 'tentative', monthly_fee: Number(b.monthly_fee), notice: str(b.notice, 40) || 'one (1) month’s',
   };
   if (!SALUTATIONS.includes(f.salutation)) throw new Error('Choose Mr., Ms., Mx. or Dr.');
   if (!f.full_name) throw new Error('Enter the candidate’s full name');
@@ -311,7 +323,7 @@ export async function listOffers(filter: { requirement_id?: number; client_id?: 
   const where: string[] = [], params: any[] = [];
   for (const [k, v] of Object.entries(filter)) if (v) { params.push(v); where.push(`o.${k} = $${params.length}`); }
   return q(`SELECT o.id, o.ref_no, o.status, o.issued_at, o.revised_at, o.status_at, o.status_note, o.submission_id, o.placement_id, o.requirement_id, o.person_id, o.client_id,
-      o.fields->>'full_name' AS full_name, o.fields->>'designation' AS designation, o.fields->>'joining_date' AS joining_date,
+      o.fields->>'full_name' AS full_name, o.fields->>'designation' AS designation, o.fields->>'joining_date' AS joining_date, coalesce(o.fields->>'joining_type', 'tentative') AS joining_type,
       (o.fields->>'monthly_fee')::numeric AS monthly_fee, c.name AS client, r.title AS requirement, u.name AS issued_by_name, k.name AS contract_name
     FROM offer_letters o JOIN clients c ON c.id = o.client_id LEFT JOIN requirements r ON r.id = o.requirement_id LEFT JOIN users u ON u.id = o.issued_by
       LEFT JOIN placements opl ON opl.id = o.placement_id LEFT JOIN contracts k ON k.id = opl.contract_id

@@ -37,7 +37,14 @@ function OfferForm({ v, set }: { v: any; set: (patch: any) => void }) {
       <Field label="Work location" hint="e.g. Onsite – Bengaluru, Remote, Hybrid – Pune">{inp('work_location')}</Field>
       <Field label="Reporting to">{inp('reporting_to')}</Field>
       <Field label="Initial term (months)">{inp('term_months', { type: 'number', min: 1, max: 60 })}</Field>
-      <Field label="Tentative joining date">{inp('joining_date', { type: 'date' })}</Field>
+      <Field label="Joining date" hint={v.joining_type === 'actual' ? 'Printed as “Joining Date”' : 'Printed as “Tentative Joining Date”'}>
+        <div className="row" style={{ gap: 6, flexWrap: 'nowrap' }}>
+          <select style={{ width: 'auto' }} aria-label="Tentative or actual joining date" value={v.joining_type === 'actual' ? 'actual' : 'tentative'} onChange={(e) => set({ joining_type: e.target.value })}>
+            <option value="tentative">Tentative</option><option value="actual">Actual</option>
+          </select>
+          {inp('joining_date', { type: 'date' })}
+        </div>
+      </Field>
       <Field label="Monthly consulting fee (₹)" hint={v.monthly_fee ? `INR ${inr(v.monthly_fee)} per month (all-inclusive)` : 'All-inclusive, per month'}>{inp('monthly_fee', { type: 'number', min: 0, step: 1000 })}</Field>
       <Field label="Notice the candidate must give"><select value={v.notice ?? ''} onChange={(e) => set({ notice: e.target.value })}>{[...new Set([...NOTICE, v.notice].filter(Boolean))].map((n) => <option key={n} value={n}>{n.replace(/’s$|’$/, '')}</option>)}</select></Field>
     </div>
@@ -101,7 +108,7 @@ export function OfferLetterModal({ submissionIds, placementIds, offerId, onClose
         {items.map((it, i) => (
           <div key={it.sid ?? `p${it.pid}`} className={many ? 'kyc-item offer-card' : ''}>
             {many && <div className="spread" style={{ gap: 8, alignItems: 'flex-start' }}>
-              <div><b>{it.name}</b> <span className="small muted">{it.fields.designation} · joins {longDate(it.fields.joining_date)} · ₹{inr(it.fields.monthly_fee)}/mo</span>
+              <div><b>{it.name}</b> <span className="small muted">{it.fields.designation} · joins {longDate(it.fields.joining_date)}{it.fields.joining_type === 'actual' ? '' : ' (tentative)'} · ₹{inr(it.fields.monthly_fee)}/mo</span>
                 {it.existing.length > 0 && <div className="small"><Badge tone="amber">{`Already has ${it.existing[0].ref_no}`}</Badge> <span className="muted">not issued again</span></div>}</div>
               {!it.existing.length && <span className="row" style={{ gap: 6 }}>
                 <select style={{ width: 'auto' }} value={it.fields.salutation ?? ''} onChange={(e) => setField(i, { salutation: e.target.value })} aria-label={`Title for ${it.name}`}><option value="">Mr./Ms.?</option>{SALUTATIONS.map((s) => <option key={s}>{s}</option>)}</select>

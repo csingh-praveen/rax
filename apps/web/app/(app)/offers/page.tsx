@@ -33,7 +33,7 @@ export default function OffersPage() {
               <td><Link href={`/talent/${o.person_id}`}>{o.full_name}</Link></td>
               <td>{o.client}</td>
               <td>{o.requirement_id ? <Link href={`/requirements/${o.requirement_id}`}>{o.designation}</Link> : o.designation}</td>
-              <td className="small nowrap">{d(o.joining_date)}</td>
+              <td className="small nowrap">{d(o.joining_date)}{o.joining_type !== 'actual' && <div className="muted">tentative</div>}</td>
               <td className="n nowrap">{inr(o.monthly_fee)}</td>
               <td className="small nowrap">{d(o.issued_at)}<div className="muted">{o.issued_by_name ?? ''}{o.revised_at ? ' · revised' : ''}</div></td>
               <td><Badge tone={TONE[o.status] as any}>{o.status}</Badge>{o.status_note && <div className="small muted" style={{ maxWidth: 180 }}>{o.status_note}</div>}</td>
